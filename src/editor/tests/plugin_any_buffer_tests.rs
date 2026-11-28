@@ -582,3 +582,38 @@ fn thirty_third_buffer_creation_fails_without_losing_the_first_thirty_two() {
     sync(&mut editor);
     assert_eq!(editor.active_document().buffer().to_string(), "ok");
 }
+
+#[test]
+fn buffer_handle_lookup_lines_and_info_raise_on_bad_input() {
+    let (_dir, editor, first, _second) = background_file();
+    lua_ok(
+        &editor,
+        &format!(
+            "local b = rift.buf({first})
+             assert(b.id == {first})
+             local lines = b:lines()
+             assert(#lines == 2 and lines[1] == 'alpha' and lines[2] == 'beta')
+             assert(b:lines(2, 2)[1] == 'beta')
+             assert(not pcall(function() return b:lines(1, 5) end))
+             assert(b:info().line_count == 2)
+             assert(not pcall(function() return rift.buf(9999) end))"
+        ),
+    );
+}
+
+#[test]
+fn closed_buffer_handle_raises_on_methods() {
+    let (_dir, mut editor, first, _second) = background_file();
+    lua_ok(&editor, &format!("_G.stale = rift.buf({first})"));
+    lua_ok(
+        &editor,
+        &format!("rift.close_buf(true, {{ buf = {first} }})"),
+    );
+    sync(&mut editor);
+    lua_ok(
+        &editor,
+        "local ok, err = pcall(function() return _G.stale:lines() end)
+         assert(not ok and tostring(err):find('is closed'))
+         assert(not _G.stale:is_valid())",
+    );
+}

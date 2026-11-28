@@ -16,6 +16,8 @@ pub(crate) const API: &[(&str, &str)] = &[
     ("annotations.remove", "Rust"),
     ("annotations.update", "Rust"),
     ("append_lines", "Rust"),
+    ("buf", "Rust"),
+    ("buf.list", "Rust"),
     ("buf_kind", "Rust"),
     ("can_redo", "Rust"),
     ("can_undo", "Rust"),
