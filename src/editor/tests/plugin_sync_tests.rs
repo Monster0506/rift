@@ -990,7 +990,8 @@ fn cursor_moves_read_back_in_the_same_call() {
     let mut editor = lua_editor("one\ntwo\nthree\n");
     lua_ok(
         &editor,
-        "rift.set_cursor(2, 50) \
+        "assert(not pcall(rift.set_cursor, 2, 50)) \
+         rift.set_cursor(2, 3) \
          local row, col = rift.get_cursor() assert(row == 2 and col == 3, row .. ':' .. col) \
          rift.center_on_line(3) \
          row, col = rift.get_cursor() assert(row == 3 and col == 0, row .. ':' .. col)",

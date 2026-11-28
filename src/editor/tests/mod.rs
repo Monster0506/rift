@@ -24,6 +24,8 @@ mod operator_tests;
 #[cfg(feature = "plugins")]
 mod plugin_any_buffer_tests;
 #[cfg(feature = "plugins")]
+mod plugin_byte_column_tests;
+#[cfg(feature = "plugins")]
 mod plugin_edit_tests;
 #[cfg(feature = "plugins")]
 mod plugin_highlight_tests;

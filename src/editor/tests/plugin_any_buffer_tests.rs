@@ -554,18 +554,18 @@ fn nested_buf_open_cannot_steal_a_queued_creations_id() {
 }
 
 #[test]
-fn ninth_buffer_creation_fails_without_losing_the_first_eight() {
+fn thirty_third_buffer_creation_fails_without_losing_the_first_thirty_two() {
     let (_dir, mut editor, _first, _second) = background_file();
     lua_ok(
         &editor,
         r"
         _G.ids = {}
-        for i = 1, 8 do
+        for i = 1, 32 do
             _G.ids[i] = rift.create_scratch_buf('pool', { tostring(i) })
         end
         local current = rift.current_buf()
         local ok, err = pcall(rift.create_scratch_buf, 'overflow', { 'bad' })
-        assert(not ok and tostring(err):find('more than 8 buffers'), tostring(err))
+        assert(not ok and tostring(err):find('more than 32 buffers'), tostring(err))
         assert(rift.current_buf() == current)
     ",
     );

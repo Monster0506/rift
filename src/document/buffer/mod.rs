@@ -398,6 +398,52 @@ impl TextBuffer {
     }
 
     #[must_use]
+    #[cfg(feature = "plugins")]
+    pub(crate) fn line_text_chars(&self, row: usize) -> usize {
+        let Some(start) = self.line_index.get_start(row) else {
+            return 0;
+        };
+        let Some(end) = self.line_index.get_end(row, self.len()) else {
+            return 0;
+        };
+        let ends_in_cr = end > start
+            && matches!(
+                self.char_at(end - 1),
+                Some(Character::Unicode('\r') | Character::Control(b'\r'))
+            );
+        end - start - usize::from(ends_in_cr)
+    }
+
+    #[must_use]
+    #[cfg(feature = "plugins")]
+    pub(crate) fn char_col_to_byte_col(&self, row: usize, char_col: usize) -> usize {
+        let start = self.line_index.get_line_start(row);
+        let col = char_col.min(self.line_text_chars(row));
+        self.char_to_byte(start + col) - self.char_to_byte(start)
+    }
+
+    #[must_use]
+    #[cfg(feature = "plugins")]
+    pub(crate) fn byte_col_to_char_col(&self, row: usize, byte_col: usize) -> Option<usize> {
+        let start = self.line_index.get_line_start(row);
+        let base = self.char_to_byte(start);
+        let chars = self.line_text_chars(row);
+        if self.char_to_byte(start + chars) - base < byte_col {
+            return None;
+        }
+        let (mut lo, mut hi) = (0, chars);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if self.char_to_byte(start + mid) - base < byte_col {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        (self.char_to_byte(start + lo) - base == byte_col).then_some(lo)
+    }
+
+    #[must_use]
     pub fn get_line_bytes(&self, line_idx: usize) -> Vec<u8> {
         let Some(start) = self.line_index.get_start(line_idx) else {
             return Vec::new();

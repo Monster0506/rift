@@ -120,6 +120,10 @@ impl<T: TerminalBackend> Editor<T> {
                 self.raise(EventPayload::TextChangedCoarse { buf });
             }
             if let Some((row, col)) = changes.cursor {
+                let col = self
+                    .document_manager
+                    .get_document(buf)
+                    .map_or(col, |doc| doc.buffer().char_col_to_byte_col(row, col));
                 self.raise(EventPayload::CursorMoved { buf, row, col });
             }
             if changes.selection {

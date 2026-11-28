@@ -349,7 +349,7 @@ impl DocumentManager {
         ids.clear();
         let mut reserved = self.plugin_ids.borrow_mut();
         let mut id = self.next_document_id;
-        while ids.len() < 8 {
+        while ids.len() < 32 {
             if !reserved.contains(&id) {
                 reserved.push(id);
                 ids.push(id.get());

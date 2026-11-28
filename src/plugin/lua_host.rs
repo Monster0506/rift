@@ -404,7 +404,7 @@ impl LuaSharedState {
             ));
         }
         let id = self.creation_ids.pop().ok_or_else(|| {
-            LuaError::RuntimeError("cannot create more than 8 buffers before the next sync".into())
+            LuaError::RuntimeError("cannot create more than 32 buffers before the next sync".into())
         })?;
         let buffer = crate::buffer::TextBuffer::from_text(&lines.join("\n"));
         self.buf_list.push(BufEntry {

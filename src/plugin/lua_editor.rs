@@ -96,7 +96,10 @@ impl LuaHost {
             let f = lua.create_function(move |_, opts: Option<LuaTable>| {
                 let buf = opts_target(&sh, opts.as_ref())?;
                 let s = sh.borrow();
-                let (row, col) = s.snapshot(buf).map_or((0, 0), |snap| snap.meta.cursor);
+                let (row, col) = s.snapshot(buf).map_or((0, 0), |snap| {
+                    let (row, char_col) = snap.meta.cursor;
+                    (row, snap.buffer.char_col_to_byte_col(row, char_col))
+                });
                 Ok((lua_int(row) + 1, lua_int(col)))
             })?;
             api.set("get_cursor", f)?;

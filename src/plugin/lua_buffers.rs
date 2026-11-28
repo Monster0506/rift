@@ -66,15 +66,33 @@ impl LuaHost {
             let f =
                 lua.create_function(move |_, (row, col, opts): (i64, i64, Option<LuaTable>)| {
                     let buf = opts_target(&sh, opts.as_ref())?;
-                    if row >= 1 {
-                        let mut s = sh.borrow_mut();
-                        let (row, col) = (lua_index(row), lua_index(col));
-                        s.queue_buffer_change(PluginMutation::SetCursor {
-                            buf: DocumentId::new(buf),
-                            row,
-                            col,
+                    let (row0, char_col) = {
+                        let s = sh.borrow();
+                        let snap = s.snapshot(buf).ok_or_else(|| {
+                            LuaError::RuntimeError(format!("no open buffer {buf}"))
+                        })?;
+                        let row0 = usize::try_from(row)
+                            .ok()
+                            .and_then(|r| r.checked_sub(1))
+                            .filter(|&r| r < snap.buffer.get_total_lines());
+                        let char_col = row0.zip(usize::try_from(col).ok()).and_then(|(r, c)| {
+                            snap.buffer.byte_col_to_char_col(r, c).map(|cc| (r, cc))
                         });
-                    }
+                        match char_col {
+                            Some(pos) => pos,
+                            None => {
+                                return Err(LuaError::RuntimeError(
+                                    "position out of range".to_owned(),
+                                ));
+                            }
+                        }
+                    };
+                    sh.borrow_mut()
+                        .queue_buffer_change(PluginMutation::SetCursor {
+                            buf: DocumentId::new(buf),
+                            row: row0 + 1,
+                            col: char_col,
+                        });
                     Ok(())
                 })?;
             api.set("set_cursor", f)?;
