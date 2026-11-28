@@ -1,0 +1,541 @@
+use super::{buf_or_current, opts_target, parse_action, LuaHost, LuaSharedState};
+use crate::document::runtime::ReadOnlyPolicy;
+use crate::document::DocumentId;
+use crate::plugin::lua_value::{lua_index, lua_int, value_from_lua, value_into_lua};
+use crate::plugin::PluginMutation;
+use mlua::prelude::*;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+impl LuaHost {
+    pub(super) fn register_edits(
+        lua: &Lua,
+        api: &LuaTable,
+        shared: &Rc<RefCell<LuaSharedState>>,
+    ) -> LuaResult<()> {
+        {
+            let sh = Rc::clone(shared);
+            let f = lua.create_function(move |_, (text, opts): (String, Option<LuaTable>)| {
+                let buf = opts_target(&sh, opts.as_ref())?;
+                let mut s = sh.borrow_mut();
+                s.queue_buffer_change(PluginMutation::InsertAtCursor {
+                    buf: DocumentId::new(buf),
+                    text,
+                });
+                Ok(())
+            })?;
+            api.set("insert", f)?;
+        }
+
+        {
+            let sh = Rc::clone(shared);
+            let f = lua.create_function(move |_, (n, opts): (i64, Option<LuaTable>)| {
+                let buf = opts_target(&sh, opts.as_ref())?;
+                if n > 0 {
+                    let mut s = sh.borrow_mut();
+                    let count = lua_index(n);
+                    s.queue_buffer_change(PluginMutation::DeleteBefore {
+                        buf: DocumentId::new(buf),
+                        count,
+                    });
+                }
+                Ok(())
+            })?;
+            api.set("delete_before", f)?;
+        }
+
+        {
+            let sh = Rc::clone(shared);
+            let f = lua.create_function(move |_, (n, opts): (i64, Option<LuaTable>)| {
+                let buf = opts_target(&sh, opts.as_ref())?;
+                if n > 0 {
+                    let mut s = sh.borrow_mut();
+                    let count = lua_index(n);
+                    s.queue_buffer_change(PluginMutation::DeleteForward {
+                        buf: DocumentId::new(buf),
+                        count,
+                    });
+                }
+                Ok(())
+            })?;
+            api.set("delete_forward", f)?;
+        }
+
+        {
+            let sh = Rc::clone(shared);
+            let f =
+                lua.create_function(move |_, (row, col, opts): (i64, i64, Option<LuaTable>)| {
+                    let buf = opts_target(&sh, opts.as_ref())?;
+                    if row >= 1 {
+                        let mut s = sh.borrow_mut();
+                        let (row, col) = (lua_index(row), lua_index(col));
+                        s.queue_buffer_change(PluginMutation::SetCursor {
+                            buf: DocumentId::new(buf),
+                            row,
+                            col,
+                        });
+                    }
+                    Ok(())
+                })?;
+            api.set("set_cursor", f)?;
+        }
+
+        Ok(())
+    }
+
+    pub(super) fn register_line_edits(
+        lua: &Lua,
+        api: &LuaTable,
+        shared: &Rc<RefCell<LuaSharedState>>,
+    ) -> LuaResult<()> {
+        {
+            let sh = Rc::clone(shared);
+            let f = lua.create_function(
+                move |_, (start, end_, lines, opts): (i64, i64, LuaTable, Option<LuaTable>)| {
+                    let mut v = Vec::new();
+                    for s in lines.sequence_values::<String>() {
+                        v.push(s?);
+                    }
+                    let buf = opts_target(&sh, opts.as_ref())?;
+                    if start >= 1 && end_ >= start {
+                        let mut s = sh.borrow_mut();
+                        let (start, end) = (lua_index(start), lua_index(end_));
+                        s.queue_buffer_change(PluginMutation::ReplaceLines {
+                            buf: DocumentId::new(buf),
+                            start,
+                            end,
+                            lines: v,
+                        });
+                    }
+                    Ok(())
+                },
+            )?;
+            api.set("replace_lines", f)?;
+        }
+
+        // rift.set_cursor_hold_delay(ms) - set the CursorHold idle threshold in milliseconds
+        {
+            let sh = Rc::clone(shared);
+            let f = lua.create_function(move |_, ms: u32| {
+                sh.borrow_mut()
+                    .mutations
+                    .push(PluginMutation::SetCursorHoldDelay(ms));
+                Ok(())
+            })?;
+            api.set("set_cursor_hold_delay", f)?;
+        }
+
+        Ok(())
+    }
+
+    pub(super) fn register_buffer_info(
+        lua: &Lua,
+        api: &LuaTable,
+        shared: &Rc<RefCell<LuaSharedState>>,
+    ) -> LuaResult<()> {
+        {
+            let sh = Rc::clone(shared);
+            let f = lua.create_function(move |lua, opts: Option<LuaTable>| {
+                let buf = opts_target(&sh, opts.as_ref())?;
+                let s = sh.borrow();
+                match s.snapshot(buf).and_then(|snap| snap.meta.filetype.as_ref()) {
+                    Some(ft) => Ok(LuaValue::String(lua.create_string(ft)?)),
+                    None => Ok(LuaValue::Nil),
+                }
+            })?;
+            api.set("get_filetype", f)?;
+        }
+
+        {
+            let sh = Rc::clone(shared);
+            let f = lua.create_function(move |lua, opts: Option<LuaTable>| {
+                let buf = opts_target(&sh, opts.as_ref())?;
+                let s = sh.borrow();
+                match s
+                    .snapshot(buf)
+                    .and_then(|snap| snap.meta.file_path.as_ref())
+                {
+                    Some(p) => Ok(LuaValue::String(lua.create_string(p)?)),
+                    None => Ok(LuaValue::Nil),
+                }
+            })?;
+            api.set("get_filepath", f)?;
+        }
+
+        // rift.get_buf_list() -> sequence of { id, name, is_dirty, is_current, kind, path, line_count, is_read_only }
+        {
+            let sh = Rc::clone(shared);
+            let f = lua.create_function(move |lua, ()| {
+                let s = sh.borrow_mut();
+                let result = lua.create_table()?;
+                for (i, b) in s.buf_list.iter().enumerate() {
+                    let entry = lua.create_table()?;
+                    entry.set("id", lua_int(b.id))?;
+                    entry.set("name", b.name.as_str())?;
+                    entry.set("is_dirty", b.is_dirty)?;
+                    entry.set("is_current", b.is_current)?;
+                    entry.set("kind", b.kind.as_str())?;
+                    entry.set("line_count", lua_int(b.line_count))?;
+                    entry.set("is_read_only", b.is_read_only)?;
+                    if let Some(ref p) = b.path {
+                        entry.set("path", p.as_str())?;
+                    }
+                    result.set(i + 1, entry)?;
+                }
+                Ok(result)
+            })?;
+            api.set("get_buf_list", f)?;
+        }
+
+        Ok(())
+    }
+
+    pub(super) fn register_buffer_ops(
+        lua: &Lua,
+        api: &LuaTable,
+        shared: &Rc<RefCell<LuaSharedState>>,
+    ) -> LuaResult<()> {
+        {
+            let sh = Rc::clone(shared);
+            let f = lua.create_function(move |_, opts: Option<LuaTable>| {
+                let buf = opts_target(&sh, opts.as_ref())?;
+                let s = sh.borrow();
+                Ok(s.snapshot(buf)
+                    .map_or_else(|| "file".to_string(), |snap| snap.meta.kind.clone()))
+            })?;
+            api.set("buf_kind", f)?;
+        }
+
+        // rift.switch_buf(buf_id) - switch the active buffer to the given ID
+        {
+            let sh = Rc::clone(shared);
+            let f = lua.create_function(move |_, id: u64| {
+                let mut s = sh.borrow_mut();
+                let id = s.target(Some(id))?;
+                s.buf_id = usize::try_from(id).map_err(LuaError::external)?;
+                for entry in &mut s.buf_list {
+                    entry.is_current = entry.id as u64 == id;
+                }
+                s.synced.buf_list = None;
+                s.mutations
+                    .push(PluginMutation::SwitchToBuffer(DocumentId::new(id)));
+                Ok(())
+            })?;
+            api.set("switch_buf", f)?;
+        }
+
+        // rift.open_file(path [, force]) - open a file, optionally discarding unsaved changes
+        {
+            let sh = Rc::clone(shared);
+            let f = lua.create_function(move |_, (path, force): (String, Option<bool>)| {
+                sh.borrow_mut().mutations.push(PluginMutation::OpenFile {
+                    path,
+                    force: force.unwrap_or(false),
+                });
+                Ok(())
+            })?;
+            api.set("open_file", f)?;
+        }
+
+        {
+            let sh = Rc::clone(shared);
+            let f =
+                lua.create_function(move |_, (force, opts): (Option<bool>, Option<LuaTable>)| {
+                    let buf = opts_target(&sh, opts.as_ref())?;
+                    sh.borrow_mut().mutations.push(PluginMutation::CloseBuffer {
+                        buf: DocumentId::new(buf),
+                        force: force.unwrap_or(false),
+                    });
+                    Ok(())
+                })?;
+            api.set("close_buf", f)?;
+        }
+
+        // rift.create_scratch_buf(name, lines) - create an in-memory buffer
+        {
+            let sh = Rc::clone(shared);
+            let f = lua.create_function(move |_, (name, lines): (String, LuaTable)| {
+                let mut v = Vec::new();
+                for s in lines.sequence_values::<String>() {
+                    v.push(s?);
+                }
+                let mut s = sh.borrow_mut();
+                let id = s.create_local_buf("scratch", Some(&name), &v, false)?;
+                s.mutations.push(PluginMutation::CreateScratchBuf {
+                    id: DocumentId::new(id),
+                    name,
+                    lines: v,
+                });
+                Ok(id)
+            })?;
+            api.set("create_scratch_buf", f)?;
+        }
+
+        {
+            let sh = Rc::clone(shared);
+            let f =
+                lua.create_function(move |_, (force, opts): (Option<bool>, Option<LuaTable>)| {
+                    let buf = opts_target(&sh, opts.as_ref())?;
+                    sh.borrow_mut()
+                        .mutations
+                        .push(PluginMutation::ReloadBuffer {
+                            buf: DocumentId::new(buf),
+                            force: force.unwrap_or(false),
+                        });
+                    Ok(())
+                })?;
+            api.set("reload_buf", f)?;
+        }
+
+        Ok(())
+    }
+
+    pub(super) fn register_buffer_kind(
+        lua: &Lua,
+        api: &LuaTable,
+        shared: &Rc<RefCell<LuaSharedState>>,
+    ) -> LuaResult<()> {
+        {
+            let sh = Rc::clone(shared);
+            let register = lua.create_function(move |lua, (name, opts): (String, LuaTable)| {
+                let mut s = sh.borrow_mut();
+                if !s.is_active {
+                    return Err(LuaError::RuntimeError(
+                        "cannot register buffer kind: plugin generation is retired".to_string(),
+                    ));
+                }
+
+                if name.trim().is_empty() {
+                    return Err(LuaError::RuntimeError(
+                        "register_buffer_kind: name must not be empty".to_string(),
+                    ));
+                }
+
+                let on_close: Option<LuaFunction> = opts.get("on_close")?;
+                if on_close.is_none() {
+                    return Err(LuaError::RuntimeError(
+                        "register_buffer_kind requires on_close".to_string(),
+                    ));
+                }
+
+                let read_only: Option<String> = opts.get("read_only")?;
+                let read_only = match read_only.as_deref() {
+                    Some("readonly" | "read_only" | "fixed" | "fixed_readonly") => {
+                        ReadOnlyPolicy::FixedReadOnly
+                    }
+                    Some("writable" | "fixed_writable") => ReadOnlyPolicy::FixedWritable,
+                    Some("override" | "document_override") | None => {
+                        ReadOnlyPolicy::DocumentOverride
+                    }
+                    Some(other) => {
+                        return Err(LuaError::RuntimeError(format!(
+                            "invalid read_only policy: '{other}'"
+                        )));
+                    }
+                };
+
+                let close_opt: Option<String> = opts.get("close")?;
+                if let Some(cl) = &close_opt {
+                    match cl.as_str() {
+                        "confirm" | "confirm_dirty" | "discard" | "discard_dirty" => {}
+                        other => {
+                            return Err(LuaError::RuntimeError(format!(
+                                "invalid close policy: '{other}'"
+                            )));
+                        }
+                    }
+                }
+
+                let key_fallback_opt: Option<String> = opts.get("key_fallback")?;
+                if let Some(kf) = &key_fallback_opt {
+                    match kf.as_str() {
+                        "normal" | "global" | "none" => {}
+                        other => {
+                            return Err(LuaError::RuntimeError(format!(
+                                "invalid key_fallback policy: '{other}'"
+                            )));
+                        }
+                    }
+                }
+
+                let kinds: LuaTable = lua.globals().get("_rift_buffer_kinds")?;
+                let entry = lua.create_table()?;
+                entry.set("opts", opts.clone())?;
+                entry.set("read_only", read_only == ReadOnlyPolicy::FixedReadOnly)?;
+                if let Some(plugin) = s.current_plugin.as_deref() {
+                    entry.set("plugin", plugin)?;
+                }
+                kinds.set(name.as_str(), entry)?;
+                s.mutations.push(PluginMutation::RegisterBufferKind {
+                    name,
+                    read_only,
+                    close: close_opt,
+                    key_fallback: key_fallback_opt,
+                    display_name: opts.get("display_name")?,
+                    help_lines: opts
+                        .get::<Option<LuaTable>>("help_lines")?
+                        .map(|lines| lines.sequence_values::<String>().collect())
+                        .transpose()?,
+                    has_on_close: true,
+                    has_on_action: opts.get::<Option<LuaFunction>>("on_action")?.is_some(),
+                    has_on_save: opts.get::<Option<LuaFunction>>("on_save")?.is_some(),
+                });
+                Ok(())
+            })?;
+            api.set("register_buffer_kind", register)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn register_buffer_create(
+        lua: &Lua,
+        api: &LuaTable,
+        shared: &Rc<RefCell<LuaSharedState>>,
+    ) -> LuaResult<()> {
+        {
+            let sh = Rc::clone(shared);
+            let create =
+                lua.create_function(move |lua, (kind, opts): (String, Option<LuaTable>)| {
+                    let title = opts
+                        .as_ref()
+                        .and_then(|table| table.get::<Option<String>>("title").ok())
+                        .flatten();
+                    let lines: Vec<String> = opts
+                        .as_ref()
+                        .and_then(|table| table.get::<Option<LuaTable>>("lines").ok())
+                        .flatten()
+                        .map(|table| table.sequence_values::<String>().collect())
+                        .transpose()?
+                        .unwrap_or_default();
+                    let mut vars = Vec::new();
+                    if let Some(table) = opts
+                        .as_ref()
+                        .and_then(|table| table.get::<Option<LuaTable>>("vars").ok())
+                        .flatten()
+                    {
+                        for pair in table.pairs::<String, LuaValue>() {
+                            let (key, value) = pair?;
+                            vars.push((key, value_from_lua(&value)?));
+                        }
+                    }
+                    let kinds: LuaTable = lua.globals().get("_rift_buffer_kinds")?;
+                    let read_only = kinds
+                        .get::<Option<LuaTable>>(kind.as_str())?
+                        .map_or(Ok(false), |entry| entry.get::<bool>("read_only"))?;
+                    let mut s = sh.borrow_mut();
+                    let id = s.create_local_buf(&kind, title.as_deref(), &lines, read_only)?;
+                    let local_vars = s.buffer_vars.entry(id).or_default();
+                    local_vars.extend(vars.iter().cloned());
+                    if let Some(title) = &title {
+                        local_vars.insert(
+                            "title".to_string(),
+                            crate::annotations::value::Value::Str(title.clone()),
+                        );
+                    }
+                    s.synced.buffer_vars = None;
+                    s.mutations.push(PluginMutation::CreateBuffer {
+                        id: DocumentId::new(id),
+                        kind,
+                        title,
+                        lines,
+                        vars,
+                    });
+                    Ok(id)
+                })?;
+            api.set("create_buffer", create)?;
+        }
+
+        {
+            let sh = Rc::clone(shared);
+            let map = lua.create_function(
+                move |_, (kind, _, keys, action): (String, String, String, String)| {
+                    let mut s = sh.borrow_mut();
+                    parse_action("rift.map_buffer_kind", &action)?;
+                    if !s.is_active {
+                        return Err(LuaError::RuntimeError(
+                            "cannot map buffer kind: plugin generation is retired".to_string(),
+                        ));
+                    }
+                    s.mutations
+                        .push(PluginMutation::MapKeyKind { kind, keys, action });
+                    Ok(())
+                },
+            )?;
+            api.set("map_buffer_kind", map)?;
+        }
+
+        {
+            let sh = Rc::clone(shared);
+            let unmap =
+                lua.create_function(move |_, (kind, _, keys): (String, String, String)| {
+                    let mut s = sh.borrow_mut();
+                    if !s.is_active {
+                        return Err(LuaError::RuntimeError(
+                            "cannot unmap buffer kind: plugin generation is retired".to_string(),
+                        ));
+                    }
+                    s.mutations
+                        .push(PluginMutation::UnmapKeyKind { kind, keys });
+                    Ok(())
+                })?;
+            api.set("unmap_buffer_kind", unmap)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn register_buffer_vars(
+        lua: &Lua,
+        api: &LuaTable,
+        shared: &Rc<RefCell<LuaSharedState>>,
+    ) -> LuaResult<()> {
+        {
+            let sh = Rc::clone(shared);
+            let get_var =
+                lua.create_function(move |lua, (buf_id, key): (Option<u64>, String)| {
+                    let target_id = buf_or_current(&sh, buf_id)?;
+                    let s = sh.borrow_mut();
+                    if !s.is_active {
+                        return Ok(LuaValue::Nil);
+                    }
+                    let val = s
+                        .buffer_vars
+                        .get(&target_id)
+                        .and_then(|vars| vars.get(&key))
+                        .cloned();
+                    drop(s);
+                    val.map_or_else(|| Ok(LuaValue::Nil), |v| value_into_lua(v, lua))
+                })?;
+            api.set("get_buffer_var", get_var)?;
+        }
+
+        {
+            let sh = Rc::clone(shared);
+            let set_var = lua.create_function(
+                move |_, (buf_id, key, value): (Option<u64>, String, LuaValue)| {
+                    let target_id = buf_or_current(&sh, buf_id)?;
+                    let val = value_from_lua(&value)?;
+                    let mut s = sh.borrow_mut();
+                    if !s.is_active {
+                        return Err(LuaError::RuntimeError(
+                            "cannot set buffer var: plugin generation is retired".to_string(),
+                        ));
+                    }
+                    s.buffer_vars
+                        .entry(target_id)
+                        .or_default()
+                        .insert(key.clone(), val.clone());
+                    s.synced.buffer_vars = None;
+                    s.mutations.push(PluginMutation::SetBufferVar {
+                        buf: DocumentId::new(target_id),
+                        key,
+                        value: val,
+                    });
+                    Ok(())
+                },
+            )?;
+            api.set("set_buffer_var", set_var)?;
+        }
+
+        Ok(())
+    }
+}

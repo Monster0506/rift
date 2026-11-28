@@ -1,4 +1,5 @@
 use super::*;
+use crate::job_manager::jobs::plugin_process::{JobCommand, JobSpec};
 use crate::notification::NotificationType;
 use crate::plugin::events::EventPayload;
 
