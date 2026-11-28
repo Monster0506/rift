@@ -1177,10 +1177,28 @@ impl LuaHost {
         hook_deadline: Rc<RefCell<Option<std::time::Instant>>>,
         generation: crate::plugin::PluginGeneration,
     ) -> LuaResult<Self> {
-        lua.globals().set("rift", api)?;
+        lua.globals().set("rift", api.clone())?;
 
         // Embedded Lua prelude - convenience wrappers that don't need Rust bindings.
         lua.load(PRELUDE).set_name("rift:prelude").exec()?;
+
+        let guard = lua.create_table()?;
+        guard.set("__index", api.clone())?;
+        guard.set(
+            "__newindex",
+            lua.create_function(|_, (_, key, _): (mlua::Value, mlua::Value, mlua::Value)| {
+                let name = match &key {
+                    mlua::Value::String(s) => s.to_string_lossy(),
+                    other => other.type_name().to_owned(),
+                };
+                Err::<(), _>(mlua::Error::RuntimeError(format!(
+                    "rift is frozen: cannot set rift.{name}"
+                )))
+            })?,
+        )?;
+        let proxy = lua.create_table()?;
+        proxy.set_metatable(Some(guard))?;
+        lua.globals().set("rift", proxy)?;
 
         Ok(Self {
             lua,

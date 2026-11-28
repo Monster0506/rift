@@ -5,6 +5,8 @@
 pub(crate) mod events;
 mod lua_state;
 
+#[cfg_attr(not(test), allow(dead_code))]
+mod api_decl;
 pub(crate) mod lua_host;
 
 mod lua_value;
