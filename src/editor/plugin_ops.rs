@@ -51,7 +51,10 @@ fn lua_buf_cursor(doc: &crate::document::Document) -> (usize, usize) {
     (row, col)
 }
 
-fn lua_buf_sync_key(doc: &crate::document::Document) -> BufSyncKey {
+fn lua_buf_sync_key(
+    doc: &crate::document::Document,
+    selection: &[crate::selection::Region],
+) -> BufSyncKey {
     BufSyncKey {
         text: doc.buffer().revision(),
         meta: fingerprint([(
@@ -66,6 +69,7 @@ fn lua_buf_sync_key(doc: &crate::document::Document) -> BufSyncKey {
         )]),
         options: doc.options().revision(),
         annotations: doc.annotations.revision(),
+        selection: fingerprint(selection.iter().map(|r| (r.anchor, r.cursor, r.kind as u8))),
     }
 }
 
@@ -119,6 +123,7 @@ fn lua_buf_update(
     doc: &crate::document::Document,
     key: BufSyncKey,
     previous: Option<BufSyncKey>,
+    selection: Vec<crate::selection::Region>,
 ) -> BufUpdate {
     let changed = |part: fn(&BufSyncKey) -> u64| {
         previous.is_none_or(|previous| part(&previous) != part(&key))
@@ -128,7 +133,23 @@ fn lua_buf_update(
         meta: changed(|k| k.meta).then(|| lua_buf_meta(doc)),
         options: changed(|k| k.options).then(|| (**doc.options()).clone()),
         annotations: changed(|k| k.annotations).then(|| lua_annotations(doc)),
+        selection: changed(|k| k.selection).then_some(selection),
     }
+}
+
+fn lua_buf_selection(
+    doc: &crate::document::Document,
+    visual: Option<crate::wrap::RangeKind>,
+    focused: bool,
+) -> Vec<crate::selection::Region> {
+    let Some(kind) = visual else {
+        return Vec::new();
+    };
+    let mut regions = doc.selections().regions.clone();
+    if focused {
+        regions.extend(doc.visual_region(kind));
+    }
+    regions
 }
 
 const PLUGIN_MUTATION_ROUNDS: usize = 16;
@@ -265,22 +286,25 @@ impl<T: TerminalBackend> Editor<T> {
     }
 
     pub(super) fn lua_buf_snapshots(&self) -> Option<Vec<(u64, BufUpdate)>> {
+        let visual = self.current_mode.visual_range_kind();
+        let focused = self.active_document_id();
         let keyed = || {
-            self.document_manager
-                .documents_iter()
-                .map(|doc| (doc, lua_buf_sync_key(doc)))
+            self.document_manager.documents_iter().map(|doc| {
+                let selection = lua_buf_selection(doc, visual, doc.id == focused);
+                (doc, lua_buf_sync_key(doc, &selection), selection)
+            })
         };
         if self
             .plugin_host
-            .bufs_unchanged(keyed().map(|(doc, key)| (doc.id.get(), key)))
+            .bufs_unchanged(keyed().map(|(doc, key, _)| (doc.id.get(), key)))
         {
             return None;
         }
         let updates: Vec<(u64, BufUpdate)> = keyed()
-            .map(|(doc, key)| {
+            .map(|(doc, key, selection)| {
                 let id = doc.id.get();
                 let previous = self.plugin_host.sync_buf(id, key);
-                (id, lua_buf_update(doc, key, previous))
+                (id, lua_buf_update(doc, key, previous, selection))
             })
             .collect();
         let live: Vec<u64> = updates.iter().map(|(id, _)| *id).collect();
@@ -407,10 +431,13 @@ impl<T: TerminalBackend> Editor<T> {
                     ),
                 );
             }
+            let visual = self.current_mode.visual_range_kind();
+            let focused = self.active_document_id();
             self.plugin_host.reconcile_lua_buffers(|id| {
                 let doc = self.document_manager.get_document(DocumentId::new(id))?;
-                let key = lua_buf_sync_key(doc);
-                Some((key, lua_buf_update(doc, key, None)))
+                let selection = lua_buf_selection(doc, visual, doc.id == focused);
+                let key = lua_buf_sync_key(doc, &selection);
+                Some((key, lua_buf_update(doc, key, None, selection)))
             });
         }
     }
@@ -438,7 +465,8 @@ impl<T: TerminalBackend> Editor<T> {
             | PluginMutation::CenterOnLine { .. } => self.apply_buffer_change(&mutation),
             PluginMutation::SetScroll(..)
             | PluginMutation::SetLineEnding { .. }
-            | PluginMutation::SetBufferVar { .. } => self.apply_cursor_mutation(mutation),
+            | PluginMutation::SetBufferVar { .. }
+            | PluginMutation::SetSelection { .. } => self.apply_cursor_mutation(mutation),
             PluginMutation::MoveWindow { .. }
             | PluginMutation::SwapWindows
             | PluginMutation::FocusPreviousWindow => self.apply_window_mutation(&mutation),
@@ -559,6 +587,9 @@ impl<T: TerminalBackend> Editor<T> {
             }
             PluginMutation::SetBufferVar { buf, key, value } => {
                 self.plugin_set_buffer_var(buf, key, value);
+            }
+            PluginMutation::SetSelection { buf, regions } => {
+                self.plugin_set_selection(buf, regions);
             }
             _ => self.report_misrouted(),
         }
@@ -1069,6 +1100,17 @@ impl<T: TerminalBackend> Editor<T> {
             return;
         };
         doc.set_var(key, value);
+    }
+
+    fn plugin_set_selection(&mut self, buf: DocumentId, regions: Vec<crate::selection::Region>) {
+        let Some(doc) = self.document_manager.get_document_mut(buf) else {
+            self.drop_plugin_write(buf, "set_selection");
+            return;
+        };
+        doc.clear_selection();
+        for region in regions {
+            doc.bank_region(region);
+        }
     }
 
     fn plugin_save_buffer(&mut self, buf: DocumentId) {

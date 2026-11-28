@@ -1404,3 +1404,64 @@ fn window_handles_report_exactly_one_current_window_after_a_split() {
          assert(ws[1]:info().current ~= ws[2]:info().current)",
     );
 }
+
+#[test]
+fn visual_selection_reports_a_char_region_with_anchor_and_head() {
+    use crate::action::{Action, EditorAction, Motion};
+
+    let mut editor = lua_editor("one two\n");
+    editor.handle_action(&Action::Editor(EditorAction::EnterVisualChar));
+    editor.handle_action(&Action::Editor(EditorAction::Move(Motion::NextWord)));
+    editor.update_lua_state();
+
+    lua_ok(
+        &editor,
+        "local s = rift.buf():selection() assert(#s == 1, #s) \
+         assert(s[1].kind == 'char', s[1].kind) \
+         assert(s[1].anchor.row == 1 and s[1].anchor.col == 0) \
+         assert(s[1].head.row == 1 and s[1].head.col == 4, s[1].head.col)",
+    );
+}
+
+#[test]
+fn selection_is_empty_outside_visual_modes() {
+    let editor = lua_editor("one two\n");
+    lua_ok(&editor, "assert(#rift.buf():selection() == 0)");
+}
+
+#[test]
+fn set_selection_is_read_back_and_banked_in_the_document() {
+    let mut editor = lua_editor("one two\n");
+    lua_ok(
+        &editor,
+        "local b = rift.buf() \
+         b:set_selection({ \
+           { anchor = { row = 1, col = 0 }, head = { row = 1, col = 2 } }, \
+           { anchor = { row = 1, col = 4 }, head = { row = 1, col = 6 }, kind = 'char' }, \
+         }) \
+         local t = b:selection_text() \
+         assert(#t == 2 and t[1] == 'one' and t[2] == 'two', table.concat(t, '|'))",
+    );
+    editor.apply_plugin_mutations();
+
+    assert_eq!(editor.active_document().selections().regions.len(), 2);
+}
+
+#[test]
+fn set_selection_rejects_positions_outside_the_buffer_and_block_text() {
+    let editor = lua_editor("one two\n");
+    lua_ok(
+        &editor,
+        "local ok, err = pcall(function() \
+           rift.buf():set_selection({ { anchor = { row = 5, col = 0 }, head = { row = 5, col = 0 } } }) \
+         end) \
+         assert(not ok and tostring(err):find('position out of range'), tostring(err))",
+    );
+    lua_ok(
+        &editor,
+        "local b = rift.buf() \
+         b:set_selection({ { anchor = { row = 1, col = 0 }, head = { row = 1, col = 2 }, kind = 'block' } }) \
+         local ok, err = pcall(function() return b:selection_text() end) \
+         assert(not ok and tostring(err):find('not supported yet'), tostring(err))",
+    );
+}

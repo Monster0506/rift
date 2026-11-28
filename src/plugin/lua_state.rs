@@ -66,6 +66,7 @@ pub(crate) struct BufUpdate {
     pub(crate) meta: Option<BufMeta>,
     pub(crate) options: Option<crate::document::definitions::DocumentOptions>,
     pub(crate) annotations: Option<BufAnnotations>,
+    pub(crate) selection: Option<Vec<crate::selection::Region>>,
 }
 
 /// A lightweight entry for the `rift.windows.list()` snapshot.

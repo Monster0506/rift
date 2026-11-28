@@ -276,6 +276,7 @@ struct BufSnapshot {
     meta: BufMeta,
     options: crate::document::definitions::DocumentOptions,
     annotations: Vec<AnnotationView>,
+    selection: Vec<crate::selection::Region>,
     next_annotation_id: u64,
 }
 
@@ -286,6 +287,7 @@ impl Default for BufSnapshot {
             meta: BufMeta::default(),
             options: crate::document::definitions::DocumentOptions::default(),
             annotations: Vec::new(),
+            selection: Vec::new(),
             next_annotation_id: 1,
         }
     }
@@ -308,6 +310,9 @@ impl BufSnapshot {
         if let Some(annotations) = update.annotations {
             self.annotations = annotations.views;
             self.next_annotation_id = annotations.next_id;
+        }
+        if let Some(selection) = update.selection {
+            self.selection = selection;
         }
     }
 }
@@ -413,6 +418,16 @@ impl LuaSharedState {
             }
         }
         self.mutations.push(mutation);
+    }
+
+    fn queue_selection(&mut self, buf: u64, regions: Vec<crate::selection::Region>) {
+        if let Some(snap) = self.bufs.get_mut(&buf) {
+            snap.selection.clone_from(&regions);
+        }
+        self.mutations.push(PluginMutation::SetSelection {
+            buf: DocumentId::new(buf),
+            regions,
+        });
     }
 
     fn edit_local_snapshot(&mut self, buf: u64, edit: impl FnOnce(&mut BufSnapshot)) {

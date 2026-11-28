@@ -42,6 +42,13 @@ impl mlua::UserData for BufHandle {
         methods.add_method("apply_edits", |lua, this, edits: LuaTable| {
             apply_edits(lua, this.id, &edits)
         });
+        methods.add_method("selection", |lua, this, ()| selection(lua, this.id));
+        methods.add_method("selection_text", |lua, this, ()| {
+            selection_text(lua, this.id)
+        });
+        methods.add_method("set_selection", |lua, this, regions: LuaTable| {
+            set_selection(lua, this.id, &regions)
+        });
         methods.add_method("offset", |lua, this, pos: LuaTable| {
             byte_offset(lua, this.id, &pos)
         });
@@ -364,6 +371,98 @@ fn apply_edits(lua: &Lua, id: u64, edits: &LuaTable) -> LuaResult<LuaTable> {
     Ok(out)
 }
 
+fn char_pos(buffer: &TextBuffer, chars: usize) -> (i64, i64) {
+    let (row, col) = buffer.char_to_row_byte_col(chars);
+    (lua_int(row + 1), lua_int(col))
+}
+
+fn kind_name(kind: crate::wrap::RangeKind) -> &'static str {
+    match kind {
+        crate::wrap::RangeKind::Charwise => "char",
+        crate::wrap::RangeKind::Linewise => "line",
+        crate::wrap::RangeKind::Blockwise => "block",
+    }
+}
+
+fn kind_from_name(name: &str) -> LuaResult<crate::wrap::RangeKind> {
+    match name {
+        "char" => Ok(crate::wrap::RangeKind::Charwise),
+        "line" => Ok(crate::wrap::RangeKind::Linewise),
+        "block" => Ok(crate::wrap::RangeKind::Blockwise),
+        other => Err(LuaError::RuntimeError(format!(
+            "unknown range kind \"{other}\""
+        ))),
+    }
+}
+
+fn selection(lua: &Lua, id: u64) -> LuaResult<LuaTable> {
+    read_open(lua, id, |_, snap| {
+        let out = lua.create_table()?;
+        for (i, region) in snap.selection.iter().enumerate() {
+            let entry = lua.create_table()?;
+            entry.set(
+                "anchor",
+                pos_table(lua, char_pos(&snap.buffer, region.anchor))?,
+            )?;
+            entry.set(
+                "head",
+                pos_table(lua, char_pos(&snap.buffer, region.cursor))?,
+            )?;
+            entry.set("kind", kind_name(region.kind))?;
+            out.set(i + 1, entry)?;
+        }
+        Ok(out)
+    })
+}
+
+fn selection_text(lua: &Lua, id: u64) -> LuaResult<LuaTable> {
+    read_open(lua, id, |_, snap| {
+        let out = lua.create_table()?;
+        for (i, region) in snap.selection.iter().enumerate() {
+            if region.kind == crate::wrap::RangeKind::Blockwise {
+                return Err(LuaError::RuntimeError(
+                    "block selection text is not supported yet".into(),
+                ));
+            }
+            let (start, end) = region.buffer_span(&snap.buffer);
+            out.set(i + 1, text_of(&snap.buffer, start..end))?;
+        }
+        Ok(out)
+    })
+}
+
+fn set_selection(lua: &Lua, id: u64, regions: &LuaTable) -> LuaResult<()> {
+    let mut entries = Vec::new();
+    for entry in regions.sequence_values::<LuaTable>() {
+        entries.push(entry?);
+    }
+    let parsed = read_open(lua, id, |_, snap| {
+        entries
+            .iter()
+            .map(|entry| {
+                let anchor = char_offset(&snap.buffer, pos_of(&entry.get::<LuaTable>("anchor")?)?)?;
+                let cursor = char_offset(&snap.buffer, pos_of(&entry.get::<LuaTable>("head")?)?)?;
+                let kind: Option<String> = entry.get("kind")?;
+                Ok(crate::selection::Region {
+                    anchor,
+                    cursor,
+                    kind: kind_from_name(kind.as_deref().unwrap_or("char"))?,
+                })
+            })
+            .collect::<LuaResult<Vec<_>>>()
+    })?;
+    let shared = lua
+        .app_data_ref::<Rc<RefCell<LuaSharedState>>>()
+        .ok_or_else(|| LuaError::RuntimeError("plugin state unavailable".into()))?;
+    let mut state = shared.borrow_mut();
+    if !state.is_active {
+        return Err(LuaError::RuntimeError(
+            "cannot set selection: plugin generation is retired".to_string(),
+        ));
+    }
+    state.queue_selection(id, parsed);
+    Ok(())
+}
 pub(in crate::plugin) fn buf_value(lua: &Lua, id: u64) -> LuaResult<LuaAnyUserData> {
     let cache =
         if let LuaValue::Table(table) = lua.named_registry_value::<LuaValue>(REGISTRY_KEY)? {

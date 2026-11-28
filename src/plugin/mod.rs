@@ -446,6 +446,10 @@ pub(crate) enum PluginMutation {
         key: String,
         value: crate::annotations::value::Value,
     },
+    SetSelection {
+        buf: DocumentId,
+        regions: Vec<crate::selection::Region>,
+    },
     StartJob {
         id: u64,
         spec: crate::job_manager::jobs::plugin_process::JobSpec,
@@ -642,6 +646,7 @@ pub(crate) struct BufSyncKey {
     pub(crate) meta: u64,
     pub(crate) options: u64,
     pub(crate) annotations: u64,
+    pub(crate) selection: u64,
 }
 
 /// Central plugin coordinator, owned by the `Editor`: dispatches [`EditorEvent`]s to handlers,
