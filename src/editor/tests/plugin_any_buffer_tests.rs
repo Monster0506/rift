@@ -565,7 +565,7 @@ fn thirty_third_buffer_creation_fails_without_losing_the_first_thirty_two() {
         end
         local current = rift.current_buf()
         local ok, err = pcall(rift.create_scratch_buf, 'overflow', { 'bad' })
-        assert(not ok and tostring(err):find('more than 32 buffers'), tostring(err))
+        assert(not ok and tostring(err):find('creation quota exceeded'), tostring(err))
         assert(rift.current_buf() == current)
     ",
     );
@@ -712,4 +712,101 @@ fn text_ranges_and_bad_positions_follow_the_contract() {
              assert(b:text() == 'alpha\\nbeta')"
         ),
     );
+}
+
+#[test]
+fn offset_and_pos_use_byte_offsets_and_row_col() {
+    let (_dir, editor, _first, _second) = background_file();
+    lua_ok(
+        &editor,
+        r"
+        local b = rift.buf.create { lines = { 'héllo', 'beta' } }
+        assert(b:offset({ row = 1, col = 3 }) == 3)
+        assert(b:offset({ row = 2, col = 4 }) == 11)
+        local p = b:pos(8)
+        assert(p.row == 2 and p.col == 1)
+        local ok, err = pcall(function() return b:pos(2) end)
+        assert(not ok and tostring(err):find('position out of range'), tostring(err))
+        ",
+    );
+}
+
+#[test]
+fn closing_the_active_buffer_keeps_the_editor_running() {
+    let (_dir, mut editor, _first, second) = background_file();
+    lua_ok(&editor, &format!("rift.buf({second}):close()"));
+    sync(&mut editor);
+    assert!(!editor.should_quit());
+    assert!(editor
+        .document_manager
+        .get_document(DocumentId::new(second))
+        .is_none());
+}
+
+#[test]
+fn closed_handle_reads_invalid_at_once_and_raises_on_use() {
+    let (_dir, mut editor, first, _second) = background_file();
+    lua_ok(
+        &editor,
+        &format!(
+            "local h = rift.buf({first})
+             h:close()
+             assert(not h:is_valid())
+             local ok, err = pcall(function() return h:lines() end)
+             assert(not ok and tostring(err):find('is closed'), tostring(err))"
+        ),
+    );
+    sync(&mut editor);
+    assert!(editor
+        .document_manager
+        .get_document(DocumentId::new(first))
+        .is_none());
+}
+
+#[test]
+fn unsaved_buffer_stays_open_without_force() {
+    let (_dir, mut editor, first, _second) = background_file();
+    lua_ok(
+        &editor,
+        &format!(
+            "local h = rift.buf({first})
+             h:set_text({{ start = {{ row = 1, col = 0 }}, stop = {{ row = 1, col = 0 }} }}, 'x')
+             h:close()"
+        ),
+    );
+    sync(&mut editor);
+    assert_eq!(text(&editor, first), "xalpha\nbeta");
+}
+
+#[test]
+fn closing_the_last_buffer_leaves_an_empty_scratch() {
+    let mut editor = create_editor();
+    editor.plugin_host.mark_lua_used();
+    editor.update_lua_state();
+    let only = editor.active_document_id().get();
+    lua_ok(&editor, "rift.buf():close()");
+    sync(&mut editor);
+    assert!(editor
+        .document_manager
+        .get_document(DocumentId::new(only))
+        .is_none());
+    assert_eq!(editor.active_document().buffer().to_string(), "");
+    assert!(!editor.should_quit());
+}
+
+#[test]
+fn buf_create_table_form_returns_a_usable_handle() {
+    let (_dir, mut editor, _first, _second) = background_file();
+    lua_ok(
+        &editor,
+        r"
+        local b = rift.buf.create { lines = { 'one', 'two' } }
+        assert(b:lines()[2] == 'two')
+        _G.made = b.id
+        local ok, err = pcall(rift.buf.create, { scratch = true, kind = 'log' })
+        assert(not ok and tostring(err):find('scratch buffers have kind'), tostring(err))
+        ",
+    );
+    sync(&mut editor);
+    lua_ok(&editor, "assert(rift.buf(_G.made):lines()[1] == 'one')");
 }

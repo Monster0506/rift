@@ -61,6 +61,6 @@ fn creation_quota_allows_32_buffers_per_sync_then_raises() {
         &editor,
         "for i = 1, 32 do rift.create_scratch_buf('s' .. i, {}) end \
          local ok, err = pcall(rift.create_scratch_buf, 's33', {}) \
-         assert(not ok and tostring(err):find('cannot create more than 32 buffers'), tostring(err))",
+         assert(not ok and tostring(err):find('creation quota exceeded'), tostring(err))",
     );
 }

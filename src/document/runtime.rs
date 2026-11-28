@@ -22,7 +22,7 @@ impl BufferKindId {
     pub(crate) const CLIPBOARD_ENTRY: Self = Self(NonZeroU32::new(7).unwrap());
     pub(crate) const LOCATION_LIST: Self = Self(NonZeroU32::new(8).unwrap());
     pub(crate) const REGIONS: Self = Self(NonZeroU32::new(9).unwrap());
-    pub(super) const SCRATCH: Self = Self(NonZeroU32::new(10).unwrap());
+    pub(crate) const SCRATCH: Self = Self(NonZeroU32::new(10).unwrap());
     pub(crate) const GIT_STATUS: Self = Self(NonZeroU32::new(11).unwrap());
     pub(crate) const GIT_COMMIT_MESSAGE: Self = Self(NonZeroU32::new(12).unwrap());
     pub(crate) const GIT_BLAME: Self = Self(NonZeroU32::new(13).unwrap());

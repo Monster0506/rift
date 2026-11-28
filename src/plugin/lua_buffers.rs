@@ -7,6 +7,12 @@ use mlua::prelude::*;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+type CreationArgs = (
+    Option<String>,
+    Vec<String>,
+    Vec<(String, crate::annotations::value::Value)>,
+);
+
 impl LuaHost {
     pub(super) fn register_edits(
         lua: &Lua,
@@ -186,7 +192,12 @@ impl LuaHost {
             let f = lua.create_function(move |lua, ()| {
                 let s = sh.borrow_mut();
                 let result = lua.create_table()?;
-                for (i, b) in s.buf_list.iter().enumerate() {
+                for (i, b) in s
+                    .buf_list
+                    .iter()
+                    .filter(|b| s.snapshot(b.id as u64).is_some())
+                    .enumerate()
+                {
                     let entry = lua.create_table()?;
                     entry.set("id", lua_int(b.id))?;
                     entry.set("name", b.name.as_str())?;
@@ -439,53 +450,30 @@ impl LuaHost {
             let sh = Rc::clone(shared);
             let create =
                 lua.create_function(move |lua, (kind, opts): (String, Option<LuaTable>)| {
-                    let title = opts
-                        .as_ref()
-                        .and_then(|table| table.get::<Option<String>>("title").ok())
-                        .flatten();
-                    let lines: Vec<String> = opts
-                        .as_ref()
-                        .and_then(|table| table.get::<Option<LuaTable>>("lines").ok())
-                        .flatten()
-                        .map(|table| table.sequence_values::<String>().collect())
-                        .transpose()?
-                        .unwrap_or_default();
-                    let mut vars = Vec::new();
-                    if let Some(table) = opts
-                        .as_ref()
-                        .and_then(|table| table.get::<Option<LuaTable>>("vars").ok())
-                        .flatten()
-                    {
-                        for pair in table.pairs::<String, LuaValue>() {
-                            let (key, value) = pair?;
-                            vars.push((key, value_from_lua(&value)?));
-                        }
-                    }
-                    let kinds: LuaTable = lua.globals().get("_rift_buffer_kinds")?;
-                    let read_only = kinds
-                        .get::<Option<LuaTable>>(kind.as_str())?
-                        .map_or(Ok(false), |entry| entry.get::<bool>("read_only"))?;
-                    let mut s = sh.borrow_mut();
-                    let id = s.create_local_buf(&kind, title.as_deref(), &lines, read_only)?;
-                    let local_vars = s.buffer_vars.entry(id).or_default();
-                    local_vars.extend(vars.iter().cloned());
-                    if let Some(title) = &title {
-                        local_vars.insert(
-                            "title".to_string(),
-                            crate::annotations::value::Value::Str(title.clone()),
-                        );
-                    }
-                    s.synced.buffer_vars = None;
-                    s.mutations.push(PluginMutation::CreateBuffer {
-                        id: DocumentId::new(id),
-                        kind,
-                        title,
-                        lines,
-                        vars,
-                    });
-                    handles_api::buf_value(lua, id)
+                    let (title, lines, vars) = Self::creation_args(opts.as_ref())?;
+                    Self::create_now(lua, &sh, kind, title, lines, vars)
                 })?;
             api.set("create_buffer", create)?;
+        }
+        {
+            let sh = Rc::clone(shared);
+            let create = lua.create_function(move |lua, opts: LuaTable| {
+                let scratch: Option<bool> = opts.get("scratch")?;
+                let kind: Option<String> = opts.get("kind")?;
+                let kind = match (scratch, kind) {
+                    (Some(true), Some(kind)) if kind != "scratch" => {
+                        return Err(LuaError::RuntimeError(format!(
+                            "scratch buffers have kind \"scratch\", not \"{kind}\""
+                        )));
+                    }
+                    (_, kind) => kind.unwrap_or_else(|| "scratch".to_string()),
+                };
+                let (title, lines, vars) = Self::creation_args(Some(&opts))?;
+                let name: Option<String> = opts.get("name")?;
+                Self::create_now(lua, &sh, kind, title.or(name), lines, vars)
+            })?;
+            let buf: LuaTable = api.get("buf")?;
+            buf.set("create", create)?;
         }
 
         {
@@ -524,6 +512,59 @@ impl LuaHost {
             api.set("unmap_buffer_kind", unmap)?;
         }
         Ok(())
+    }
+    fn creation_args(opts: Option<&LuaTable>) -> LuaResult<CreationArgs> {
+        let Some(opts) = opts else {
+            return Ok((None, Vec::new(), Vec::new()));
+        };
+        let title: Option<String> = opts.get("title")?;
+        let lines: Vec<String> = match opts.get::<Option<LuaTable>>("lines")? {
+            Some(table) => table
+                .sequence_values::<String>()
+                .collect::<LuaResult<_>>()?,
+            None => Vec::new(),
+        };
+        let mut vars = Vec::new();
+        if let Some(table) = opts.get::<Option<LuaTable>>("vars")? {
+            for pair in table.pairs::<String, LuaValue>() {
+                let (key, value) = pair?;
+                vars.push((key, value_from_lua(&value)?));
+            }
+        }
+        Ok((title, lines, vars))
+    }
+
+    fn create_now(
+        lua: &Lua,
+        sh: &Rc<RefCell<LuaSharedState>>,
+        kind: String,
+        title: Option<String>,
+        lines: Vec<String>,
+        vars: Vec<(String, crate::annotations::value::Value)>,
+    ) -> LuaResult<LuaAnyUserData> {
+        let kinds: LuaTable = lua.globals().get("_rift_buffer_kinds")?;
+        let read_only = kinds
+            .get::<Option<LuaTable>>(kind.as_str())?
+            .map_or(Ok(false), |entry| entry.get::<bool>("read_only"))?;
+        let mut s = sh.borrow_mut();
+        let id = s.create_local_buf(&kind, title.as_deref(), &lines, read_only)?;
+        let local_vars = s.buffer_vars.entry(id).or_default();
+        local_vars.extend(vars.iter().cloned());
+        if let Some(title) = &title {
+            local_vars.insert(
+                "title".to_string(),
+                crate::annotations::value::Value::Str(title.clone()),
+            );
+        }
+        s.synced.buffer_vars = None;
+        s.mutations.push(PluginMutation::CreateBuffer {
+            id: DocumentId::new(id),
+            kind,
+            title,
+            lines,
+            vars,
+        });
+        handles_api::buf_value(lua, id)
     }
 
     pub(super) fn register_buffer_vars(

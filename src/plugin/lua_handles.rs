@@ -42,6 +42,16 @@ impl mlua::UserData for BufHandle {
         methods.add_method("apply_edits", |lua, this, edits: LuaTable| {
             apply_edits(lua, this.id, &edits)
         });
+        methods.add_method("offset", |lua, this, pos: LuaTable| {
+            byte_offset(lua, this.id, &pos)
+        });
+        methods.add_method("pos", |lua, this, offset: i64| pos_at(lua, this.id, offset));
+        methods.add_method(
+            "close",
+            |lua, this, (opts, callback): (Option<LuaTable>, Option<LuaFunction>)| {
+                close(lua, this.id, opts, callback.as_ref())
+            },
+        );
         methods.add_meta_method(LuaMetaMethod::ToString, |_, this, ()| {
             Ok(format!("buf:{}", this.id))
         });
@@ -387,4 +397,62 @@ impl FromLua for BufArg {
             ))),
         }
     }
+}
+
+fn byte_offset(lua: &Lua, id: u64, pos: &LuaTable) -> LuaResult<i64> {
+    read_open(lua, id, |_, snap| {
+        let chars = char_offset(&snap.buffer, pos_of(pos)?)?;
+        Ok(lua_int(snap.buffer.char_to_byte(chars)))
+    })
+}
+
+fn pos_at(lua: &Lua, id: u64, offset: i64) -> LuaResult<LuaTable> {
+    read_open(lua, id, |_, snap| {
+        let buffer = &snap.buffer;
+        let bytes = usize::try_from(offset)
+            .ok()
+            .filter(|&b| b <= buffer.byte_len())
+            .ok_or_else(out_of_range)?;
+        let chars = buffer.byte_to_char(bytes);
+        if buffer.char_to_byte(chars) != bytes {
+            return Err(out_of_range());
+        }
+        let (row, col) = buffer.char_to_row_byte_col(chars);
+        pos_table(lua, (lua_int(row + 1), lua_int(col)))
+    })
+}
+
+fn close(
+    lua: &Lua,
+    id: u64,
+    opts: Option<LuaTable>,
+    callback: Option<&LuaFunction>,
+) -> LuaResult<()> {
+    if callback.is_some() {
+        return Err(LuaError::RuntimeError(
+            "b:close callbacks are not supported yet".into(),
+        ));
+    }
+    let force = match opts {
+        Some(table) => table.get::<Option<bool>>("force")?.unwrap_or(false),
+        None => false,
+    };
+    let shared = lua
+        .app_data_ref::<Rc<RefCell<LuaSharedState>>>()
+        .ok_or_else(|| LuaError::RuntimeError("plugin state unavailable".into()))?;
+    let mut state = shared.borrow_mut();
+    if !state.is_active {
+        return Err(LuaError::RuntimeError(
+            "cannot close buffer: plugin generation is retired".into(),
+        ));
+    }
+    if state.snapshot(id).is_none() {
+        return Err(LuaError::RuntimeError(format!("buffer {id} is closed")));
+    }
+    state.closing.insert(id);
+    state.mutations.push(PluginMutation::CloseBuffer {
+        buf: DocumentId::new(id),
+        force,
+    });
+    Ok(())
 }

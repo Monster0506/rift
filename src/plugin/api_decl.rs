@@ -18,6 +18,7 @@ pub(crate) const API: &[(&str, &str)] = &[
     ("append_lines", "Rust"),
     ("buf", "Rust"),
     ("buf.list", "Rust"),
+    ("buf.create", "Rust"),
     ("buf_kind", "Rust"),
     ("can_redo", "Rust"),
     ("can_undo", "Rust"),

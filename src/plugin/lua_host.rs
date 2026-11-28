@@ -257,6 +257,7 @@ struct LuaSharedState {
     user_settings: crate::state::UserSettings,
     synced: SyncKeys,
     diverged: std::collections::HashSet<u64>,
+    closing: std::collections::HashSet<u64>,
     timers: timer_api::Timers,
     #[cfg(feature = "treesitter")]
     language_loader: Arc<crate::syntax::loader::LanguageLoader>,
@@ -346,12 +347,15 @@ impl LuaSharedState {
     fn target(&self, buf: Option<u64>) -> LuaResult<u64> {
         match buf {
             None => Ok(self.current_id()),
-            Some(id) if self.bufs.contains_key(&id) => Ok(id),
+            Some(id) if self.snapshot(id).is_some() => Ok(id),
             Some(id) => Err(LuaError::RuntimeError(format!("no open buffer {id}"))),
         }
     }
 
     fn snapshot(&self, buf: u64) -> Option<&BufSnapshot> {
+        if self.closing.contains(&buf) {
+            return None;
+        }
         self.bufs.get(&buf)
     }
 
@@ -407,7 +411,7 @@ impl LuaSharedState {
             ));
         }
         let id = self.creation_ids.pop().ok_or_else(|| {
-            LuaError::RuntimeError("cannot create more than 32 buffers before the next sync".into())
+            LuaError::RuntimeError("creation quota exceeded; continue from rift.schedule".into())
         })?;
         let buffer = crate::buffer::TextBuffer::from_text(&lines.join("\n"));
         self.buf_list.push(BufEntry {
@@ -473,6 +477,7 @@ impl LuaSharedState {
             user_settings: crate::state::UserSettings::new(),
             synced: SyncKeys::default(),
             diverged: std::collections::HashSet::new(),
+            closing: std::collections::HashSet::new(),
             timers: timer_api::Timers::default(),
             #[cfg(feature = "treesitter")]
             language_loader,
@@ -1267,6 +1272,7 @@ impl LuaHost {
         let s = &mut *guard;
         s.buf_id = update.buf_id;
         s.creation_ids = update.creation_ids;
+        s.closing.clear();
         if let Some(bufs) = update.bufs {
             s.bufs
                 .retain(|id, _| bufs.iter().any(|(live, _)| live == id));

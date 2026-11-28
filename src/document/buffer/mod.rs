@@ -424,6 +424,17 @@ impl TextBuffer {
 
     #[must_use]
     #[cfg(feature = "plugins")]
+    pub(crate) fn char_to_row_byte_col(&self, char_index: usize) -> (usize, usize) {
+        let row = self.line_index.get_line_at(char_index);
+        let start = self.line_index.get_line_start(row);
+        (
+            row,
+            self.char_to_byte(char_index) - self.char_to_byte(start),
+        )
+    }
+
+    #[must_use]
+    #[cfg(feature = "plugins")]
     pub(crate) fn byte_col_to_char_col(&self, row: usize, byte_col: usize) -> Option<usize> {
         let start = self.line_index.get_line_start(row);
         let base = self.char_to_byte(start);

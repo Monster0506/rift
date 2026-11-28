@@ -659,32 +659,42 @@ impl<T: TerminalBackend> Editor<T> {
             );
             return;
         };
+        let is_scratch = descriptor.id() == crate::document::runtime::BufferKindId::SCRATCH;
         let Some(reservation) = self.claim_buffer_creation(id) else {
             return;
         };
-        let mut document = match crate::document::Document::new(reservation.id()) {
-            Ok(document) => document,
-            Err(error) => {
-                self.notify_error(error);
-                return;
+        let mut document = if is_scratch {
+            crate::document::Document::new_scratch(
+                reservation.id(),
+                title.unwrap_or("scratch").to_string(),
+                lines,
+            )
+        } else {
+            let mut document = match crate::document::Document::new(reservation.id()) {
+                Ok(document) => document,
+                Err(error) => {
+                    self.notify_error(error);
+                    return;
+                }
+            };
+            document.kind = crate::document::kind::BufferKind::new(descriptor);
+            document.state = crate::document::runtime::StateSlot::new(
+                crate::document::runtime::PLUGIN_BUFFER_STATE_KEY,
+                crate::document::runtime::PluginBufferState,
+            );
+            let text = lines.join("\n");
+            if !text.is_empty() {
+                document.replace_content(&text, crate::document::ops::ContentKind::Load);
             }
+            document
         };
         document.set_handle(reservation.handle());
-        document.kind = crate::document::kind::BufferKind::new(descriptor);
         document.initialize_vars(vars);
         if let Some(title_str) = title {
             document.set_var(
                 "title".to_string(),
                 crate::annotations::value::Value::Str(title_str.to_string()),
             );
-        }
-        document.state = crate::document::runtime::StateSlot::new(
-            crate::document::runtime::PLUGIN_BUFFER_STATE_KEY,
-            crate::document::runtime::PluginBufferState,
-        );
-        let text = lines.join("\n");
-        if !text.is_empty() {
-            document.replace_content(&text, crate::document::ops::ContentKind::Load);
         }
         let draft = match crate::document::manager::DocumentDraft::new(reservation, document) {
             Ok(draft) => draft,
@@ -1046,17 +1056,15 @@ impl<T: TerminalBackend> Editor<T> {
     fn plugin_close_buffer(&mut self, buf: DocumentId, force: bool) {
         if self.document_manager.get_document(buf).is_none() {
             self.drop_plugin_write(buf, "close_buf");
-        } else if self.active_document_id() == buf {
-            self.quit(super::ops::quit::QuitRequest::Close { force });
+            return;
+        }
+        let intent = if force {
+            crate::document::manager::RemovalIntent::Force
         } else {
-            let result = if force {
-                self.close_buffer(buf, crate::document::manager::RemovalIntent::Force)
-            } else {
-                self.close_buffer(buf, crate::document::manager::RemovalIntent::Normal)
-            };
-            if let Err(error) = result {
-                self.notify_error(error);
-            }
+            crate::document::manager::RemovalIntent::Normal
+        };
+        if let Err(error) = self.close_buffer(buf, intent) {
+            self.notify_error(error);
         }
     }
 
