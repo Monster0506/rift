@@ -231,6 +231,30 @@ impl<T: TerminalBackend> Editor<T> {
         )
             .hash(&mut layout);
         self.split_tree.hash_layout(&mut layout);
+        self.state.settings.revision().hash(&mut layout);
+        for (id, window) in self.split_tree.windows() {
+            self.window_view(*id)
+                .map(|view| {
+                    (
+                        view.top_line(),
+                        view.top_visual_row(),
+                        view.left_col(),
+                        view.visible_rows(),
+                    )
+                })
+                .hash(&mut layout);
+            self.document_manager
+                .get_document(window.document_id)
+                .map(|doc| {
+                    (
+                        window.view_cursor(doc.buffer()),
+                        doc.buffer().revision(),
+                        doc.options().revision(),
+                        doc.annotations.revision(),
+                    )
+                })
+                .hash(&mut layout);
+        }
         SyncKeys {
             user_settings: Some(self.state.settings.revision()),
             buf_list: Some(fingerprint(self.lua_buf_views())),
@@ -336,10 +360,59 @@ impl<T: TerminalBackend> Editor<T> {
                 let buf = self.split_tree.get_window(l.window_id).map_or(0, |w| {
                     usize::try_from(w.document_id.get()).unwrap_or(usize::MAX)
                 });
-                let (top, left) = self
+                let (top, left, visible_rows) =
+                    self.window_view(l.window_id).map_or((0, 0, 0), |view| {
+                        (view.top_line(), view.left_col(), view.visible_rows())
+                    });
+                let cursor = self
                     .split_tree
                     .get_window(l.window_id)
-                    .map_or((0, 0), |w| (w.viewport.top_line(), w.viewport.left_col()));
+                    .and_then(|window| {
+                        self.document_manager
+                            .get_document(window.document_id)
+                            .map(|doc| window.view_cursor(doc.buffer()))
+                    })
+                    .unwrap_or(0);
+                let view = self.window_view(l.window_id);
+                let top_visual = view.map_or(0, crate::viewport::Viewport::top_visual_row);
+                let doc = self
+                    .split_tree
+                    .get_window(l.window_id)
+                    .and_then(|window| self.document_manager.get_document(window.document_id));
+                let wrap = doc.and_then(|doc| {
+                    let cols = view.map_or(l.cols, crate::viewport::Viewport::visible_cols);
+                    let content = cols
+                        .saturating_sub(Self::line_number_gutter_width(doc))
+                        .max(1);
+                    super::resolve_wrap_params(
+                        doc,
+                        content,
+                        self.state.settings.soft_wrap(),
+                        self.state.settings.wrap_width(),
+                    )
+                });
+                let eol_rows = doc.filter(|_| wrap.is_some()).map_or_else(Vec::new, |doc| {
+                    doc.annotations.trailing_adornment_lines(
+                        self.state.settings.lsp().virtual_text,
+                        |byte| {
+                            doc.buffer()
+                                .line_index
+                                .get_line_at(doc.buffer().byte_to_char(byte))
+                        },
+                    )
+                });
+                let gutter = doc.map_or(0, Self::line_number_gutter_width);
+                let visible_cols = view.map_or(l.cols, crate::viewport::Viewport::visible_cols);
+                let tab_width = doc.map_or(4, |doc| doc.options().tab_width());
+                let leading: Vec<_> = doc.map_or_else(Vec::new, |doc| {
+                    doc.annotations
+                        .inline_adornments(None, None, 0..doc.buffer().byte_len().saturating_add(1))
+                        .into_iter()
+                        .filter_map(|(start, _, text, _, leading)| {
+                            leading.then(|| (start, text.chars().count()))
+                        })
+                        .collect()
+                });
                 crate::plugin::lua_host::WinEntry {
                     id: l.window_id.get(),
                     buf,
@@ -349,6 +422,15 @@ impl<T: TerminalBackend> Editor<T> {
                     cols: l.cols,
                     top,
                     left,
+                    visible_rows,
+                    cursor,
+                    top_visual,
+                    wrap,
+                    eol_rows: eol_rows.into(),
+                    gutter,
+                    visible_cols,
+                    tab_width,
+                    leading: leading.into(),
                 }
             })
             .collect()
@@ -464,6 +546,8 @@ impl<T: TerminalBackend> Editor<T> {
             | PluginMutation::SetCursor { .. }
             | PluginMutation::CenterOnLine { .. } => self.apply_buffer_change(&mutation),
             PluginMutation::SetScroll(..)
+            | PluginMutation::SetWindowScroll { .. }
+            | PluginMutation::SetWindowCursor { .. }
             | PluginMutation::SetLineEnding { .. }
             | PluginMutation::SetBufferVar { .. }
             | PluginMutation::SetSelection { .. } => self.apply_cursor_mutation(mutation),
@@ -581,7 +665,25 @@ impl<T: TerminalBackend> Editor<T> {
 
     fn apply_cursor_mutation(&mut self, mutation: PluginMutation) {
         match mutation {
-            PluginMutation::SetScroll(top, left) => self.scroll_focused_view(top, left),
+            PluginMutation::SetScroll(top, left) => {
+                self.scroll_window_view(self.split_tree.focused_window_id(), top, left);
+            }
+            PluginMutation::SetWindowScroll {
+                win,
+                top,
+                top_visual,
+                left,
+            } => {
+                self.set_window_scroll(
+                    crate::split::window::WindowId::new(win),
+                    top,
+                    left,
+                    top_visual,
+                );
+            }
+            PluginMutation::SetWindowCursor { win, buf, chars } => {
+                self.set_window_cursor(crate::split::window::WindowId::new(win), buf, chars);
+            }
             PluginMutation::SetLineEnding { buf, ending } => {
                 self.plugin_set_line_ending(buf, &ending);
             }

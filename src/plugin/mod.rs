@@ -277,6 +277,17 @@ pub(crate) enum PluginMutation {
     },
     /// Set the viewport scroll position (`top_line`, `left_col`).
     SetScroll(usize, usize),
+    SetWindowScroll {
+        win: u64,
+        top: usize,
+        top_visual: usize,
+        left: usize,
+    },
+    SetWindowCursor {
+        win: u64,
+        buf: DocumentId,
+        chars: usize,
+    },
     SetLineEnding {
         buf: DocumentId,
         ending: String,

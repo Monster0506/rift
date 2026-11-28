@@ -5,7 +5,9 @@ use mlua::prelude::*;
 
 use super::handles_api;
 use super::{LuaSharedState, WinEntry};
+use crate::document::ops::{BufferChange, BufferTarget};
 use crate::plugin::lua_value::lua_int;
+use crate::plugin::PluginMutation;
 
 const REGISTRY_KEY: &str = "rift.win_handles";
 
@@ -27,6 +29,57 @@ impl mlua::UserData for WinHandle {
         methods.add_method("buf", |lua, this, ()| {
             let entry = open(lua, this.id)?;
             handles_api::buf_value(lua, buf_id(&entry)?)
+        });
+        methods.add_method("cursor", |lua, this, ()| {
+            let entry = open(lua, this.id)?;
+            handles_api::cursor_at(lua, buf_id(&entry)?, entry.cursor)
+        });
+        methods.add_method("set_cursor", |lua, this, pos: LuaTable| {
+            let entry = open(lua, this.id)?;
+            let buf = buf_id(&entry)?;
+            let chars = handles_api::cursor_offset(lua, buf, &pos)?;
+            let shared = state_rc(lua)?;
+            let mut state = shared.borrow_mut();
+            if !state.is_active {
+                return Err(LuaError::RuntimeError(
+                    "cannot set cursor: plugin generation is retired".into(),
+                ));
+            }
+            if state.focused_win_id == this.id {
+                if let Some(snap) = state.bufs.get_mut(&buf) {
+                    let (row, _) = snap.buffer.char_to_row_byte_col(chars);
+                    let col = chars - snap.buffer.line_col_position(row, 0);
+                    let change = BufferChange::Cursor { row, col };
+                    let _ = change.apply(BufferTarget::Snapshot(
+                        &mut snap.buffer,
+                        snap.meta.edit_policy,
+                    ));
+                    snap.meta.cursor = (row, col);
+                }
+                state.diverged.insert(buf);
+            }
+            if let Some(win) = state.win_list.iter_mut().find(|win| win.id == this.id) {
+                win.cursor = chars;
+            }
+            state.synced.win_list = None;
+            state.mutations.push(PluginMutation::SetWindowCursor {
+                win: this.id,
+                buf: crate::document::DocumentId::new(buf),
+                chars,
+            });
+            Ok(())
+        });
+        methods.add_method("scroll", |lua, this, ()| {
+            let entry = open(lua, this.id)?;
+            let (top, _) = visible_range(lua, this.id)?;
+            Ok((top, lua_int(entry.left)))
+        });
+        methods.add_method("set_scroll", |lua, this, (top, left): (i64, i64)| {
+            set_scroll(lua, this.id, top, left)
+        });
+        methods.add_method("visible_range", |lua, this, ()| visible_range(lua, this.id));
+        methods.add_method("screen_pos", |lua, this, pos: LuaTable| {
+            screen_pos(lua, this.id, &pos)
         });
         methods.add_meta_method(LuaMetaMethod::ToString, |_, this, ()| {
             Ok(format!("win:{}", this.id))
@@ -79,12 +132,148 @@ fn info(lua: &Lua, id: u64) -> LuaResult<LuaTable> {
     t.set("buf", handles_api::buf_value(lua, buf_id(&entry)?)?)?;
     t.set("row", lua_int(entry.row))?;
     t.set("col", lua_int(entry.col))?;
-    t.set("top", lua_int(entry.top + 1))?;
+    t.set("top", visible_range(lua, id)?.0)?;
     t.set("left", lua_int(entry.left))?;
     t.set("height", lua_int(entry.rows))?;
     t.set("width", lua_int(entry.cols))?;
     t.set("current", entry.id == focused)?;
     Ok(t)
+}
+
+fn set_scroll(lua: &Lua, id: u64, top: i64, left: i64) -> LuaResult<()> {
+    let entry = open(lua, id)?;
+    let shared = state_rc(lua)?;
+    let mut state = shared.borrow_mut();
+    let buf = buf_id(&entry)?;
+    let total = state
+        .snapshot(buf)
+        .ok_or_else(|| LuaError::RuntimeError(format!("buffer {buf} is closed")))?
+        .buffer
+        .get_total_lines();
+    let out_of_range = || LuaError::RuntimeError("scroll out of range".into());
+    let top = usize::try_from(top)
+        .ok()
+        .and_then(|t| t.checked_sub(1))
+        .filter(|&t| t < total)
+        .ok_or_else(out_of_range)?;
+    let left = usize::try_from(left).map_err(|_| out_of_range())?;
+    let top_visual = if let Some((width, tab_width)) = entry.wrap {
+        let snap = state
+            .snapshot(buf)
+            .ok_or_else(|| LuaError::RuntimeError(format!("buffer {buf} is closed")))?;
+        let mut map =
+            crate::wrap::DisplayMap::empty(width, tab_width).with_eol_rows(entry.eol_rows.to_vec());
+        map.extend_to_char(&snap.buffer, snap.buffer.line_col_position(top, 0));
+        map.logical_to_first_visual(top)
+    } else {
+        top
+    };
+    if !state.is_active {
+        return Err(LuaError::RuntimeError(
+            "cannot set scroll: plugin generation is retired".to_string(),
+        ));
+    }
+    if let Some(win) = state.win_list.iter_mut().find(|w| w.id == id) {
+        win.top = top;
+        win.left = left;
+        win.top_visual = top_visual;
+    }
+    if state.focused_win_id == id {
+        state.scroll = (top, left);
+    }
+    state.synced.win_list = None;
+    state.mutations.push(PluginMutation::SetWindowScroll {
+        win: id,
+        top,
+        top_visual,
+        left,
+    });
+    Ok(())
+}
+
+fn visible_range(lua: &Lua, id: u64) -> LuaResult<(i64, i64)> {
+    let entry = open(lua, id)?;
+    let buf = buf_id(&entry)?;
+    let shared = state_rc(lua)?;
+    let state = shared.borrow();
+    let snap = state
+        .snapshot(buf)
+        .ok_or_else(|| LuaError::RuntimeError(format!("buffer {buf} is closed")))?;
+    let rows = entry.visible_rows.saturating_sub(1);
+    if let Some((width, tab_width)) = entry.wrap {
+        let mut map =
+            crate::wrap::DisplayMap::empty(width, tab_width).with_eol_rows(entry.eol_rows.to_vec());
+        map.extend_to_row(&snap.buffer, entry.top_visual.saturating_add(rows.max(1)));
+        let first = map
+            .get_visual_row(entry.top_visual)
+            .map_or(0, |row| row.logical_line);
+        let last = map
+            .get_visual_row(entry.top_visual.saturating_add(rows.saturating_sub(1)))
+            .map_or_else(
+                || snap.buffer.get_total_lines().saturating_sub(1),
+                |row| row.logical_line,
+            );
+        Ok((lua_int(first) + 1, lua_int(last) + 1))
+    } else {
+        let last = snap
+            .buffer
+            .get_total_lines()
+            .min(entry.top.saturating_add(rows));
+        Ok((lua_int(entry.top) + 1, lua_int(last)))
+    }
+}
+
+fn screen_pos(lua: &Lua, id: u64, pos: &LuaTable) -> LuaResult<Option<LuaTable>> {
+    let entry = open(lua, id)?;
+    let buf = buf_id(&entry)?;
+    let chars = handles_api::cursor_offset(lua, buf, pos)?;
+    let shared = state_rc(lua)?;
+    let state = shared.borrow();
+    let snap = state
+        .snapshot(buf)
+        .ok_or_else(|| LuaError::RuntimeError(format!("buffer {buf} is closed")))?;
+    let buffer = &snap.buffer;
+    let (line, _) = buffer.char_to_row_byte_col(chars);
+    let line_start = buffer.line_col_position(line, 0);
+    let start_byte = buffer.char_to_byte(line_start);
+    let cursor_byte = buffer.char_to_byte(chars);
+    let leading: usize = entry
+        .leading
+        .iter()
+        .filter(|(offset, _)| *offset >= start_byte && *offset <= cursor_byte)
+        .map(|(_, width)| *width)
+        .sum();
+    let (visual_row, visual_col, top) = if let Some((width, tab_width)) = entry.wrap {
+        let mut map =
+            crate::wrap::DisplayMap::empty(width, tab_width).with_eol_rows(entry.eol_rows.to_vec());
+        map.extend_to_char(buffer, chars);
+        (
+            map.char_to_visual_row(chars),
+            map.char_to_visual_col(chars, buffer) + leading,
+            entry.top_visual,
+        )
+    } else {
+        (
+            line,
+            crate::render::calculate_cursor_column_at(buffer, line, entry.tab_width, chars)
+                + leading,
+            entry.top,
+        )
+    };
+    let Some(row) = visual_row.checked_sub(top) else {
+        return Ok(None);
+    };
+    let Some(col) = visual_col.checked_sub(entry.left) else {
+        return Ok(None);
+    };
+    let col = col.saturating_add(entry.gutter);
+    if row >= entry.visible_rows.saturating_sub(1) || col >= entry.visible_cols {
+        return Ok(None);
+    }
+    let result = lua.create_table()?;
+    result.set("row", lua_int(entry.row.saturating_add(row)) + 1)?;
+    result.set("col", lua_int(entry.col.saturating_add(col)))?;
+    Ok(Some(result))
 }
 
 fn win_value(lua: &Lua, id: u64) -> LuaResult<LuaAnyUserData> {

@@ -1516,3 +1516,220 @@ fn mode_set_rejects_operator_pending_unknown_names_and_callbacks() {
          assert(not ok and tostring(err):find('not supported yet'), tostring(err))",
     );
 }
+
+#[test]
+fn window_cursor_reads_and_writes_byte_positions() {
+    use crate::action::{Action, EditorAction, Motion};
+
+    let mut editor = lua_editor("one two\nthree\n");
+    editor.handle_action(&Action::Editor(EditorAction::Move(Motion::NextWord)));
+    editor.update_lua_state();
+    lua_ok(
+        &editor,
+        "local c = rift.win():cursor() assert(c.row == 1 and c.col == 4, c.col)",
+    );
+
+    lua_ok(
+        &editor,
+        "rift.win():set_cursor({ row = 2, col = 3 }) \
+         local row, col = rift.get_cursor() \
+         assert(row == 2 and col == 3, row .. ':' .. col)",
+    );
+    editor.apply_plugin_mutations();
+    editor.update_lua_state();
+    lua_ok(
+        &editor,
+        "local c = rift.win():cursor() assert(c.row == 2 and c.col == 3, c.row .. ':' .. c.col)",
+    );
+}
+
+#[test]
+fn window_set_cursor_rejects_positions_outside_the_buffer() {
+    let editor = lua_editor("one\n");
+    lua_ok(
+        &editor,
+        "local w = rift.win() \
+         local ok, err = pcall(w.set_cursor, w, { row = 9, col = 0 }) \
+         assert(not ok and tostring(err):find('position out of range'), tostring(err)) \
+         ok, err = pcall(w.set_cursor, w, { row = 1, col = 99 }) \
+         assert(not ok and tostring(err):find('position out of range'), tostring(err))",
+    );
+}
+
+#[test]
+fn window_scroll_round_trips_and_moves_the_viewport() {
+    let mut editor = lua_editor(&"x\n".repeat(100));
+    lua_ok(
+        &editor,
+        "local w = rift.win() w:set_scroll(11, 2) \
+         local top, left = w:scroll() assert(top == 11 and left == 2, top .. ':' .. left)",
+    );
+    editor.apply_plugin_mutations();
+    assert_eq!(editor.focused_viewport().top_line(), 10);
+    assert_eq!(editor.focused_viewport().left_col(), 2);
+
+    editor.update_lua_state();
+    lua_ok(
+        &editor,
+        "local w = rift.win() local top, left = w:scroll() \
+         assert(top == 11 and left == 2, top .. ':' .. left) \
+         assert(w:info().top == 11 and w:info().left == 2)",
+    );
+}
+
+#[test]
+fn window_scroll_follows_scrolling_done_by_the_editor() {
+    let mut editor = lua_editor(&"x\n".repeat(100));
+    editor.update_lua_state();
+    lua_ok(&editor, "assert(rift.win():scroll() == 1)");
+
+    let focused = editor.split_tree.focused_window_id();
+    editor.scroll_window_view(focused, 5, 0);
+    editor.update_lua_state();
+
+    lua_ok(&editor, "assert(rift.win():scroll() == 6)");
+}
+
+#[test]
+fn window_set_scroll_rejects_rows_outside_the_buffer_and_negative_columns() {
+    let editor = lua_editor(&"x\n".repeat(10));
+    lua_ok(
+        &editor,
+        "local w = rift.win() \
+         for _, args in ipairs({ { 0, 0 }, { -1, 0 }, { 1000, 0 }, { 1, -1 } }) do \
+           local ok, err = pcall(w.set_scroll, w, args[1], args[2]) \
+           assert(not ok and tostring(err):find('scroll out of range'), tostring(err)) \
+         end",
+    );
+}
+
+#[test]
+fn window_set_scroll_targets_the_given_window_in_a_split() {
+    let mut editor = lua_editor(&"x\n".repeat(100));
+    do_vsplit(&mut editor);
+    editor.plugin_host.mark_lua_used();
+    editor.update_lua_state();
+    lua_ok(
+        &editor,
+        "local cur = rift.win() \
+         local other for _, w in ipairs(rift.win.list()) do if w ~= cur then other = w end end \
+         other:set_scroll(31, 0)",
+    );
+    editor.apply_plugin_mutations();
+    editor.update_lua_state();
+
+    lua_ok(
+        &editor,
+        "local cur = rift.win() \
+         local other for _, w in ipairs(rift.win.list()) do if w ~= cur then other = w end end \
+         assert(other:scroll() == 31, other:scroll()) \
+         assert(cur:scroll() == 1, cur:scroll())",
+    );
+}
+
+#[test]
+fn window_visible_range_is_bounded_by_the_viewport_and_the_buffer() {
+    let editor = lua_editor(&"x\n".repeat(100));
+    editor.update_lua_state();
+    let rows = editor.focused_viewport().visible_rows().saturating_sub(1);
+    lua_ok(
+        &editor,
+        &format!(
+            "local first, last = rift.win():visible_range() \
+             assert(first == 1 and last == {rows}, first .. ':' .. last)"
+        ),
+    );
+
+    lua_ok(
+        &editor,
+        "local w = rift.win() w:set_scroll(100, 0) \
+         local first, last = w:visible_range() \
+         assert(first == 100 and last == w:buf():info().line_count, first .. ':' .. last)",
+    );
+}
+
+#[test]
+fn window_cursor_write_keeps_same_buffer_windows_independent() {
+    let mut editor = lua_editor("one two\n");
+    do_vsplit(&mut editor);
+    editor.update_lua_state();
+    lua_ok(
+        &editor,
+        "local current = rift.win() \
+         for _, w in ipairs(rift.win.list()) do \
+           if w ~= current then \
+             w:set_cursor({row = 1, col = 4}) \
+             assert(w:cursor().col == 4) \
+             assert(current:cursor().col == 0) \
+           end \
+         end",
+    );
+    editor.apply_plugin_mutations();
+    editor.update_lua_state();
+    lua_ok(
+        &editor,
+        "local current = rift.win() \
+         for _, w in ipairs(rift.win.list()) do \
+           if w ~= current then \
+             assert(w:cursor().col == 4) \
+             assert(current:cursor().col == 0) \
+           end \
+         end",
+    );
+}
+
+#[test]
+fn window_visible_range_accounts_for_wrapped_rows() {
+    let mut editor = create_editor_sized(8, 20);
+    editor
+        .set_option(
+            "editor.soft_wrap",
+            Some("true"),
+            crate::command_line::settings::resolver::OptionScope::Global,
+        )
+        .unwrap();
+    editor
+        .active_document()
+        .set_option("number", Some("false"))
+        .unwrap();
+    load_text(&mut editor, &format!("{}\ntail", "a".repeat(1000)));
+    editor.plugin_host.mark_lua_used();
+    editor.update_and_render().unwrap();
+    editor.update_lua_state();
+    lua_ok(
+        &editor,
+        "local w = rift.win() local first, last = w:visible_range() \
+         assert(first == 1 and last == 1, first .. ':' .. last) \
+         local p = w:screen_pos({row = 1, col = 25}) \
+         assert(p.row == 2 and p.col == 5, p.row .. ':' .. p.col) \
+         w:set_scroll(2, 0) \
+         first, last = w:visible_range() \
+         assert(first == 2 and last == 2, first .. ':' .. last)",
+    );
+}
+
+#[test]
+fn window_screen_pos_uses_display_cells_and_rejects_invalid_positions() {
+    let mut editor = create_editor_sized(8, 20);
+    editor
+        .active_document()
+        .set_option("number", Some("false"))
+        .unwrap();
+    editor
+        .active_document()
+        .set_option("tabwidth", Some("4"))
+        .unwrap();
+    load_text(&mut editor, &format!("a\t界x\n{}", "line\n".repeat(30)));
+    editor.plugin_host.mark_lua_used();
+    editor.update_and_render().unwrap();
+    editor.update_lua_state();
+    lua_ok(
+        &editor,
+        "local w = rift.win() \
+         local p = w:screen_pos({row = 1, col = 5}) \
+         assert(p.row == 1 and p.col == 6, p.row .. ':' .. p.col) \
+         assert(w:screen_pos({row = 20, col = 0}) == nil) \
+         local ok = pcall(w.screen_pos, w, {row = 1, col = 3}) \
+         assert(not ok)",
+    );
+}

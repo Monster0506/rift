@@ -259,6 +259,28 @@ impl<T: TerminalBackend> Editor<T> {
         }
     }
 
+    #[cfg(feature = "plugins")]
+    pub(in crate::editor) fn set_window_cursor(
+        &mut self,
+        id: WindowId,
+        buf: DocumentId,
+        chars: usize,
+    ) {
+        let Some(window) = self.split_tree.get_window(id) else {
+            return;
+        };
+        if window.document_id != buf {
+            return;
+        }
+        if id == self.split_tree.focused_window_id() {
+            if let Some(doc) = self.document_manager.get_document_mut(buf) {
+                let _ = doc.set_cursor(chars, crate::document::ops::CursorCause::Programmatic);
+            }
+        } else if let Some(window) = self.split_tree.get_window_mut(id) {
+            window.saved_cursor = Some(chars);
+        }
+    }
+
     pub(crate) fn move_window(&mut self, direction: Direction) -> bool {
         let layouts = self.window_layouts();
         #[cfg(feature = "plugins")]
@@ -415,24 +437,76 @@ impl<T: TerminalBackend> Editor<T> {
     }
 
     #[cfg(feature = "plugins")]
-    fn focused_viewport_mut(&mut self) -> &mut Viewport {
+    pub(in crate::editor) fn window_view(&self, id: WindowId) -> Option<&Viewport> {
+        let window = self.split_tree.get_window(id)?;
         if self.split_tree.window_count() == 1 {
-            &mut self.render_system.viewport
+            Some(&self.render_system.viewport)
         } else {
-            let id = self.split_tree.focused_window_id();
-            self.window_viewport_mut(id)
-                .expect("focused window must exist")
+            Some(&window.viewport)
         }
     }
 
     #[cfg(feature = "plugins")]
-    pub(in crate::editor) fn scroll_focused_view(&mut self, top: usize, left: usize) {
-        let viewport = self.focused_viewport_mut();
-        viewport.set_scroll_position(ScrollPosition {
-            top_line: top,
-            left_col: left,
-            ..viewport.scroll_position()
+    fn window_view_mut(&mut self, id: WindowId) -> Option<&mut Viewport> {
+        self.split_tree.get_window(id)?;
+        if self.split_tree.window_count() == 1 {
+            Some(&mut self.render_system.viewport)
+        } else {
+            self.window_viewport_mut(id)
+        }
+    }
+
+    #[cfg(feature = "plugins")]
+    fn focused_viewport_mut(&mut self) -> &mut Viewport {
+        let id = self.split_tree.focused_window_id();
+        self.window_view_mut(id).expect("focused window must exist")
+    }
+
+    #[cfg(feature = "plugins")]
+    pub(in crate::editor) fn scroll_window_view(&mut self, id: WindowId, top: usize, left: usize) {
+        let visual = self.split_tree.get_window(id).and_then(|window| {
+            let doc = self.document_manager.get_document(window.document_id)?;
+            let width = self
+                .window_view(id)?
+                .visible_cols()
+                .saturating_sub(Self::line_number_gutter_width(doc))
+                .max(1);
+            let (wrap_width, tab_width) = super::super::resolve_wrap_params(
+                doc,
+                width,
+                self.state.settings.soft_wrap(),
+                self.state.settings.wrap_width(),
+            )?;
+            let buffer = doc.buffer();
+            let eol_rows = doc
+                .annotations
+                .trailing_adornment_lines(self.state.settings.lsp().virtual_text, |byte| {
+                    buffer.line_index.get_line_at(buffer.byte_to_char(byte))
+                });
+            let mut map =
+                crate::wrap::DisplayMap::empty(wrap_width, tab_width).with_eol_rows(eol_rows);
+            let line = top.min(buffer.get_total_lines().saturating_sub(1));
+            map.extend_to_char(buffer, buffer.line_col_position(line, 0));
+            Some(map.logical_to_first_visual(line))
         });
+        self.set_window_scroll(id, top, left, visual.unwrap_or(top));
+    }
+
+    #[cfg(feature = "plugins")]
+    pub(in crate::editor) fn set_window_scroll(
+        &mut self,
+        id: WindowId,
+        top: usize,
+        left: usize,
+        visual: usize,
+    ) {
+        if let Some(viewport) = self.window_view_mut(id) {
+            viewport.set_scroll_position(ScrollPosition {
+                top_line: top,
+                top_visual_row: visual,
+                left_col: left,
+            });
+        }
     }
 
     #[cfg(feature = "plugins")]

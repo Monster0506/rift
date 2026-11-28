@@ -80,6 +80,15 @@ pub(crate) struct WinEntry {
     pub(crate) cols: usize,
     pub(crate) top: usize,
     pub(crate) left: usize,
+    pub(crate) visible_rows: usize,
+    pub(crate) cursor: usize,
+    pub(crate) top_visual: usize,
+    pub(crate) wrap: Option<(usize, usize)>,
+    pub(crate) eol_rows: std::sync::Arc<[usize]>,
+    pub(crate) gutter: usize,
+    pub(crate) visible_cols: usize,
+    pub(crate) tab_width: usize,
+    pub(crate) leading: std::sync::Arc<[(usize, usize)]>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

@@ -431,6 +431,16 @@ fn selection_text(lua: &Lua, id: u64) -> LuaResult<LuaTable> {
     })
 }
 
+pub(super) fn cursor_at(lua: &Lua, id: u64, chars: usize) -> LuaResult<LuaTable> {
+    read_open(lua, id, |_, snap| {
+        pos_table(lua, char_pos(&snap.buffer, chars.min(snap.buffer.len())))
+    })
+}
+
+pub(super) fn cursor_offset(lua: &Lua, id: u64, pos: &LuaTable) -> LuaResult<usize> {
+    read_open(lua, id, |_, snap| char_offset(&snap.buffer, pos_of(pos)?))
+}
+
 fn set_selection(lua: &Lua, id: u64, regions: &LuaTable) -> LuaResult<()> {
     let mut entries = Vec::new();
     for entry in regions.sequence_values::<LuaTable>() {
