@@ -181,6 +181,40 @@ fn lsp_diagnostics_changes_reach_plugin() {
     );
 }
 
+#[cfg(feature = "lsp")]
+#[test]
+fn lsp_diagnostic_columns_are_byte_offsets_on_the_open_buffer() {
+    use crate::lsp::protocol::{LspDiagnostic, LspPosition, LspRange};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("probe.rs");
+    std::fs::write(&path, "héllo\n").unwrap();
+    let mut editor = create_editor();
+    open_and_load(&mut editor, &path);
+    editor.plugin_host.mark_lua_used();
+    let key = crate::lsp::protocol::normalize_uri(&crate::lsp::protocol::path_to_uri(&path));
+    let diagnostic = LspDiagnostic {
+        range: LspRange {
+            start: LspPosition {
+                line: 0,
+                character: 2,
+            },
+            end: LspPosition {
+                line: 0,
+                character: 3,
+            },
+        },
+        severity: Some(1),
+        message: "probe".to_string(),
+        source: None,
+    };
+    editor.lsp_diagnostics.insert(key.clone(), vec![diagnostic]);
+    editor.update_lua_state();
+    lua_ok(
+        &editor,
+        &format!("assert(rift.lsp.get_diagnostics({key:?})[1].col == 3)"),
+    );
+}
+
 #[test]
 fn buffer_var_set_by_editor_reaches_plugin() {
     let mut editor = lua_editor("hello\n");

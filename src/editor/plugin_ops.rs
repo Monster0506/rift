@@ -338,12 +338,11 @@ impl<T: TerminalBackend> Editor<T> {
                     .map(|d| {
                         let line = d.range.start.line;
                         let col = doc.map_or(d.range.start.character, |doc| {
-                            u32::try_from(doc.lsp_char_offset_in_line(
-                                line as usize,
-                                d.range.start.character,
-                                encoding,
-                            ))
-                            .unwrap_or(u32::MAX)
+                            let row = line as usize;
+                            let char_col =
+                                doc.lsp_char_offset_in_line(row, d.range.start.character, encoding);
+                            u32::try_from(doc.buffer().char_col_to_byte_col(row, char_col))
+                                .unwrap_or(u32::MAX)
                         });
                         (line, col, d.severity.unwrap_or(1), d.message.clone())
                     })

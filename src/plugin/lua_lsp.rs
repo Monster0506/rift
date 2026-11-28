@@ -121,7 +121,6 @@ impl LuaHost {
         shared: &Rc<RefCell<LuaSharedState>>,
     ) -> LuaResult<()> {
         // rift.lsp.get_diagnostics([uri]) -> array of {line, col, severity, message}
-        // uri defaults to the active file; severity: 1=error, 2=warning, 3=info, 4=hint
         {
             let sh = Rc::clone(shared);
             let f = lua.create_function(move |lua, uri: Option<String>| {
