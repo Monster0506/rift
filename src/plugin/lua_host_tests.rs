@@ -2277,3 +2277,75 @@ fn test_debounce_without_calls_never_fires() {
     assert!(!host.fire_due_timers(crate::time::Instant::now() + 60_000 * MS));
     assert!(notified_messages(&host).is_empty());
 }
+
+#[cfg(all(feature = "lsp", feature = "treesitter"))]
+#[test]
+fn test_declared_surface_matches_live_rift_table() {
+    let host = make_host();
+    let walked = host
+        .lua
+        .load(SURFACE_WALK)
+        .eval::<String>()
+        .expect("surface walk failed");
+    let mut actual: Vec<String> = walked.lines().map(str::to_owned).collect();
+    let mut declared: Vec<String> = crate::plugin::api_decl::API
+        .iter()
+        .map(|(name, _)| (*name).to_owned())
+        .collect();
+    actual.sort();
+    declared.sort();
+    assert_eq!(actual, declared);
+}
+
+#[test]
+fn test_checked_in_rift_d_lua_matches_declarations() {
+    assert_eq!(
+        include_str!("../../types/rift.d.lua"),
+        crate::plugin::api_decl::render_d_lua()
+    );
+}
+
+#[test]
+fn test_rift_table_rejects_assignment_to_new_and_existing_keys() {
+    let host = make_host();
+    let fresh = host
+        .lua
+        .load("rift.brand_new = 1")
+        .exec()
+        .expect_err("new key must raise");
+    assert!(
+        fresh
+            .to_string()
+            .contains("rift is frozen: cannot set rift.brand_new"),
+        "{fresh}"
+    );
+    let existing = host
+        .lua
+        .load("rift.notify = nil")
+        .exec()
+        .expect_err("existing key must raise");
+    assert!(
+        existing
+            .to_string()
+            .contains("rift is frozen: cannot set rift.notify"),
+        "{existing}"
+    );
+}
+
+const SURFACE_WALK: &str = r#"
+local out = {}
+local function walk(t, prefix, depth)
+  for k, v in pairs(t) do
+    if type(k) == "string" then
+      local name = prefix .. k
+      if type(v) == "function" then
+        out[#out + 1] = name
+      elseif type(v) == "table" and depth < 3 then
+        walk(v, name .. ".", depth + 1)
+      end
+    end
+  end
+end
+walk(getmetatable(rift).__index, "", 0)
+return table.concat(out, "\n")
+"#;
