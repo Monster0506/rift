@@ -3,6 +3,13 @@ use crate::buffer::TextBuffer;
 use crate::character::Character;
 use crate::document::Document;
 
+#[derive(Debug)]
+pub(crate) struct TextEdit {
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) text: String,
+}
+
 pub(crate) enum BufferChange<'a> {
     AppendLines(&'a [String]),
     Insert(&'a str),
@@ -22,6 +29,7 @@ pub(crate) enum BufferChange<'a> {
     Center {
         row: usize,
     },
+    ReplaceText(&'a [TextEdit]),
 }
 
 pub(crate) enum BufferTarget<'a> {
@@ -76,6 +84,27 @@ impl BufferWriteTarget<'_> {
             }
             Self::Snapshot(buffer, _) => {
                 let _ = buffer.set_cursor(cursor);
+            }
+        }
+    }
+
+    fn replace_all(&mut self, edits: &[TextEdit]) {
+        match self {
+            Self::Document(doc) => doc.edit_group("plugin edit", |doc| {
+                for edit in edits {
+                    let _ = doc.edit(
+                        Edit::replace(edit.start..edit.end, edit.text.as_str()),
+                        EditSource::Plugin,
+                    );
+                }
+            }),
+            Self::Snapshot(buffer, policy) => {
+                for edit in edits {
+                    policy.project(
+                        buffer,
+                        Edit::replace(edit.start..edit.end, edit.text.as_str()),
+                    );
+                }
             }
         }
     }
@@ -143,6 +172,7 @@ impl BufferChange<'_> {
                     }
                 }
             }
+            Self::ReplaceText(edits) => target.replace_all(edits),
             Self::Cursor { .. } | Self::Center { .. } => {}
         }
     }

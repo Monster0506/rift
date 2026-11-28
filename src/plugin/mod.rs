@@ -215,6 +215,10 @@ pub(crate) enum PluginMutation {
         buf: DocumentId,
         count: usize,
     },
+    ReplaceText {
+        buf: DocumentId,
+        edits: Vec<crate::document::ops::TextEdit>,
+    },
     /// Move the cursor to a specific position. `row` is 1-indexed; `col` is 0-indexed.
     SetCursor {
         buf: DocumentId,
@@ -480,6 +484,9 @@ impl PluginMutation {
                     backward: false,
                 },
             ),
+            Self::ReplaceText { buf, edits } => {
+                (*buf, "text edit", BufferChange::ReplaceText(edits))
+            }
             Self::ReplaceLines {
                 buf,
                 start,

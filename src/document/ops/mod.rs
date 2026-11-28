@@ -19,7 +19,7 @@ pub(crate) use history::EditSession;
 #[cfg(any(feature = "plugins", feature = "lsp"))]
 pub(crate) use journal::{ChangeJournal, Changes};
 #[cfg(feature = "plugins")]
-pub(crate) use plugin::{BufferChange, BufferTarget};
+pub(crate) use plugin::{BufferChange, BufferTarget, TextEdit};
 pub(crate) use put::PutAt;
 pub(crate) use selection::DeleteLanding;
 #[cfg(feature = "plugins")]

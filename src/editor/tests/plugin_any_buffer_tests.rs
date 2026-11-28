@@ -617,3 +617,99 @@ fn closed_buffer_handle_raises_on_methods() {
          assert(not _G.stale:is_valid())",
     );
 }
+
+#[test]
+fn set_text_replaces_a_char_range_and_returns_the_end_position() {
+    let (_dir, mut editor, first, _) = background_file();
+    lua_ok(
+        &editor,
+        &format!(
+            "local b = rift.buf({first})
+             local e = b:set_text({{ start = {{ row = 1, col = 0 }}, stop = {{ row = 1, col = 5 }} }}, 'ALPHA!')
+             assert(e.row == 1 and e.col == 6)
+             assert(b:text() == 'ALPHA!\\nbeta')"
+        ),
+    );
+    sync(&mut editor);
+    assert_eq!(text(&editor, first), "ALPHA!\nbeta");
+}
+
+#[test]
+fn apply_edits_returns_ends_in_input_order_and_undoes_as_one_step() {
+    let (_dir, mut editor, first, _) = background_file();
+    lua_ok(
+        &editor,
+        &format!(
+            "local b = rift.buf({first})
+             local ends = b:apply_edits({{
+                 {{ range = {{ start = {{ row = 2, col = 0 }}, stop = {{ row = 2, col = 4 }} }}, text = 'B' }},
+                 {{ range = {{ start = {{ row = 1, col = 0 }}, stop = {{ row = 1, col = 5 }} }}, text = 'A' }},
+             }})
+             assert(ends[1].row == 2 and ends[1].col == 1)
+             assert(ends[2].row == 1 and ends[2].col == 1)
+             assert(b:text() == 'A\\nB')"
+        ),
+    );
+    sync(&mut editor);
+    assert_eq!(text(&editor, first), "A\nB");
+
+    editor.focus_document(DocumentId::new(first)).unwrap();
+    editor.execute_command_line("undo");
+    assert_eq!(text(&editor, first), "alpha\nbeta");
+}
+
+#[test]
+fn apply_edits_maps_ends_on_the_same_row() {
+    let (_dir, editor, first, _) = background_file();
+    lua_ok(
+        &editor,
+        &format!(
+            "local b = rift.buf({first})
+             local ends = b:apply_edits({{
+                 {{ range = {{ start = {{ row = 1, col = 3 }}, stop = {{ row = 1, col = 5 }} }}, text = 'XYZ' }},
+                 {{ range = {{ start = {{ row = 1, col = 0 }}, stop = {{ row = 1, col = 2 }} }}, text = 'q' }},
+             }})
+             assert(ends[1].col == 5)
+             assert(ends[2].col == 1)
+             assert(b:text() == 'qpXYZ\\nbeta')"
+        ),
+    );
+}
+
+#[test]
+fn overlapping_edits_raise_and_queue_nothing() {
+    let (_dir, mut editor, first, _) = background_file();
+    lua_ok(
+        &editor,
+        &format!(
+            "local b = rift.buf({first})
+             local ok, err = pcall(function() return b:apply_edits({{
+                 {{ range = {{ start = {{ row = 1, col = 0 }}, stop = {{ row = 1, col = 3 }} }}, text = 'x' }},
+                 {{ range = {{ start = {{ row = 1, col = 2 }}, stop = {{ row = 1, col = 4 }} }}, text = 'y' }},
+             }}) end)
+             assert(not ok and tostring(err):find('overlap'))
+             assert(b:text() == 'alpha\\nbeta')"
+        ),
+    );
+    sync(&mut editor);
+    assert_eq!(text(&editor, first), "alpha\nbeta");
+}
+
+#[test]
+fn text_ranges_and_bad_positions_follow_the_contract() {
+    let (_dir, editor, first, _) = background_file();
+    lua_ok(
+        &editor,
+        &format!(
+            "local b = rift.buf({first})
+             assert(b:text({{ start = {{ row = 1, col = 1 }}, stop = {{ row = 2, col = 2 }} }}) == 'lpha\\nbe')
+             assert(b:text({{ start = {{ row = 1, col = 0 }}, stop = {{ row = 2, col = 0 }}, kind = 'line' }}) == 'alpha\\n')
+             assert(b:text({{ start = {{ row = 2, col = 0 }}, stop = {{ row = 3, col = 0 }}, kind = 'line' }}) == 'beta')
+             local ok, err = pcall(function() return b:text({{ start = {{ row = 1, col = 0 }}, stop = {{ row = 1, col = 1 }}, kind = 'block' }}) end)
+             assert(not ok and tostring(err):find('block'))
+             local ok2, err2 = pcall(function() return b:set_text({{ start = {{ row = 1, col = 99 }}, stop = {{ row = 1, col = 99 }} }}, 'x') end)
+             assert(not ok2 and tostring(err2):find('position out of range'))
+             assert(b:text() == 'alpha\\nbeta')"
+        ),
+    );
+}

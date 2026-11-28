@@ -4,6 +4,9 @@ use std::rc::Rc;
 use mlua::prelude::*;
 
 use super::{BufSnapshot, LuaSharedState, PluginMutation};
+use crate::buffer::TextBuffer;
+use crate::character::Character;
+use crate::document::ops::TextEdit;
 use crate::document::DocumentId;
 use crate::plugin::lua_value::{lua_index, lua_int, value_from_lua, value_into_lua};
 
@@ -28,6 +31,16 @@ impl mlua::UserData for BufHandle {
         methods.add_method("var", |lua, this, key: String| var(lua, this.id, &key));
         methods.add_method("set_var", |lua, this, (key, value): (String, LuaValue)| {
             set_var(lua, this.id, key, &value)
+        });
+        methods.add_method("text", |lua, this, range: Option<LuaTable>| {
+            text(lua, this.id, range.as_ref())
+        });
+        methods.add_method(
+            "set_text",
+            |lua, this, (range, text): (LuaTable, String)| set_text(lua, this.id, range, text),
+        );
+        methods.add_method("apply_edits", |lua, this, edits: LuaTable| {
+            apply_edits(lua, this.id, &edits)
         });
         methods.add_meta_method(LuaMetaMethod::ToString, |_, this, ()| {
             Ok(format!("buf:{}", this.id))
@@ -138,6 +151,207 @@ fn lines(lua: &Lua, id: u64, first: Option<i64>, last: Option<i64>) -> LuaResult
         }
         Ok(t)
     })
+}
+
+fn pos_of(table: &LuaTable) -> LuaResult<(i64, i64)> {
+    let row: Option<i64> = table.get("row")?;
+    let col: Option<i64> = table.get("col")?;
+    row.zip(col)
+        .ok_or_else(|| LuaError::RuntimeError("position needs row and col".into()))
+}
+
+fn out_of_range() -> LuaError {
+    LuaError::RuntimeError("position out of range".into())
+}
+
+fn char_offset(buffer: &TextBuffer, (row, col): (i64, i64)) -> LuaResult<usize> {
+    let row0 = row
+        .checked_sub(1)
+        .and_then(|r| usize::try_from(r).ok())
+        .filter(|&r| r < buffer.get_total_lines())
+        .ok_or_else(out_of_range)?;
+    let col = usize::try_from(col).map_err(|_| out_of_range())?;
+    let char_col = buffer
+        .byte_col_to_char_col(row0, col)
+        .ok_or_else(out_of_range)?;
+    Ok(buffer.line_col_position(row0, char_col))
+}
+
+struct Span {
+    chars: std::ops::Range<usize>,
+    start: (i64, i64),
+    stop: (i64, i64),
+}
+
+fn span(buffer: &TextBuffer, range: &LuaTable) -> LuaResult<Span> {
+    let start = pos_of(&range.get::<LuaTable>("start")?)?;
+    let stop = pos_of(&range.get::<LuaTable>("stop")?)?;
+    let kind: Option<String> = range.get("kind")?;
+    match kind.as_deref().unwrap_or("char") {
+        "char" => {
+            let s = char_offset(buffer, start)?;
+            let e = char_offset(buffer, stop)?;
+            if e < s {
+                return Err(LuaError::RuntimeError(
+                    "range stop is before its start".into(),
+                ));
+            }
+            Ok(Span {
+                chars: s..e,
+                start,
+                stop,
+            })
+        }
+        "line" => {
+            let total = i64::try_from(buffer.get_total_lines()).unwrap_or(i64::MAX);
+            if start.0 < 1 || start.0 > total || stop.0 < start.0 || stop.0 > total + 1 {
+                return Err(out_of_range());
+            }
+            let first = buffer.line_col_position(lua_index(start.0 - 1), 0);
+            let end = if stop.0 > total {
+                buffer.len()
+            } else {
+                buffer.line_col_position(lua_index(stop.0 - 1), 0)
+            };
+            Ok(Span {
+                chars: first..end,
+                start: (start.0, 0),
+                stop: (stop.0, 0),
+            })
+        }
+        "block" => Err(LuaError::RuntimeError(
+            "range kind \"block\" is not supported yet".into(),
+        )),
+        other => Err(LuaError::RuntimeError(format!(
+            "unknown range kind \"{other}\""
+        ))),
+    }
+}
+
+fn text_of(buffer: &TextBuffer, chars: std::ops::Range<usize>) -> String {
+    buffer
+        .iter_at(chars.start)
+        .take(chars.len())
+        .map(Character::to_char_lossy)
+        .collect()
+}
+
+fn end_after(start: (i64, i64), text: &str) -> (i64, i64) {
+    match text.rfind('\n') {
+        None => (start.0, start.1 + lua_int(text.len())),
+        Some(last) => (
+            start.0 + lua_int(text.matches('\n').count()),
+            lua_int(text.len() - last - 1),
+        ),
+    }
+}
+
+fn map_after(prev: Option<((i64, i64), (i64, i64))>, p: (i64, i64)) -> (i64, i64) {
+    match prev {
+        None => p,
+        Some((old_end, new_end)) if p.0 == old_end.0 => (new_end.0, new_end.1 + (p.1 - old_end.1)),
+        Some((old_end, new_end)) => (p.0 + (new_end.0 - old_end.0), p.1),
+    }
+}
+
+fn text(lua: &Lua, id: u64, range: Option<&LuaTable>) -> LuaResult<String> {
+    read_open(lua, id, |_, snap| {
+        let chars = match range {
+            Some(range) => span(&snap.buffer, range)?.chars,
+            None => 0..snap.buffer.len(),
+        };
+        Ok(text_of(&snap.buffer, chars))
+    })
+}
+
+fn queue_edits(lua: &Lua, id: u64, edits: &[(LuaTable, String)]) -> LuaResult<Vec<(i64, i64)>> {
+    if edits.is_empty() {
+        return Ok(Vec::new());
+    }
+    let shared = lua
+        .app_data_ref::<Rc<RefCell<LuaSharedState>>>()
+        .ok_or_else(|| LuaError::RuntimeError("plugin state unavailable".into()))?
+        .clone();
+    let (batch, ends) = {
+        let state = shared.borrow();
+        if !state.is_active {
+            return Err(LuaError::RuntimeError(
+                "cannot edit buffer: plugin generation is retired".to_string(),
+            ));
+        }
+        let snap = state
+            .snapshot(id)
+            .ok_or_else(|| LuaError::RuntimeError(format!("buffer {id} is closed")))?;
+        let mut spans = Vec::with_capacity(edits.len());
+        for (range, text) in edits {
+            spans.push((span(&snap.buffer, range)?, text.as_str()));
+        }
+        let mut order: Vec<usize> = (0..spans.len()).collect();
+        order.sort_by_key(|&i| (spans[i].0.chars.start, i));
+        let mut ends = vec![(0, 0); spans.len()];
+        let mut prev_end = 0;
+        let mut mapped = None;
+        for &i in &order {
+            let (span, text) = &spans[i];
+            if span.chars.start < prev_end {
+                return Err(LuaError::RuntimeError("edits overlap".into()));
+            }
+            prev_end = span.chars.end;
+            let new_start = map_after(mapped, span.start);
+            let new_end = end_after(new_start, text);
+            mapped = Some((span.stop, new_end));
+            ends[i] = new_end;
+        }
+        let batch: Vec<TextEdit> = order
+            .iter()
+            .rev()
+            .map(|&i| {
+                let (span, text) = &spans[i];
+                TextEdit {
+                    start: span.chars.start,
+                    end: span.chars.end,
+                    text: (*text).to_string(),
+                }
+            })
+            .collect();
+        (batch, ends)
+    };
+    shared
+        .borrow_mut()
+        .queue_buffer_change(PluginMutation::ReplaceText {
+            buf: DocumentId::new(id),
+            edits: batch,
+        });
+    Ok(ends)
+}
+
+fn pos_table(lua: &Lua, (row, col): (i64, i64)) -> LuaResult<LuaTable> {
+    let t = lua.create_table()?;
+    t.set("row", row)?;
+    t.set("col", col)?;
+    Ok(t)
+}
+
+fn set_text(lua: &Lua, id: u64, range: LuaTable, text: String) -> LuaResult<LuaTable> {
+    let ends = queue_edits(lua, id, &[(range, text)])?;
+    pos_table(lua, ends[0])
+}
+
+fn apply_edits(lua: &Lua, id: u64, edits: &LuaTable) -> LuaResult<LuaTable> {
+    let mut items = Vec::new();
+    for entry in edits.sequence_values::<LuaTable>() {
+        let entry = entry?;
+        items.push((
+            entry.get::<LuaTable>("range")?,
+            entry.get::<String>("text")?,
+        ));
+    }
+    let ends = queue_edits(lua, id, &items)?;
+    let out = lua.create_table()?;
+    for (i, end) in ends.into_iter().enumerate() {
+        out.set(i + 1, pos_table(lua, end)?)?;
+    }
+    Ok(out)
 }
 
 pub(in crate::plugin) fn buf_value(lua: &Lua, id: u64) -> LuaResult<LuaAnyUserData> {

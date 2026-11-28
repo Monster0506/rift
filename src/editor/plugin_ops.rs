@@ -428,6 +428,7 @@ impl<T: TerminalBackend> Editor<T> {
             | PluginMutation::DeleteBefore { .. }
             | PluginMutation::DeleteForward { .. }
             | PluginMutation::ReplaceLines { .. }
+            | PluginMutation::ReplaceText { .. }
             | PluginMutation::SetCursor { .. }
             | PluginMutation::CenterOnLine { .. } => self.apply_buffer_change(&mutation),
             PluginMutation::SetScroll(..)
