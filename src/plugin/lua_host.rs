@@ -989,6 +989,7 @@ impl LuaHost {
         Self::register_search(&lua, &api, &shared)?;
         Self::register_keymaps(&lua, &api, &shared)?;
         Self::register_windows(&lua, &api, &shared)?;
+        windows_api::register(&lua, &api, &shared)?;
         Self::register_filetypes(&lua, &api, &shared)?;
         #[cfg(feature = "lsp")]
         Self::register_lsp(&lua, &api, &shared)?;
@@ -2120,6 +2121,9 @@ pub(super) mod handles_api;
 
 #[path = "lua_editor.rs"]
 mod editor_api;
+
+#[path = "lua_windows.rs"]
+mod windows_api;
 
 #[path = "lua_jobs.rs"]
 mod jobs_api;

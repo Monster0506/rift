@@ -77,6 +77,8 @@ pub(crate) struct WinEntry {
     pub(crate) col: usize,
     pub(crate) rows: usize,
     pub(crate) cols: usize,
+    pub(crate) top: usize,
+    pub(crate) left: usize,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

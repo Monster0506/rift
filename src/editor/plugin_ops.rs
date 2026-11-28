@@ -312,6 +312,10 @@ impl<T: TerminalBackend> Editor<T> {
                 let buf = self.split_tree.get_window(l.window_id).map_or(0, |w| {
                     usize::try_from(w.document_id.get()).unwrap_or(usize::MAX)
                 });
+                let (top, left) = self
+                    .split_tree
+                    .get_window(l.window_id)
+                    .map_or((0, 0), |w| (w.viewport.top_line(), w.viewport.left_col()));
                 crate::plugin::lua_host::WinEntry {
                     id: l.window_id.get(),
                     buf,
@@ -319,6 +323,8 @@ impl<T: TerminalBackend> Editor<T> {
                     col: l.col,
                     rows: l.rows,
                     cols: l.cols,
+                    top,
+                    left,
                 }
             })
             .collect()

@@ -133,6 +133,9 @@ function rift.treesitter.start(...) end -- Rust
 function rift.treesitter.stop(...) end -- Rust
 function rift.unmap(...) end -- Rust
 function rift.unmap_buffer_kind(...) end -- Rust
+function rift.win(...) end -- Rust
+function rift.win.list(...) end -- Rust
+function rift.win.previous(...) end -- Rust
 function rift.windows.current(...) end -- Rust
 function rift.windows.exchange(...) end -- Rust
 function rift.windows.focus_prev(...) end -- Rust

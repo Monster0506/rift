@@ -1374,3 +1374,33 @@ fn ghost_preview_is_painted_without_reaching_plugin_callbacks() {
     assert_eq!(editor.active_document().buffer().to_string(), "blue\n");
     lua_ok(&editor, "assert(_G.seen == 'blue', tostring(_G.seen))");
 }
+
+#[test]
+fn window_handles_are_interned_and_track_the_focused_window() {
+    let editor = lua_editor("one\n");
+    lua_ok(
+        &editor,
+        "assert(rift.win() == rift.win(rift.windows.current()))",
+    );
+    lua_ok(&editor, "assert(rift.win().id == rift.windows.current())");
+    lua_ok(
+        &editor,
+        "local w = rift.win() assert(w:is_valid()) assert(w:info().current == true)",
+    );
+    lua_ok(&editor, "assert(rift.win():buf() == rift.buf())");
+    lua_ok(&editor, "assert(not pcall(rift.win, 999))");
+}
+
+#[test]
+fn window_handles_report_exactly_one_current_window_after_a_split() {
+    let mut editor = lua_editor("one\n");
+    do_vsplit(&mut editor);
+    editor.plugin_host.mark_lua_used();
+    editor.update_lua_state();
+    lua_ok(&editor, "assert(#rift.win.list() == 2)");
+    lua_ok(
+        &editor,
+        "local ws = rift.win.list() assert(ws[1] ~= ws[2]) \
+         assert(ws[1]:info().current ~= ws[2]:info().current)",
+    );
+}
