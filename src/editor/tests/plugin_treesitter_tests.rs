@@ -381,7 +381,7 @@ fn background_tree_is_stale_after_a_local_edit() {
         &mut editor,
         &format!(
             r#"
-            assert(rift.current_buf() ~= {first})
+            assert(rift.current_buf().id ~= {first})
             assert(rift.get_filetype({{ buf = {first} }}) == 'rust')
             assert(rift.get_filetype() == nil)
             local tree = rift.treesitter.get_tree({first})

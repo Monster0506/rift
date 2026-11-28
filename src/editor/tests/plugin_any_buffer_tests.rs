@@ -101,7 +101,7 @@ fn reads_target_a_background_buffer() {
         &format!(
             r"
             local b = {{ buf = {first} }}
-            assert(rift.current_buf() == {second})
+            assert(rift.current_buf().id == {second})
             assert(table.concat(rift.get_lines(1, -1, b), '|') == '>alpha|beta')
             assert(table.concat(rift.get_lines(1, -1), '|') == 'second')
             assert(rift.get_line_count(b) == 2 and rift.get_line_count() == 1)
@@ -361,7 +361,7 @@ fn native_background_save_keeps_the_foreground_buffer_visible_to_hooks() {
     lua_ok(
         &editor,
         &format!(
-            "rift.on('BufOpen', function(ev) if ev.buf == {} then _G.save_focus = rift.current_buf() end end)",
+            "rift.on('BufOpen', function(ev) if ev.buf.id == {} then _G.save_focus = rift.current_buf() end end)",
             target.get()
         ),
     );
@@ -374,7 +374,7 @@ fn native_background_save_keeps_the_foreground_buffer_visible_to_hooks() {
     assert_eq!(editor.clipboard_ring.len(), 1);
     lua_ok(
         &editor,
-        &format!("assert(save_focus == {foreground}, tostring(save_focus))"),
+        &format!("assert(save_focus.id == {foreground}, tostring(save_focus))"),
     );
 }
 
@@ -487,8 +487,8 @@ fn created_buffers_return_ids_and_support_immediate_reads_and_edits() {
         assert(rift.get_lines(1, 1, { buf = _G.created })[1] == '>one')
         local count = 0
         for _, b in ipairs(rift.get_buf_list()) do
-            if b.id == _G.created then assert(not b.is_current) count = count + 1 end
-            if b.id == _G.scratch then assert(b.is_current) count = count + 1 end
+            if b.id == _G.created.id then assert(not b.is_current) count = count + 1 end
+            if b.id == _G.scratch.id then assert(b.is_current) count = count + 1 end
         end
         assert(count == 2)
     ",
@@ -496,7 +496,7 @@ fn created_buffers_return_ids_and_support_immediate_reads_and_edits() {
     sync(&mut editor);
     let scratch = editor.active_document_id().get();
     lua_ok(&editor, &format!(
-        "assert(_G.scratch == {scratch}) assert(rift.get_lines(1, 1, {{ buf = _G.created }})[1] == '>one')"
+        "assert(_G.scratch.id == {scratch}) assert(rift.get_lines(1, 1, {{ buf = _G.created }})[1] == '>one')"
     ));
     assert_eq!(text(&editor, scratch), "scratch");
     let created = editor
@@ -507,7 +507,7 @@ fn created_buffers_return_ids_and_support_immediate_reads_and_edits() {
     assert_eq!(created.buffer().to_string(), ">one\ntwo");
     lua_ok(
         &editor,
-        &format!("assert(_G.created == {})", created.id.get()),
+        &format!("assert(_G.created.id == {})", created.id.get()),
     );
 }
 
@@ -576,7 +576,7 @@ fn thirty_third_buffer_creation_fails_without_losing_the_first_thirty_two() {
         for i, id in ipairs(_G.ids) do
             assert(rift.get_lines(1, 1, { buf = id })[1] == tostring(i))
         end
-        assert(type(rift.create_scratch_buf('refilled', { 'ok' })) == 'number')
+        assert(type(rift.create_scratch_buf('refilled', { 'ok' })) == 'userdata')
     ",
     );
     sync(&mut editor);

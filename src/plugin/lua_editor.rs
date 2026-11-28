@@ -84,10 +84,12 @@ impl LuaHost {
         api: &LuaTable,
         shared: &Rc<RefCell<LuaSharedState>>,
     ) -> LuaResult<()> {
-        // rift.current_buf() -> integer buffer id
         {
             let sh = Rc::clone(shared);
-            let f = lua.create_function(move |_, ()| Ok(lua_int(sh.borrow_mut().buf_id)))?;
+            let f = lua.create_function(move |lua, ()| {
+                let id = u64::try_from(sh.borrow().buf_id).map_err(LuaError::external)?;
+                super::handles_api::buf_value(lua, id)
+            })?;
             api.set("current_buf", f)?;
         }
 

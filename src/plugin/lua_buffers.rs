@@ -1,4 +1,4 @@
-use super::{buf_or_current, opts_target, parse_action, LuaHost, LuaSharedState};
+use super::{buf_or_current, handles_api, opts_target, parse_action, LuaHost, LuaSharedState};
 use crate::document::runtime::ReadOnlyPolicy;
 use crate::document::DocumentId;
 use crate::plugin::lua_value::{lua_index, lua_int, value_from_lua, value_into_lua};
@@ -227,9 +227,9 @@ impl LuaHost {
         // rift.switch_buf(buf_id) - switch the active buffer to the given ID
         {
             let sh = Rc::clone(shared);
-            let f = lua.create_function(move |_, id: u64| {
+            let f = lua.create_function(move |_, id: handles_api::BufArg| {
                 let mut s = sh.borrow_mut();
-                let id = s.target(Some(id))?;
+                let id = s.target(Some(id.0))?;
                 s.buf_id = usize::try_from(id).map_err(LuaError::external)?;
                 for entry in &mut s.buf_list {
                     entry.is_current = entry.id as u64 == id;
@@ -272,7 +272,7 @@ impl LuaHost {
         // rift.create_scratch_buf(name, lines) - create an in-memory buffer
         {
             let sh = Rc::clone(shared);
-            let f = lua.create_function(move |_, (name, lines): (String, LuaTable)| {
+            let f = lua.create_function(move |lua, (name, lines): (String, LuaTable)| {
                 let mut v = Vec::new();
                 for s in lines.sequence_values::<String>() {
                     v.push(s?);
@@ -284,7 +284,7 @@ impl LuaHost {
                     name,
                     lines: v,
                 });
-                Ok(id)
+                handles_api::buf_value(lua, id)
             })?;
             api.set("create_scratch_buf", f)?;
         }
@@ -458,7 +458,7 @@ impl LuaHost {
                         lines,
                         vars,
                     });
-                    Ok(id)
+                    handles_api::buf_value(lua, id)
                 })?;
             api.set("create_buffer", create)?;
         }
@@ -529,8 +529,8 @@ impl LuaHost {
         {
             let sh = Rc::clone(shared);
             let set_var = lua.create_function(
-                move |_, (buf_id, key, value): (Option<u64>, String, LuaValue)| {
-                    let target_id = buf_or_current(&sh, buf_id)?;
+                move |_, (buf_id, key, value): (Option<handles_api::BufArg>, String, LuaValue)| {
+                    let target_id = buf_or_current(&sh, buf_id.map(|b| b.0))?;
                     let val = value_from_lua(&value)?;
                     let mut s = sh.borrow_mut();
                     if !s.is_active {

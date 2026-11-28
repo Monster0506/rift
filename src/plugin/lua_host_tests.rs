@@ -795,7 +795,7 @@ fn test_current_buf_returns_id() {
         .is_none());
     let mutations = host.drain_mutations();
     match &mutations[0] {
-        PluginMutation::Notify { message, .. } => assert_eq!(message, "42"),
+        PluginMutation::Notify { message, .. } => assert_eq!(message, "buf:42"),
         _ => panic!("expected Notify"),
     }
 }
@@ -1729,7 +1729,7 @@ fn load_named(dir: &std::path::Path, host: &LuaHost, file: &str, src: &str) -> S
 }
 
 const SPIN_ON_BUF_1: &str = "rift.on('TextChangedCoarse', function(ev)
-    if ev.buf == 1 then while true do end end
+    if ev.buf.id == 1 then while true do end end
 end)";
 
 fn coarse(host: &LuaHost, buf: u64) -> Vec<String> {

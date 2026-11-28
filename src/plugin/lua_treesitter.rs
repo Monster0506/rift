@@ -91,7 +91,12 @@ impl LuaUserData for LuaNode {
         methods.add_method("sexpr", |_, this, ()| Ok(this.node().to_sexp()));
         methods.add_method("id", |_, this, ()| Ok(lua_int(this.node().id())));
         methods.add_method("lang", |_, this, ()| Ok(this.snap.lang_name.clone()));
-        methods.add_method("buf", |_, this, ()| Ok(this.snap.buf));
+        methods.add_method("buf", |lua, this, ()| {
+            this.snap
+                .buf
+                .map(|id| super::handles_api::buf_value(lua, id))
+                .transpose()
+        });
         methods.add_method("tree", |_, this, ()| Ok(LuaTree(Rc::clone(&this.snap))));
         methods.add_method("parent", |_, this, ()| Ok(this.wrap(this.node().parent())));
         methods.add_method("child_count", |_, this, ()| Ok(this.node().child_count()));
@@ -438,7 +443,6 @@ fn target_byte(
 
 #[allow(clippy::too_many_lines)]
 pub(super) fn register(lua: &Lua, api: &LuaTable, shared: &Shared) -> LuaResult<()> {
-    lua.set_app_data(Rc::clone(shared));
     let ts = lua.create_table()?;
 
     {
@@ -461,8 +465,8 @@ pub(super) fn register(lua: &Lua, api: &LuaTable, shared: &Shared) -> LuaResult<
 
     {
         let sh = Rc::clone(shared);
-        let f = lua.create_function(move |_, buf: Option<u64>| {
-            let buf = buf_or_current(&sh, buf)?;
+        let f = lua.create_function(move |_, buf: Option<super::handles_api::BufArg>| {
+            let buf = buf_or_current(&sh, buf.map(|b| b.0))?;
             Ok(sh
                 .borrow()
                 .syntax
@@ -474,8 +478,8 @@ pub(super) fn register(lua: &Lua, api: &LuaTable, shared: &Shared) -> LuaResult<
 
     {
         let sh = Rc::clone(shared);
-        let f = lua.create_function(move |_, buf: Option<u64>| {
-            let buf = buf_or_current(&sh, buf)?;
+        let f = lua.create_function(move |_, buf: Option<super::handles_api::BufArg>| {
+            let buf = buf_or_current(&sh, buf.map(|b| b.0))?;
             Ok(sh
                 .borrow()
                 .syntax
@@ -487,8 +491,8 @@ pub(super) fn register(lua: &Lua, api: &LuaTable, shared: &Shared) -> LuaResult<
 
     {
         let sh = Rc::clone(shared);
-        let f = lua.create_function(move |_, buf: Option<u64>| {
-            let buf = buf_or_current(&sh, buf)?;
+        let f = lua.create_function(move |_, buf: Option<super::handles_api::BufArg>| {
+            let buf = buf_or_current(&sh, buf.map(|b| b.0))?;
             Ok(trees_of(&sh, buf)
                 .unwrap_or_default()
                 .into_iter()
@@ -607,8 +611,8 @@ pub(super) fn register(lua: &Lua, api: &LuaTable, shared: &Shared) -> LuaResult<
 
     {
         let sh = Rc::clone(shared);
-        let f = lua.create_function(move |_, buf: Option<u64>| {
-            let buf = DocumentId::new(buf_or_current(&sh, buf)?);
+        let f = lua.create_function(move |_, buf: Option<super::handles_api::BufArg>| {
+            let buf = DocumentId::new(buf_or_current(&sh, buf.map(|b| b.0))?);
             sh.borrow_mut()
                 .mutations
                 .push(PluginMutation::StopSyntax { buf });

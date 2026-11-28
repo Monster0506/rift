@@ -318,7 +318,10 @@ struct PluginHealth {
 }
 
 fn opts_buf(opts: Option<&LuaTable>) -> LuaResult<Option<u64>> {
-    opts.map_or(Ok(None), |opts| opts.get("buf"))
+    let Some(opts) = opts else {
+        return Ok(None);
+    };
+    Ok(opts.get::<Option<handles_api::BufArg>>("buf")?.map(|b| b.0))
 }
 
 fn buf_or_current(shared: &RefCell<LuaSharedState>, buf: Option<u64>) -> LuaResult<u64> {
@@ -865,6 +868,7 @@ impl LuaHost {
             LuaOptions::default(),
         )?;
         let shared = Rc::new(RefCell::new(LuaSharedState::new(language_loader)));
+        lua.set_app_data(Rc::clone(&shared));
         let hook_deadline: Rc<RefCell<Option<std::time::Instant>>> = Rc::new(RefCell::new(None));
         {
             let deadline = Rc::clone(&hook_deadline);
@@ -2055,6 +2059,9 @@ mod annotations_api;
 
 #[path = "lua_buffers.rs"]
 mod buffers_api;
+
+#[path = "lua_handles.rs"]
+pub(super) mod handles_api;
 
 #[path = "lua_editor.rs"]
 mod editor_api;

@@ -471,7 +471,7 @@ fn buf_enter_after_quit_reads_the_now_active_buffer() {
         &editor,
         "rift.on('BufClose', function() rift.set_cursor(1, 3) end) \
          rift.on('BufEnter', function() \
-           local _, col = rift.get_cursor() _G.seen = rift.current_buf() .. ':' .. col \
+           local _, col = rift.get_cursor() _G.seen = rift.current_buf().id .. ':' .. col \
          end)",
     );
 
@@ -503,8 +503,8 @@ fn buf_enter_after_closing_a_split_reads_the_remaining_buffer() {
     lua_ok(
         &editor,
         &format!(
-            "assert(_G.seen and _G.seen.event_buf == {first} \
-             and _G.seen.current_buf == {first} and _G.seen.line == 'first', \
+            "assert(_G.seen and _G.seen.event_buf.id == {first} \
+             and _G.seen.current_buf.id == {first} and _G.seen.line == 'first', \
              rift.inspect(_G.seen))"
         ),
     );
@@ -515,7 +515,7 @@ fn buf_leave_reads_the_buffer_being_left() {
     let (mut editor, first, second) = editor_with_two_buffers();
     lua_ok(
         &editor,
-        "rift.on('BufLeave', function(ev) _G.left = ev.buf .. ':' .. rift.current_buf() end)",
+        "rift.on('BufLeave', function(ev) _G.left = ev.buf.id .. ':' .. rift.current_buf().id end)",
     );
 
     editor.do_buffer_next();
@@ -543,7 +543,7 @@ fn opening_a_file_raises_buf_enter() {
     let opened = editor.active_document_id().get();
     lua_ok(
         &editor,
-        &format!("assert(_G.entered == {opened}, tostring(_G.entered))"),
+        &format!("assert(_G.entered.id == {opened}, tostring(_G.entered))"),
     );
 }
 
@@ -585,7 +585,7 @@ fn split_editor_recording_layout_on(event: &str) -> Editor<MockTerminal> {
             "_G.layout = function() \
                local t = {{}} \
                for _, w in ipairs(rift.windows.list()) do \
-                 t[#t + 1] = w.id .. ':' .. w.buf .. ':' .. w.row .. ':' .. w.col \
+                 t[#t + 1] = w.id .. ':' .. w.buf.id .. ':' .. w.row .. ':' .. w.col \
                end \
                return table.concat(t, ' ') \
              end \
@@ -677,7 +677,7 @@ fn win_swapped_from_plugin_mutation_reads_the_updated_window_list() {
 const RECORD_NEW_BUFFER_IN_LIST: &str = "rift.on('BufOpen', function(ev) \
        _G.seen = false \
        for _, b in ipairs(rift.get_buf_list()) do \
-         if b.id == ev.buf and b.is_current then _G.seen = true end \
+         if b.id == ev.buf.id and b.is_current then _G.seen = true end \
        end \
      end)";
 
@@ -743,7 +743,7 @@ fn opening_the_explorer_raises_buf_open_for_its_buffers() {
         &editor,
         &format!(
             "local found = false \
-             for _, b in ipairs(_G.opened) do if b == {dir_buf} then found = true end end \
+             for _, b in ipairs(_G.opened) do if b.id == {dir_buf} then found = true end end \
              assert(found, #_G.opened)"
         ),
     );
@@ -777,7 +777,7 @@ fn reloaded_plugin_top_level_code_reads_the_open_buffer() {
     let plugins = tempfile::tempdir().unwrap();
     std::fs::write(
         plugins.path().join("probe.lua"),
-        "_G.loaded = rift.current_buf() .. ':' .. rift.get_lines(1, 1)[1]",
+        "_G.loaded = rift.current_buf().id .. ':' .. rift.get_lines(1, 1)[1]",
     )
     .unwrap();
     let mut editor = create_editor();
@@ -822,7 +822,7 @@ fn edit_queued_after_switch_buf_lands_in_the_buffer_current_when_queued() {
 
     lua_ok(
         &editor,
-        &format!("rift.switch_buf({first}) assert(rift.current_buf() == {first}) assert(rift.get_lines(1, 1)[1] == 'first') rift.set_cursor(1, 0) rift.insert('x')"),
+        &format!("rift.switch_buf({first}) assert(rift.current_buf().id == {first}) assert(rift.get_lines(1, 1)[1] == 'first') rift.set_cursor(1, 0) rift.insert('x')"),
     );
     editor.apply_plugin_mutations();
 
@@ -836,7 +836,7 @@ fn edit_queued_after_switch_buf_lands_in_the_buffer_current_when_queued() {
 fn switching_to_an_unknown_buffer_raises_without_changing_the_current_buffer() {
     let (mut editor, _first, second) = editor_with_two_buffers();
     lua_ok(&editor, &format!(
-        "local ok, err = pcall(rift.switch_buf, 9999) assert(not ok and tostring(err):find('no open buffer 9999')) assert(rift.current_buf() == {second})"
+        "local ok, err = pcall(rift.switch_buf, 9999) assert(not ok and tostring(err):find('no open buffer 9999')) assert(rift.current_buf().id == {second})"
     ));
     editor.apply_plugin_mutations();
     assert_eq!(editor.active_document_id().get(), second);
@@ -1188,7 +1188,7 @@ fn switching_between_unchanged_buffers_resends_neither() {
         lua_ok(
             &editor,
             &format!(
-                "assert(rift.current_buf() == {target}) \
+                "assert(rift.current_buf().id == {target}) \
                  assert(rift.get_lines(1, 1)[1] == '{text}')"
             ),
         );
@@ -1276,7 +1276,7 @@ fn scratch_open_and_close_expose_the_buffer_being_left() {
     assert_ne!(first, second.get());
     lua_ok(
         &editor,
-        &format!("assert(left[1] == {first} and left[2] == {first})"),
+        &format!("assert(left[1].id == {first} and left[2].id == {first})"),
     );
 
     editor
@@ -1286,8 +1286,8 @@ fn scratch_open_and_close_expose_the_buffer_being_left() {
     lua_ok(
         &editor,
         &format!(
-            "assert(left[1] == {second} and left[2] == {second}) \
-             assert(entered[1] == {first} and entered[2] == {first})"
+            "assert(left[1].id == {second} and left[2].id == {second}) \
+             assert(entered[1].id == {first} and entered[2].id == {first})"
         ),
     );
 }
