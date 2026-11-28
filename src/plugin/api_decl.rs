@@ -55,6 +55,7 @@ pub(crate) const API: &[(&str, &str)] = &[
     ("get_lines", "Rust"),
     ("get_mode", "Rust"),
     ("mode.get", "Rust"),
+    ("mode.set", "Rust"),
     ("get_option", "Rust"),
     ("opt.get", "Rust"),
     ("opt.set", "Rust"),

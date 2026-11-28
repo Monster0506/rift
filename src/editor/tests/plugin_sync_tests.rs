@@ -1465,3 +1465,54 @@ fn set_selection_rejects_positions_outside_the_buffer_and_block_text() {
          assert(not ok and tostring(err):find('not supported yet'), tostring(err))",
     );
 }
+
+#[test]
+fn mode_set_enters_each_spec_mode_after_apply() {
+    for (name, mode) in [
+        ("insert", crate::mode::Mode::Insert),
+        ("visual", crate::mode::Mode::Visual),
+        ("visual_line", crate::mode::Mode::VisualLine),
+        ("visual_block", crate::mode::Mode::VisualBlock),
+        ("replace", crate::mode::Mode::Replace),
+    ] {
+        let mut editor = lua_editor("one two\n");
+        lua_ok(&editor, &format!("rift.mode.set('{name}')"));
+        assert_eq!(editor.mode(), crate::mode::Mode::Normal, "queued: {name}");
+        editor.apply_plugin_mutations();
+        assert_eq!(editor.mode(), mode, "{name}");
+        editor.update_lua_state();
+        lua_ok(
+            &editor,
+            &format!("assert(rift.mode.get() == '{name}', rift.mode.get())"),
+        );
+    }
+}
+
+#[test]
+fn mode_set_visual_keeps_the_cursor_as_the_anchor() {
+    let mut editor = lua_editor("one two\n");
+    lua_ok(&editor, "rift.mode.set('visual')");
+    editor.apply_plugin_mutations();
+    editor.update_lua_state();
+
+    lua_ok(
+        &editor,
+        "local s = rift.buf():selection() assert(#s == 1, #s) \
+         assert(s[1].anchor.row == 1 and s[1].anchor.col == 0) \
+         assert(s[1].head.row == 1 and s[1].head.col == 0)",
+    );
+}
+
+#[test]
+fn mode_set_rejects_operator_pending_unknown_names_and_callbacks() {
+    let editor = lua_editor("one\n");
+    lua_ok(
+        &editor,
+        "local ok, err = pcall(rift.mode.set, 'operator_pending') \
+         assert(not ok and tostring(err):find('operator_pending'), tostring(err)) \
+         ok, err = pcall(rift.mode.set, 'bogus') \
+         assert(not ok and tostring(err):find('unknown mode'), tostring(err)) \
+         ok, err = pcall(rift.mode.set, 'normal', function() end) \
+         assert(not ok and tostring(err):find('not supported yet'), tostring(err))",
+    );
+}

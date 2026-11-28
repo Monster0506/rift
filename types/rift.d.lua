@@ -55,6 +55,7 @@ function rift.get_line_ending(...) end -- Rust
 function rift.get_lines(...) end -- Rust
 function rift.get_mode(...) end -- Rust
 function rift.mode.get(...) end -- Rust
+function rift.mode.set(...) end -- Rust
 function rift.get_option(...) end -- Rust
 function rift.opt.get(...) end -- Rust
 function rift.opt.set(...) end -- Rust

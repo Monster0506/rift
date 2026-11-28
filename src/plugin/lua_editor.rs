@@ -406,14 +406,7 @@ impl LuaHost {
             api.set("get_expand_tabs", f)?;
         }
 
-        {
-            let sh = Rc::clone(shared);
-            let get_mode = lua.create_function(move |_, ()| Ok(sh.borrow().mode.clone()))?;
-            let mode = lua.create_table()?;
-            mode.set("get", get_mode.clone())?;
-            api.set("mode", mode)?;
-            api.set("get_mode", get_mode)?;
-        }
+        register_mode(lua, api, shared)?;
 
         {
             let sh = Rc::clone(shared);
@@ -887,4 +880,52 @@ impl LuaHost {
 
         Ok(())
     }
+}
+
+fn mode_entry_action(name: &str) -> LuaResult<EditorAction> {
+    Ok(match name {
+        "normal" => EditorAction::EnterNormalMode,
+        "insert" => EditorAction::EnterInsertMode,
+        "replace" => EditorAction::EnterReplaceMode,
+        "visual" => EditorAction::EnterVisualChar,
+        "visual_line" => EditorAction::EnterVisualLine,
+        "visual_block" => EditorAction::EnterVisualBlock,
+        "command" => EditorAction::EnterCommandMode,
+        "search" => EditorAction::EnterSearchMode,
+        "rename" => EditorAction::LspRename,
+        "operator_pending" => {
+            return Err(LuaError::RuntimeError(
+                "rift.mode.set: operator_pending cannot be entered directly".into(),
+            ))
+        }
+        other => {
+            return Err(LuaError::RuntimeError(format!(
+                "rift.mode.set: unknown mode \"{other}\""
+            )))
+        }
+    })
+}
+
+fn register_mode(lua: &Lua, api: &LuaTable, shared: &Rc<RefCell<LuaSharedState>>) -> LuaResult<()> {
+    let sh = Rc::clone(shared);
+    let get_mode = lua.create_function(move |_, ()| Ok(sh.borrow().mode.clone()))?;
+    let mode = lua.create_table()?;
+    mode.set("get", get_mode.clone())?;
+    let sh = Rc::clone(shared);
+    let set_mode =
+        lua.create_function(move |_, (name, callback): (String, Option<LuaFunction>)| {
+            if callback.is_some() {
+                return Err(LuaError::RuntimeError(
+                    "rift.mode.set callbacks are not supported yet".into(),
+                ));
+            }
+            let action = mode_entry_action(&name)?;
+            sh.borrow_mut()
+                .mutations
+                .push(PluginMutation::ExecAction(Action::Editor(action)));
+            Ok(())
+        })?;
+    mode.set("set", set_mode)?;
+    api.set("mode", mode)?;
+    api.set("get_mode", get_mode)
 }
