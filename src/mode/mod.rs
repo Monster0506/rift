@@ -26,17 +26,19 @@ pub enum Mode {
 }
 
 impl Mode {
-    /// Returns the lowercase mode name for Lua state. `OperatorPending` uses `"normal"`.
     #[must_use]
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
-            Self::Normal | Self::OperatorPending => "normal",
+            Self::Normal => "normal",
             Self::Insert => "insert",
             Self::Command => "command",
             Self::Search => "search",
             Self::Rename => "rename",
             Self::Replace => "replace",
-            Self::Visual | Self::VisualLine | Self::VisualBlock => "visual",
+            Self::OperatorPending => "operator_pending",
+            Self::Visual => "visual",
+            Self::VisualLine => "visual_line",
+            Self::VisualBlock => "visual_block",
         }
     }
 

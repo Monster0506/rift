@@ -54,7 +54,10 @@ function rift.get_line_count(...) end -- Rust
 function rift.get_line_ending(...) end -- Rust
 function rift.get_lines(...) end -- Rust
 function rift.get_mode(...) end -- Rust
+function rift.mode.get(...) end -- Rust
 function rift.get_option(...) end -- Rust
+function rift.opt.get(...) end -- Rust
+function rift.opt.set(...) end -- Rust
 function rift.get_scroll(...) end -- Rust
 function rift.get_tab_width(...) end -- Rust
 function rift.get_window_size(...) end -- Rust

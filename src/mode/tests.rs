@@ -1,10 +1,11 @@
 use super::Mode;
 
 #[test]
-fn visual_variants_report_as_visual_string() {
+fn each_mode_reports_its_own_spec_string() {
     assert_eq!(Mode::Visual.as_str(), "visual");
-    assert_eq!(Mode::VisualLine.as_str(), "visual");
-    assert_eq!(Mode::VisualBlock.as_str(), "visual");
+    assert_eq!(Mode::VisualLine.as_str(), "visual_line");
+    assert_eq!(Mode::VisualBlock.as_str(), "visual_block");
+    assert_eq!(Mode::OperatorPending.as_str(), "operator_pending");
 }
 
 #[test]

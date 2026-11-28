@@ -51,7 +51,7 @@ fn mode_changed_and_get_mode_use_the_same_visual_mode_name() {
 
     lua_ok(
         &editor,
-        "assert(_G.mode_names == 'normal:visual:visual', _G.mode_names)",
+        "assert(_G.mode_names == 'normal:visual_line:visual_line', _G.mode_names)",
     );
 }
 

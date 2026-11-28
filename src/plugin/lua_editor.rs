@@ -406,11 +406,13 @@ impl LuaHost {
             api.set("get_expand_tabs", f)?;
         }
 
-        // rift.get_mode() -> "normal" | "insert" | "command" | "search"
         {
             let sh = Rc::clone(shared);
-            let f = lua.create_function(move |_, ()| Ok(sh.borrow_mut().mode.clone()))?;
-            api.set("get_mode", f)?;
+            let get_mode = lua.create_function(move |_, ()| Ok(sh.borrow().mode.clone()))?;
+            let mode = lua.create_table()?;
+            mode.set("get", get_mode.clone())?;
+            api.set("mode", mode)?;
+            api.set("get_mode", get_mode)?;
         }
 
         {
