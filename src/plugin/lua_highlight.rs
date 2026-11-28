@@ -139,19 +139,23 @@ fn register_namespaces(lua: &Lua, hl: &LuaTable, shared: &Shared) -> LuaResult<(
 
     {
         let sh = Rc::clone(shared);
-        let f = lua.create_function(move |_, (ns, buf): (String, Option<u64>)| {
-            let ns = namespace(ns)?;
-            let buf = buf.map(|buf| buf_or_current(&sh, Some(buf))).transpose()?;
-            let owner = sh.borrow().current_plugin.clone();
-            sh.borrow_mut()
-                .mutations
-                .push(PluginMutation::ClearNsHighlights {
-                    buf: buf.map(DocumentId::new),
-                    ns,
-                    owner,
-                });
-            Ok(())
-        })?;
+        let f = lua.create_function(
+            move |_, (ns, buf): (String, Option<super::handles_api::BufArg>)| {
+                let ns = namespace(ns)?;
+                let buf = buf
+                    .map(|buf| buf_or_current(&sh, Some(buf.0)))
+                    .transpose()?;
+                let owner = sh.borrow().current_plugin.clone();
+                sh.borrow_mut()
+                    .mutations
+                    .push(PluginMutation::ClearNsHighlights {
+                        buf: buf.map(DocumentId::new),
+                        ns,
+                        owner,
+                    });
+                Ok(())
+            },
+        )?;
         hl.set("clear", f)?;
     }
 

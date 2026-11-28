@@ -781,7 +781,13 @@ impl LuaHost {
                 for (i, w) in s.win_list.iter().enumerate() {
                     let entry = lua.create_table()?;
                     entry.set("id", lua_int(w.id))?;
-                    entry.set("buf", lua_int(w.buf))?;
+                    entry.set(
+                        "buf",
+                        super::handles_api::buf_value(
+                            lua,
+                            u64::try_from(w.buf).map_err(LuaError::external)?,
+                        )?,
+                    )?;
                     entry.set("row", lua_int(w.row))?;
                     entry.set("col", lua_int(w.col))?;
                     entry.set("rows", lua_int(w.rows))?;

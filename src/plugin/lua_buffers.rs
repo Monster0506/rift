@@ -508,9 +508,9 @@ impl LuaHost {
     ) -> LuaResult<()> {
         {
             let sh = Rc::clone(shared);
-            let get_var =
-                lua.create_function(move |lua, (buf_id, key): (Option<u64>, String)| {
-                    let target_id = buf_or_current(&sh, buf_id)?;
+            let get_var = lua.create_function(
+                move |lua, (buf_id, key): (Option<handles_api::BufArg>, String)| {
+                    let target_id = buf_or_current(&sh, buf_id.map(|b| b.0))?;
                     let s = sh.borrow_mut();
                     if !s.is_active {
                         return Ok(LuaValue::Nil);
@@ -522,7 +522,8 @@ impl LuaHost {
                         .cloned();
                     drop(s);
                     val.map_or_else(|| Ok(LuaValue::Nil), |v| value_into_lua(v, lua))
-                })?;
+                },
+            )?;
             api.set("get_buffer_var", get_var)?;
         }
 

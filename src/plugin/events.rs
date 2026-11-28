@@ -249,7 +249,10 @@ impl EventPayload {
                 path,
                 filetype,
             } => {
-                t.set("buf", lua_int(buf.get()))?;
+                t.set(
+                    "buf",
+                    super::lua_host::handles_api::buf_value(lua, buf.get())?,
+                )?;
                 if let Some(p) = path {
                     t.set("path", p.to_string_lossy().as_ref())?;
                 }
@@ -259,7 +262,10 @@ impl EventPayload {
             }
             #[cfg(feature = "treesitter")]
             Self::SyntaxUpdated { buf, lang } => {
-                t.set("buf", lua_int(buf.get()))?;
+                t.set(
+                    "buf",
+                    super::lua_host::handles_api::buf_value(lua, buf.get())?,
+                )?;
                 if let Some(lang) = lang {
                     t.set("lang", lang.as_str())?;
                 }
@@ -272,22 +278,34 @@ impl EventPayload {
             | Self::SearchChanged { buf }
             | Self::TextYank { buf }
             | Self::SelectionChanged { buf } => {
-                t.set("buf", lua_int(buf.get()))?;
+                t.set(
+                    "buf",
+                    super::lua_host::handles_api::buf_value(lua, buf.get())?,
+                )?;
             }
             Self::OptionSet { buf, name } => {
                 t.set("name", *name)?;
                 if let Some(buf) = buf {
-                    t.set("buf", lua_int(buf.get()))?;
+                    t.set(
+                        "buf",
+                        super::lua_host::handles_api::buf_value(lua, buf.get())?,
+                    )?;
                 }
             }
             Self::BufSavePre { buf, path } | Self::BufSavePost { buf, path } => {
-                t.set("buf", lua_int(buf.get()))?;
+                t.set(
+                    "buf",
+                    super::lua_host::handles_api::buf_value(lua, buf.get())?,
+                )?;
                 if let Some(path) = path {
                     t.set("path", path.to_string_lossy().as_ref())?;
                 }
             }
             Self::CursorMoved { buf, row, col } | Self::CursorHold { buf, row, col, .. } => {
-                t.set("buf", lua_int(buf.get()))?;
+                t.set(
+                    "buf",
+                    super::lua_host::handles_api::buf_value(lua, buf.get())?,
+                )?;
                 t.set("row", lua_int(*row + 1))?; // 1-indexed for Lua
                 t.set("col", lua_int(*col))?;
             }
@@ -331,7 +349,10 @@ impl EventPayload {
             | Self::WinNew { win, buf }
             | Self::WinClosed { win, buf } => {
                 t.set("win", lua_int(*win))?;
-                t.set("buf", lua_int(buf.get()))?;
+                t.set(
+                    "buf",
+                    super::lua_host::handles_api::buf_value(lua, buf.get())?,
+                )?;
             }
             Self::WinMoved { win } => {
                 t.set("win", lua_int(*win))?;

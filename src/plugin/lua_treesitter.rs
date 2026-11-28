@@ -599,13 +599,15 @@ pub(super) fn register(lua: &Lua, api: &LuaTable, shared: &Shared) -> LuaResult<
 
     {
         let sh = Rc::clone(shared);
-        let f = lua.create_function(move |_, (buf, lang): (Option<u64>, Option<String>)| {
-            let buf = DocumentId::new(buf_or_current(&sh, buf)?);
-            sh.borrow_mut()
-                .mutations
-                .push(PluginMutation::StartSyntax { buf, lang });
-            Ok(())
-        })?;
+        let f = lua.create_function(
+            move |_, (buf, lang): (Option<super::handles_api::BufArg>, Option<String>)| {
+                let buf = DocumentId::new(buf_or_current(&sh, buf.map(|b| b.0))?);
+                sh.borrow_mut()
+                    .mutations
+                    .push(PluginMutation::StartSyntax { buf, lang });
+                Ok(())
+            },
+        )?;
         ts.set("start", f)?;
     }
 
@@ -624,8 +626,13 @@ pub(super) fn register(lua: &Lua, api: &LuaTable, shared: &Shared) -> LuaResult<
     {
         let sh = Rc::clone(shared);
         let f = lua.create_function(
-            move |lua, (row, col, buf): (Option<i64>, Option<i64>, Option<u64>)| {
-                let buf = buf_or_current(&sh, buf)?;
+            move |lua,
+                  (row, col, buf): (
+                Option<i64>,
+                Option<i64>,
+                Option<super::handles_api::BufArg>,
+            )| {
+                let buf = buf_or_current(&sh, buf.map(|b| b.0))?;
                 let out = lua.create_table()?;
                 let Some(trees) = trees_of(&sh, buf) else {
                     return Ok(out);
