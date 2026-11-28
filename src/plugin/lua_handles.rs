@@ -3,8 +3,8 @@ use std::rc::Rc;
 
 use mlua::prelude::*;
 
-use super::LuaSharedState;
-use crate::plugin::lua_value::lua_int;
+use super::{BufSnapshot, LuaSharedState};
+use crate::plugin::lua_value::{lua_index, lua_int};
 
 const REGISTRY_KEY: &str = "rift.buf_handles";
 
@@ -19,6 +19,11 @@ impl mlua::UserData for BufHandle {
 
     fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
         methods.add_method("is_valid", |lua, this, ()| is_open(lua, this.id));
+        methods.add_method("info", |lua, this, ()| info(lua, this.id));
+        methods.add_method(
+            "lines",
+            |lua, this, (first, last): (Option<i64>, Option<i64>)| lines(lua, this.id, first, last),
+        );
         methods.add_meta_method(LuaMetaMethod::ToString, |_, this, ()| {
             Ok(format!("buf:{}", this.id))
         });
@@ -31,6 +36,64 @@ pub(super) fn is_open(lua: &Lua, id: u64) -> LuaResult<bool> {
         .ok_or_else(|| LuaError::RuntimeError("plugin state unavailable".into()))?;
     let open = shared.borrow().snapshot(id).is_some();
     Ok(open)
+}
+
+fn read_open<T>(
+    lua: &Lua,
+    id: u64,
+    read: impl FnOnce(&LuaSharedState, &BufSnapshot) -> LuaResult<T>,
+) -> LuaResult<T> {
+    let shared = lua
+        .app_data_ref::<Rc<RefCell<LuaSharedState>>>()
+        .ok_or_else(|| LuaError::RuntimeError("plugin state unavailable".into()))?;
+    let state = shared.borrow();
+    let snap = state
+        .snapshot(id)
+        .ok_or_else(|| LuaError::RuntimeError(format!("buffer {id} is closed")))?;
+    read(&state, snap)
+}
+
+fn info(lua: &Lua, id: u64) -> LuaResult<LuaTable> {
+    read_open(lua, id, |state, snap| {
+        let entry = state.buf_list.iter().find(|b| b.id as u64 == id);
+        let t = lua.create_table()?;
+        t.set("id", lua_int(id))?;
+        t.set("path", snap.meta.file_path.clone())?;
+        t.set("name", entry.map(|b| b.name.clone()))?;
+        t.set("kind", snap.meta.kind.as_str())?;
+        t.set("filetype", snap.meta.filetype.clone())?;
+        t.set("dirty", snap.meta.is_dirty)?;
+        t.set("read_only", entry.is_some_and(|b| b.is_read_only))?;
+        t.set("line_ending", snap.options.line_ending().name())?;
+        t.set("line_count", lua_int(snap.buffer.get_total_lines()))?;
+        t.set("changedtick", lua_int(snap.buffer.revision()))?;
+        t.set("can_undo", snap.meta.history.can_undo)?;
+        t.set("can_redo", snap.meta.history.can_redo)?;
+        t.set("current", entry.is_some_and(|b| b.is_current))?;
+        Ok(t)
+    })
+}
+
+fn lines(lua: &Lua, id: u64, first: Option<i64>, last: Option<i64>) -> LuaResult<LuaTable> {
+    read_open(lua, id, |_, snap| {
+        let count = lua_int(snap.buffer.get_total_lines());
+        let first = first.unwrap_or(1);
+        let last = match last.unwrap_or(-1) {
+            last if last < 0 => count + last + 1,
+            last => last,
+        };
+        if first < 1 || last > count || first > last + 1 {
+            return Err(LuaError::RuntimeError(format!(
+                "lines {first}..{last} out of range: buffer {id} has {count} lines"
+            )));
+        }
+        let t = lua.create_table()?;
+        for (i, row) in (first..=last).enumerate() {
+            let bytes = super::line_bytes(&snap.buffer, lua_index(row - 1));
+            t.set(i + 1, lua.create_string(bytes)?)?;
+        }
+        Ok(t)
+    })
 }
 
 pub(in crate::plugin) fn buf_value(lua: &Lua, id: u64) -> LuaResult<LuaAnyUserData> {

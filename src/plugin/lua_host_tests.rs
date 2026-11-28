@@ -2338,9 +2338,11 @@ local function walk(t, prefix, depth)
   for k, v in pairs(t) do
     if type(k) == "string" then
       local name = prefix .. k
-      if type(v) == "function" then
+      local mt = type(v) == "table" and getmetatable(v) or nil
+      if type(v) == "function" or (mt and mt.__call) then
         out[#out + 1] = name
-      elseif type(v) == "table" and depth < 3 then
+      end
+      if type(v) == "table" and depth < 3 then
         walk(v, name .. ".", depth + 1)
       end
     end

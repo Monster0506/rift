@@ -205,6 +205,31 @@ impl LuaHost {
             api.set("get_buf_list", f)?;
         }
 
+        {
+            let sh = Rc::clone(shared);
+            let buf_fn = lua.create_function(
+                move |lua, (_, id): (LuaValue, Option<handles_api::BufArg>)| {
+                    let id = sh.borrow().target(id.map(|b| b.0))?;
+                    handles_api::buf_value(lua, id)
+                },
+            )?;
+            let meta = lua.create_table()?;
+            meta.set("__call", buf_fn)?;
+            let buf = lua.create_table()?;
+            let sh = Rc::clone(shared);
+            let list = lua.create_function(move |lua, ()| {
+                let ids: Vec<u64> = sh.borrow().buf_list.iter().map(|b| b.id as u64).collect();
+                let result = lua.create_table()?;
+                for (i, id) in ids.into_iter().enumerate() {
+                    result.set(i + 1, handles_api::buf_value(lua, id)?)?;
+                }
+                Ok(result)
+            })?;
+            buf.set("list", list)?;
+            buf.set_metatable(Some(meta))?;
+            api.set("buf", buf)?;
+        }
+
         Ok(())
     }
 
