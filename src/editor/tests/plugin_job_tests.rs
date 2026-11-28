@@ -222,7 +222,7 @@ fn unload_stops_the_plugins_jobs_without_calling_back() {
     editor.apply_plugin_mutations();
     let probe = only_probe(&editor);
 
-    let name = path.to_string_lossy().replace('\\', "/");
+    let name = path.file_stem().unwrap().to_string_lossy().into_owned();
     run_lua(&mut editor, &format!("rift.plugins.unload({name:?})"));
     wait_for_exit(&probe);
     let deadline = Instant::now() + DEADLINE;

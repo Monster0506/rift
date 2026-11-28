@@ -656,7 +656,7 @@ mod save_pre {
         let plugin = dir.path().join("hold.lua");
         std::fs::write(
             &plugin,
-            "_G.hold_owner = _rift_current_plugin_file
+            "_G.hold_owner = 'hold'
              rift.on('BufSavePre', function(ev) _G.resume = assert(ev.hold()) end)",
         )
         .unwrap();

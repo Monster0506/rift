@@ -23,7 +23,7 @@ fn rift_map_runs_plugin_actions_and_functions_until_unload() {
         ",
     )
     .expect("write failed");
-    let name = path.to_string_lossy().replace('\\', "/");
+    let name = path.file_stem().unwrap().to_string_lossy().into_owned();
 
     let mut editor = editor_with_text("hello\n");
     let err = editor.plugin_host.lua_load_file(&path);

@@ -28,6 +28,8 @@ mod plugin_edit_tests;
 #[cfg(feature = "plugins")]
 mod plugin_highlight_tests;
 #[cfg(feature = "plugins")]
+mod plugin_identity_tests;
+#[cfg(feature = "plugins")]
 mod plugin_job_tests;
 #[cfg(feature = "plugins")]
 mod plugin_keymap_tests;

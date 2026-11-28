@@ -178,11 +178,52 @@ fn annotation_view_to_table(lua: &Lua, v: &AnnotationView) -> LuaResult<LuaTable
     Ok(t)
 }
 
+#[derive(Default)]
+struct MutationLog {
+    origin: Option<crate::plugin::PluginGeneration>,
+    items: Vec<(Option<crate::plugin::PluginGeneration>, PluginMutation)>,
+}
+
+impl MutationLog {
+    fn push(&mut self, mutation: PluginMutation) {
+        self.items.push((self.origin, mutation));
+    }
+
+    fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    fn take(&mut self) -> Vec<(Option<crate::plugin::PluginGeneration>, PluginMutation)> {
+        std::mem::take(&mut self.items)
+    }
+}
+
+pub(super) fn plugin_identity(path: &std::path::Path) -> String {
+    path.file_stem().map_or_else(
+        || path.to_string_lossy().into_owned(),
+        |stem| stem.to_string_lossy().into_owned(),
+    )
+}
+
+pub(super) fn plugin_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<std::path::PathBuf> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "lua"))
+        .collect();
+    entries.sort();
+    entries
+}
+
 /// State shared between Lua API closures and the host.
 /// Stored behind `Rc<RefCell>` so closures can be `'static`.
 struct LuaSharedState {
     /// Mutations queued by Lua plugin calls; drained by `PluginHost`.
-    mutations: Vec<PluginMutation>,
+    mutations: MutationLog,
+    plugin_origins: std::collections::HashMap<String, crate::plugin::PluginGeneration>,
     bufs: std::collections::HashMap<u64, BufSnapshot>,
     creation_ids: Vec<u64>,
     /// Active buffer ID.
@@ -407,7 +448,8 @@ impl LuaSharedState {
         #[cfg(not(feature = "treesitter"))]
         drop(language_loader);
         Self {
-            mutations: Vec::new(),
+            mutations: MutationLog::default(),
+            plugin_origins: std::collections::HashMap::new(),
             bufs: std::collections::HashMap::new(),
             creation_ids: Vec::new(),
             buf_id: 0,
@@ -1292,12 +1334,18 @@ impl LuaHost {
     }
 
     fn with_current_plugin<T>(&self, plugin: Option<&str>, f: impl FnOnce() -> T) -> T {
-        let previous = std::mem::replace(
-            &mut self.shared.borrow_mut().current_plugin,
-            plugin.map(str::to_owned),
-        );
+        let (previous_plugin, previous_origin) = {
+            let mut shared = self.shared.borrow_mut();
+            let origin = plugin.and_then(|name| shared.plugin_origins.get(name).copied());
+            let previous_origin = std::mem::replace(&mut shared.mutations.origin, origin);
+            let previous_plugin =
+                std::mem::replace(&mut shared.current_plugin, plugin.map(str::to_owned));
+            (previous_plugin, previous_origin)
+        };
         let result = f();
-        self.shared.borrow_mut().current_plugin = previous;
+        let mut shared = self.shared.borrow_mut();
+        shared.current_plugin = previous_plugin;
+        shared.mutations.origin = previous_origin;
         result
     }
 
@@ -1848,55 +1896,60 @@ impl LuaHost {
         true
     }
 
-    /// Load all top-level `.lua` files in `dir`, in lexicographic order (no recursion,
-    /// no `package.path` change). Returns error strings; empty means all loaded OK.
-    #[must_use]
-    pub(super) fn load_dir(&self, dir: &std::path::Path) -> Vec<String> {
-        let mut errors = Vec::new();
-
-        let Ok(rd) = std::fs::read_dir(dir) else {
-            return errors;
-        };
-
-        let mut entries: Vec<std::path::PathBuf> = rd
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "lua"))
-            .collect();
-
-        entries.sort();
-
-        for path in entries {
-            if let Some(err) = self.load_file(&path) {
-                errors.push(err);
-            }
-        }
-
-        errors
+    pub(super) fn load_file(&self, path: &std::path::Path) -> Option<String> {
+        self.load_labeled(path, Some(&plugin_identity(path)))
     }
 
-    /// Execute a single `.lua` file. Returns an error string on failure.
-    pub(super) fn load_file(&self, path: &std::path::Path) -> Option<String> {
-        let name = path.to_string_lossy().replace('\\', "/");
-        let error = self.run_plugin_file(path, &name);
+    pub(super) fn load_user_file(&self, path: &std::path::Path) -> Option<String> {
+        self.load_labeled(path, None)
+    }
+
+    #[cfg(test)]
+    pub(super) fn load_dir(&self, dir: &std::path::Path) -> Vec<String> {
+        plugin_files(dir)
+            .iter()
+            .filter_map(|path| self.load_file(path))
+            .collect()
+    }
+
+    fn load_labeled(&self, path: &std::path::Path, plugin: Option<&str>) -> Option<String> {
+        let label = path.to_string_lossy().replace('\\', "/");
+        let error = self.run_plugin_file(path, &label, plugin);
         if let Ok(load_errors) = self.lua.globals().get::<LuaTable>("_rift_load_errors") {
-            let _ = load_errors.set(name.as_str(), error.as_deref());
+            let key = plugin.unwrap_or(label.as_str());
+            let _ = load_errors.set(key, error.as_deref());
         }
         error
     }
 
-    fn run_plugin_file(&self, path: &std::path::Path, name: &str) -> Option<String> {
+    pub(super) fn register_plugin_origin(
+        &self,
+        name: &str,
+        origin: crate::plugin::PluginGeneration,
+    ) {
+        self.shared
+            .borrow_mut()
+            .plugin_origins
+            .insert(name.to_owned(), origin);
+    }
+
+    fn run_plugin_file(
+        &self,
+        path: &std::path::Path,
+        label: &str,
+        plugin: Option<&str>,
+    ) -> Option<String> {
         let src = match std::fs::read_to_string(path) {
             Ok(s) => s,
             Err(e) => return Some(format!("lua: failed to read {}: {}", path.display(), e)),
         };
-        let env = match self.plugin_environment(name) {
+        let env = match self.plugin_environment(label) {
             Ok(env) => env,
             Err(e) => return Some(format!("lua: {}: {}", path.display(), e)),
         };
-        self.with_current_plugin(Some(name), || {
+        self.with_current_plugin(plugin, || {
             self.call_budgeted(Self::USER_CALL_BUDGET, || {
-                self.exec_plugin_chunk(&src, name, env)
+                self.exec_plugin_chunk(&src, label, env)
             })
         })
         .err()
@@ -1949,8 +2002,19 @@ impl LuaHost {
     }
 
     #[must_use]
+    pub(super) fn drain_tagged_mutations(
+        &self,
+    ) -> Vec<(Option<crate::plugin::PluginGeneration>, PluginMutation)> {
+        self.shared.borrow_mut().mutations.take()
+    }
+
+    #[cfg(test)]
+    #[must_use]
     pub(super) fn drain_mutations(&self) -> Vec<PluginMutation> {
-        std::mem::take(&mut self.shared.borrow_mut().mutations)
+        self.drain_tagged_mutations()
+            .into_iter()
+            .map(|(_, m)| m)
+            .collect()
     }
 
     /// Execute a string of Lua code. Returns an error string on failure.

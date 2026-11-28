@@ -1112,7 +1112,7 @@ fn test_plugins_unload_removes_all_registrations() {
         "#,
     )
     .expect("write failed");
-    let owner = path.to_string_lossy().replace('\\', "/");
+    let owner = path.file_stem().unwrap().to_string_lossy().into_owned();
     let host = make_host();
     open_bufs(&host, &[1, 2]);
     let error = host.load_file(&path);
@@ -1242,7 +1242,7 @@ fn test_plugins_unload_removes_all_registrations() {
 
 fn plugin_path(dir: &std::path::Path, file: &str) -> (std::path::PathBuf, String) {
     let path = dir.join(file);
-    let name = path.to_string_lossy().replace('\\', "/");
+    let name = path.file_stem().unwrap().to_string_lossy().into_owned();
     (path, name)
 }
 

@@ -666,6 +666,7 @@ pub(crate) struct PluginHost {
     lua_plugin_id: PluginId,
     /// Currently active Lua generation, if Lua is initialized.
     current_lua_generation: Option<PluginGeneration>,
+    loaded_plugin_files: std::collections::HashMap<String, std::path::PathBuf>,
 }
 
 impl PluginHost {
@@ -690,6 +691,7 @@ impl PluginHost {
             generations: std::collections::BTreeMap::new(),
             lua_plugin_id: allocate_next_plugin_id(),
             current_lua_generation: None,
+            loaded_plugin_files: std::collections::HashMap::new(),
         }
     }
 
@@ -926,6 +928,7 @@ impl PluginHost {
             lua.mark_retiring();
         }
         self.lua.take();
+        self.loaded_plugin_files.clear();
         self.synced_bufs.borrow_mut().clear();
         #[cfg(feature = "treesitter")]
         self.synced_syntax.borrow_mut().clear();
@@ -961,18 +964,42 @@ impl PluginHost {
             .map_or_else(Vec::new, lua_host::LuaHost::take_creation_ids)
     }
 
-    /// Load all top-level `.lua` files in `dir`, sorted lexicographically. Returns error strings.
-    pub(crate) fn lua_load_dir(&self, dir: &std::path::Path) -> Vec<String> {
-        self.lua
-            .as_ref()
-            .map_or_else(Vec::new, |lua| lua.load_dir(dir))
+    pub(crate) fn lua_load_dir(&mut self, dir: &std::path::Path) -> Vec<String> {
+        lua_host::plugin_files(dir)
+            .iter()
+            .filter_map(|path| self.lua_load_file(path))
+            .collect()
     }
 
-    /// Execute a single `.lua` file. Returns an error string on failure.
-    pub(crate) fn lua_load_file(&self, path: &std::path::Path) -> Option<String> {
+    pub(crate) fn lua_load_file(&mut self, path: &std::path::Path) -> Option<String> {
+        self.lua.as_ref()?;
+        self.lua_used.set(true);
+        let name = lua_host::plugin_identity(path);
+        if name == "user" {
+            return Some(format!(
+                "lua: {}: plugin name 'user' is reserved",
+                path.display()
+            ));
+        }
+        if let Some(first) = self.loaded_plugin_files.get(&name) {
+            return Some(format!(
+                "lua: {}: plugin '{name}' is already loaded from {}",
+                path.display(),
+                first.display()
+            ));
+        }
+        self.loaded_plugin_files
+            .insert(name.clone(), path.to_path_buf());
+        let origin = self.new_generation(allocate_next_plugin_id());
+        let lua = self.lua.as_ref()?;
+        lua.register_plugin_origin(&name, origin);
+        lua.load_file(path)
+    }
+
+    pub(crate) fn lua_load_user_file(&self, path: &std::path::Path) -> Option<String> {
         let lua = self.lua.as_ref()?;
         self.lua_used.set(true);
-        lua.load_file(path)
+        lua.load_user_file(path)
     }
 
     /// Execute a Lua snippet directly (for `:lua` command).
@@ -1321,9 +1348,9 @@ impl PluginHost {
     fn drain_mutations(&mut self) -> impl Iterator<Item = PluginMutation> + '_ {
         if let Some(lua) = &self.lua {
             let gen = lua.generation();
-            for m in lua.drain_mutations() {
+            for (origin, m) in lua.drain_tagged_mutations() {
                 self.mutation_queue
-                    .push(PluginMutationEnvelope::plugin(m, gen));
+                    .push(PluginMutationEnvelope::plugin(m, origin.unwrap_or(gen)));
             }
         }
         let generations = &self.generations;
@@ -1349,9 +1376,9 @@ impl PluginHost {
     ) -> impl Iterator<Item = PluginMutationEnvelope> + '_ {
         if let Some(lua) = &self.lua {
             let gen = lua.generation();
-            for m in lua.drain_mutations() {
+            for (origin, m) in lua.drain_tagged_mutations() {
                 self.mutation_queue
-                    .push(PluginMutationEnvelope::plugin(m, gen));
+                    .push(PluginMutationEnvelope::plugin(m, origin.unwrap_or(gen)));
             }
         }
         let generations = &self.generations;

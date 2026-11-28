@@ -264,7 +264,7 @@ impl<T: TerminalBackend> Editor<T> {
                 errors.extend(editor.plugin_host.lua_load_dir(dir));
             }
             if init_lua.is_file() {
-                errors.extend(editor.plugin_host.lua_load_file(init_lua));
+                errors.extend(editor.plugin_host.lua_load_user_file(init_lua));
             }
         });
         errors
