@@ -19,6 +19,7 @@ function rift.append_lines(...) end -- Rust
 function rift.buf(...) end -- Rust
 function rift.buf.list(...) end -- Rust
 function rift.buf.create(...) end -- Rust
+function rift.buf.open(...) end -- Rust
 function rift.buf_kind(...) end -- Rust
 function rift.can_redo(...) end -- Rust
 function rift.can_undo(...) end -- Rust

@@ -77,7 +77,7 @@ fn read_open<T>(
     let state = shared.borrow();
     let snap = state
         .snapshot(id)
-        .ok_or_else(|| LuaError::RuntimeError(format!("buffer {id} is closed")))?;
+        .ok_or_else(|| state.missing(id, format!("buffer {id} is closed")))?;
     read(&state, snap)
 }
 

@@ -117,6 +117,60 @@ impl<T: TerminalBackend> Editor<T> {
     }
 
     /// # Errors
+    #[cfg(any(feature = "plugins", test))]
+    pub(super) fn open_reserved_file(
+        &mut self,
+        reservation: crate::document::manager::CreationReservation,
+        path_str: String,
+    ) -> Result<crate::document::DocumentId, RiftError> {
+        let path_str = self.resolve_link_path(path_str);
+        let path = std::path::PathBuf::from(&path_str);
+        if path.is_dir() {
+            return Err(RiftError::new(
+                ErrorType::Execution,
+                crate::constants::errors::NOT_A_FILE,
+                crate::constants::errors::MSG_NOT_A_FILE,
+            ));
+        }
+        if let Some(existing) = self.document_manager.find_open_document_id(&path) {
+            return Err(RiftError::new(
+                ErrorType::Execution,
+                "FILE_ALREADY_OPEN",
+                format!("{path_str} is already open as buffer {existing}"),
+            ));
+        }
+        let id = reservation.id();
+        let undo = path
+            .exists()
+            .then(|| crate::document::Document::try_open_undo_file(id, &path))
+            .flatten();
+        let (mut doc, load) = if let Some(result) = undo {
+            (result?, false)
+        } else {
+            let load = path.exists();
+            if !load && crate::document::manager::parent_dir_missing(&path) {
+                return Err(RiftError::new(
+                    ErrorType::Io,
+                    crate::constants::errors::PARENT_DIR_MISSING,
+                    crate::constants::errors::MSG_PARENT_DIR_MISSING,
+                ));
+            }
+            let mut doc = crate::document::Document::new(id)?;
+            doc.set_path(&path);
+            (doc, load)
+        };
+        doc.set_handle(reservation.handle());
+        let draft = crate::document::manager::DocumentDraft::new(reservation, doc)?;
+        let doc_id = self.insert_buffer(draft, crate::document::manager::Placement::Background);
+        if load {
+            self.start_file_load(doc_id, path, FileLoadMode::Open);
+        } else {
+            self.announce_buffer(doc_id);
+        }
+        Ok(doc_id)
+    }
+
+    /// # Errors
     /// Returns `Err` when the terminal size cannot be read or the terminal document
     /// cannot be created.
     /// # Panics

@@ -440,6 +440,7 @@ impl<T: TerminalBackend> Editor<T> {
             PluginMutation::SaveBuffer { .. }
             | PluginMutation::SwitchToBuffer(_)
             | PluginMutation::OpenFile { .. }
+            | PluginMutation::OpenBuffer { .. }
             | PluginMutation::CloseBuffer { .. }
             | PluginMutation::ReloadBuffer { .. }
             | PluginMutation::CreateScratchBuf { .. }
@@ -579,6 +580,7 @@ impl<T: TerminalBackend> Editor<T> {
         match mutation {
             PluginMutation::SaveBuffer { buf } => self.plugin_save_buffer(buf),
             PluginMutation::SwitchToBuffer(id) => self.plugin_switch_to_buffer(id),
+            PluginMutation::OpenBuffer { id, path } => self.open_plugin_file(id, path),
             PluginMutation::OpenFile { path, force } => {
                 self.open_file_from_input(Some(path), force);
             }
@@ -636,6 +638,7 @@ impl<T: TerminalBackend> Editor<T> {
             return;
         };
         if let Err(error) = self.create_scratch_buffer(reservation, name, lines) {
+            self.fail_plugin_creation(id, error.message.clone());
             self.notify(
                 crate::notification::NotificationType::Error,
                 format!("create_scratch_buf failed: {}", error.message),
@@ -652,7 +655,7 @@ impl<T: TerminalBackend> Editor<T> {
         vars: Vec<(String, crate::annotations::value::Value)>,
     ) {
         let Some(descriptor) = self.buffer_kinds.get_by_name(kind) else {
-            self.release_plugin_creation_ids([id.get()]);
+            self.fail_plugin_creation(id, format!("unknown buffer kind '{kind}'"));
             self.notify(
                 crate::notification::NotificationType::Error,
                 format!("unknown buffer kind '{kind}'"),
@@ -673,7 +676,7 @@ impl<T: TerminalBackend> Editor<T> {
             let mut document = match crate::document::Document::new(reservation.id()) {
                 Ok(document) => document,
                 Err(error) => {
-                    self.notify_error(error);
+                    self.plugin_creation_failed(id, error);
                     return;
                 }
             };
@@ -699,11 +702,35 @@ impl<T: TerminalBackend> Editor<T> {
         let draft = match crate::document::manager::DocumentDraft::new(reservation, document) {
             Ok(draft) => draft,
             Err(error) => {
-                self.notify_error(error);
+                self.plugin_creation_failed(id, error);
                 return;
             }
         };
-        let _ = self.open_plugin_draft(draft);
+        if let Err(error) = self.open_plugin_draft(draft) {
+            self.plugin_creation_failed(id, error);
+        }
+    }
+
+    fn open_plugin_file(&mut self, id: crate::document::DocumentId, path: String) {
+        let Some(reservation) = self.claim_buffer_creation(id) else {
+            return;
+        };
+        if let Err(error) = self.open_reserved_file(reservation, path) {
+            self.plugin_creation_failed(id, error);
+        }
+    }
+
+    fn plugin_creation_failed(
+        &mut self,
+        id: crate::document::DocumentId,
+        error: crate::error::RiftError,
+    ) {
+        self.fail_plugin_creation(id, error.message.clone());
+        self.notify_error(error);
+    }
+
+    fn fail_plugin_creation(&self, id: crate::document::DocumentId, reason: String) {
+        self.plugin_host.lua_note_creation_failure(id.get(), reason);
     }
 
     fn register_buffer_kind(&mut self, spec: BufferKindSpec, origin: Option<PluginGeneration>) {

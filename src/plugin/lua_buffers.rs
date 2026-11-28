@@ -478,6 +478,43 @@ impl LuaHost {
 
         {
             let sh = Rc::clone(shared);
+            let open =
+                lua.create_function(move |lua, (path, opts): (String, Option<LuaTable>)| {
+                    let (force, win) = match &opts {
+                        Some(opts) => (
+                            opts.get::<Option<bool>>("force")?.unwrap_or(false),
+                            opts.get::<mlua::Value>("win")?,
+                        ),
+                        None => (false, mlua::Value::Nil),
+                    };
+                    if !win.is_nil() {
+                        return Err(LuaError::RuntimeError(
+                            "rift.buf.open: opts.win is not supported yet".into(),
+                        ));
+                    }
+                    let mut s = sh.borrow_mut();
+                    if let Some(existing) = s.find_open_path(&path) {
+                        if force {
+                            s.mutations.push(PluginMutation::ReloadBuffer {
+                                buf: DocumentId::new(existing),
+                                force: true,
+                            });
+                        }
+                        return handles_api::buf_value(lua, existing);
+                    }
+                    let id = s.reserve_local_buf("file", None, &[], false, Some(&path))?;
+                    s.mutations.push(PluginMutation::OpenBuffer {
+                        id: DocumentId::new(id),
+                        path,
+                    });
+                    handles_api::buf_value(lua, id)
+                })?;
+            let buf: LuaTable = api.get("buf")?;
+            buf.set("open", open)?;
+        }
+
+        {
+            let sh = Rc::clone(shared);
             let map = lua.create_function(
                 move |_, (kind, _, keys, action): (String, String, String, String)| {
                     let mut s = sh.borrow_mut();

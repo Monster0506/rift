@@ -300,6 +300,10 @@ pub(crate) enum PluginMutation {
         path: String,
         force: bool,
     },
+    OpenBuffer {
+        id: DocumentId,
+        path: String,
+    },
     CloseBuffer {
         buf: DocumentId,
         force: bool,
@@ -971,6 +975,12 @@ impl PluginHost {
         self.lua
             .as_ref()
             .map_or_else(Vec::new, lua_host::LuaHost::take_creation_ids)
+    }
+
+    pub(crate) fn lua_note_creation_failure(&self, id: u64, reason: String) {
+        if let Some(lua) = self.lua.as_ref() {
+            lua.note_creation_failure(id, reason);
+        }
     }
 
     pub(crate) fn lua_load_dir(&mut self, dir: &std::path::Path) -> Vec<String> {

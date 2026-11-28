@@ -810,3 +810,73 @@ fn buf_create_table_form_returns_a_usable_handle() {
     sync(&mut editor);
     lua_ok(&editor, "assert(rift.buf(_G.made):lines()[1] == 'one')");
 }
+
+#[test]
+fn buf_open_returns_the_existing_handle_for_an_open_file() {
+    let (_dir, editor, first, _second) = background_file();
+    let path = doc(&editor, first).path().unwrap().display().to_string();
+    lua_ok(
+        &editor,
+        &format!("assert(rift.buf.open([[{path}]]).id == {first}, 'expected the open handle')"),
+    );
+}
+
+#[test]
+fn buf_open_loads_a_new_path_in_the_background() {
+    let (dir, mut editor, _first, _second) = background_file();
+    let path = dir.path().join("third.txt");
+    std::fs::write(&path, "gamma").unwrap();
+    let active = editor.active_document_id().get();
+    lua_ok(
+        &editor,
+        &format!(
+            "_G.h = rift.buf.open([[{}]]); assert(_G.h:is_valid())",
+            path.display()
+        ),
+    );
+    sync(&mut editor);
+    let opened = editor
+        .document_manager
+        .find_open_document_id(&path)
+        .expect("opened file is registered")
+        .get();
+    assert_eq!(
+        editor.active_document_id().get(),
+        active,
+        "open must not steal focus"
+    );
+    lua_ok(&editor, &format!("assert(_G.h.id == {opened})"));
+}
+
+#[test]
+fn buf_open_of_a_directory_reports_creation_failed() {
+    let (dir, mut editor, _first, _second) = background_file();
+    lua_ok(
+        &editor,
+        &format!("_G.h = rift.buf.open([[{}]])", dir.path().display()),
+    );
+    sync(&mut editor);
+    lua_ok(&editor, "assert(not _G.h:is_valid())");
+    let err = editor
+        .plugin_host
+        .lua_exec("return _G.h:info()")
+        .expect("reading a failed handle raises");
+    assert!(format!("{err:?}").contains("creation failed"), "{err:?}");
+}
+
+#[test]
+fn buf_open_rejects_window_placement_until_windows_land() {
+    let (dir, editor, _first, _second) = background_file();
+    let path = dir.path().join("first.txt");
+    let err = editor
+        .plugin_host
+        .lua_exec(&format!(
+            "rift.buf.open([[{}]], {{ win = 1 }})",
+            path.display()
+        ))
+        .expect("win is rejected");
+    assert!(
+        format!("{err:?}").contains("opts.win is not supported yet"),
+        "{err:?}"
+    );
+}

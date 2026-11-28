@@ -226,6 +226,7 @@ struct LuaSharedState {
     plugin_origins: std::collections::HashMap<String, crate::plugin::PluginGeneration>,
     bufs: std::collections::HashMap<u64, BufSnapshot>,
     creation_ids: Vec<u64>,
+    creation_failures: std::collections::HashMap<u64, String>,
     /// Active buffer ID.
     buf_id: usize,
     mode: String,
@@ -339,6 +340,13 @@ fn parse_action(api: &str, action: &str) -> LuaResult<Action> {
         .map_err(|e| LuaError::RuntimeError(format!("{api}: {}", e.message)))
 }
 
+fn same_file(a: &str, b: &str) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
 impl LuaSharedState {
     const fn current_id(&self) -> u64 {
         self.buf_id as u64
@@ -348,8 +356,16 @@ impl LuaSharedState {
         match buf {
             None => Ok(self.current_id()),
             Some(id) if self.snapshot(id).is_some() => Ok(id),
-            Some(id) => Err(LuaError::RuntimeError(format!("no open buffer {id}"))),
+            Some(id) => Err(self.missing(id, format!("no open buffer {id}"))),
         }
+    }
+
+    pub(super) fn missing(&self, buf: u64, fallback: String) -> LuaError {
+        let message = self
+            .creation_failures
+            .get(&buf)
+            .map_or(fallback, |reason| format!("creation failed: {reason}"));
+        LuaError::RuntimeError(message)
     }
 
     fn snapshot(&self, buf: u64) -> Option<&BufSnapshot> {
@@ -357,6 +373,15 @@ impl LuaSharedState {
             return None;
         }
         self.bufs.get(&buf)
+    }
+
+    pub(super) fn find_open_path(&self, path: &str) -> Option<u64> {
+        self.buf_list.iter().find_map(|entry| {
+            let id = entry.id as u64;
+            let entry_path = entry.path.as_deref()?;
+            let same = entry_path == path || same_file(entry_path, path);
+            (same && self.snapshot(id).is_some()).then_some(id)
+        })
     }
 
     fn annotations(&self, buf: u64) -> &[AnnotationView] {
@@ -398,12 +423,13 @@ impl LuaSharedState {
         self.diverged.insert(buf);
     }
 
-    fn create_local_buf(
+    pub(super) fn reserve_local_buf(
         &mut self,
         kind: &str,
         title: Option<&str>,
         lines: &[String],
         read_only: bool,
+        path: Option<&str>,
     ) -> LuaResult<u64> {
         if !self.is_active {
             return Err(LuaError::RuntimeError(
@@ -418,9 +444,9 @@ impl LuaSharedState {
             id: usize::try_from(id).map_err(LuaError::external)?,
             name: title.unwrap_or(kind).to_string(),
             is_dirty: false,
-            is_current: true,
+            is_current: false,
             kind: kind.to_string(),
-            path: None,
+            path: path.map(str::to_string),
             line_count: buffer.get_total_lines(),
             is_read_only: read_only,
         });
@@ -437,11 +463,22 @@ impl LuaSharedState {
             },
         );
         self.diverged.insert(id);
+        self.synced.buf_list = None;
+        Ok(id)
+    }
+
+    fn create_local_buf(
+        &mut self,
+        kind: &str,
+        title: Option<&str>,
+        lines: &[String],
+        read_only: bool,
+    ) -> LuaResult<u64> {
+        let id = self.reserve_local_buf(kind, title, lines, read_only, None)?;
         self.buf_id = usize::try_from(id).map_err(LuaError::external)?;
         for entry in &mut self.buf_list {
             entry.is_current = entry.id as u64 == id;
         }
-        self.synced.buf_list = None;
         Ok(id)
     }
 
@@ -459,6 +496,7 @@ impl LuaSharedState {
             plugin_origins: std::collections::HashMap::new(),
             bufs: std::collections::HashMap::new(),
             creation_ids: Vec::new(),
+            creation_failures: std::collections::HashMap::new(),
             buf_id: 0,
             mode: "normal".to_string(),
             buf_list: Vec::new(),
@@ -1238,6 +1276,17 @@ impl LuaHost {
 
     pub(super) fn take_creation_ids(&self) -> Vec<u64> {
         std::mem::take(&mut self.shared.borrow_mut().creation_ids)
+    }
+
+    pub(super) fn note_creation_failure(&self, id: u64, reason: String) {
+        let mut guard = self.shared.borrow_mut();
+        let s = &mut *guard;
+        s.bufs.remove(&id);
+        s.buf_list.retain(|entry| entry.id as u64 != id);
+        s.buffer_vars.remove(&id);
+        s.diverged.remove(&id);
+        s.creation_failures.insert(id, reason);
+        s.synced.buf_list = None;
     }
 
     pub(super) fn for_each_diverged_buffer(&self, mut visit: impl FnMut(u64)) {
