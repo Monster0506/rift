@@ -3,8 +3,9 @@ use std::rc::Rc;
 
 use mlua::prelude::*;
 
-use super::{BufSnapshot, LuaSharedState};
-use crate::plugin::lua_value::{lua_index, lua_int};
+use super::{BufSnapshot, LuaSharedState, PluginMutation};
+use crate::document::DocumentId;
+use crate::plugin::lua_value::{lua_index, lua_int, value_from_lua, value_into_lua};
 
 const REGISTRY_KEY: &str = "rift.buf_handles";
 
@@ -24,6 +25,10 @@ impl mlua::UserData for BufHandle {
             "lines",
             |lua, this, (first, last): (Option<i64>, Option<i64>)| lines(lua, this.id, first, last),
         );
+        methods.add_method("var", |lua, this, key: String| var(lua, this.id, &key));
+        methods.add_method("set_var", |lua, this, (key, value): (String, LuaValue)| {
+            set_var(lua, this.id, key, &value)
+        });
         methods.add_meta_method(LuaMetaMethod::ToString, |_, this, ()| {
             Ok(format!("buf:{}", this.id))
         });
@@ -51,6 +56,45 @@ fn read_open<T>(
         .snapshot(id)
         .ok_or_else(|| LuaError::RuntimeError(format!("buffer {id} is closed")))?;
     read(&state, snap)
+}
+
+fn var(lua: &Lua, id: u64, key: &str) -> LuaResult<LuaValue> {
+    let val = read_open(lua, id, |state, _| {
+        Ok(state
+            .buffer_vars
+            .get(&id)
+            .and_then(|vars| vars.get(key))
+            .cloned())
+    })?;
+    val.map_or_else(|| Ok(LuaValue::Nil), |v| value_into_lua(v, lua))
+}
+
+fn set_var(lua: &Lua, id: u64, key: String, value: &LuaValue) -> LuaResult<()> {
+    let val = value_from_lua(value)?;
+    let shared = lua
+        .app_data_ref::<Rc<RefCell<LuaSharedState>>>()
+        .ok_or_else(|| LuaError::RuntimeError("plugin state unavailable".into()))?;
+    let mut state = shared.borrow_mut();
+    if state.snapshot(id).is_none() {
+        return Err(LuaError::RuntimeError(format!("buffer {id} is closed")));
+    }
+    if !state.is_active {
+        return Err(LuaError::RuntimeError(
+            "cannot set buffer var: plugin generation is retired".to_string(),
+        ));
+    }
+    state
+        .buffer_vars
+        .entry(id)
+        .or_default()
+        .insert(key.clone(), val.clone());
+    state.synced.buffer_vars = None;
+    state.mutations.push(PluginMutation::SetBufferVar {
+        buf: DocumentId::new(id),
+        key,
+        value: val,
+    });
+    Ok(())
 }
 
 fn info(lua: &Lua, id: u64) -> LuaResult<LuaTable> {
