@@ -24,10 +24,9 @@ impl LspManager {
 
         let (tx, rx) = std::sync::mpsc::channel();
         let language = "wire-test";
-        self.clients.insert(
-            language.into(),
-            LspClient::new_for_test(Box::new(Capture(tx))),
-        );
+        let mut client = LspClient::new_for_test(Box::new(Capture(tx)));
+        client.id = 1;
+        self.clients.insert(language.into(), client);
         for path in paths {
             self.open_docs.insert(
                 normalize_uri(&path_to_uri(path)),

@@ -207,6 +207,10 @@ impl<T: TerminalBackend> Editor<T> {
             (keys.lsp_diagnostics != synced.lsp_diagnostics).then(|| self.lua_lsp_diagnostics());
         #[cfg(not(feature = "lsp"))]
         let lsp_diagnostics = None;
+        #[cfg(feature = "lsp")]
+        let lsp_clients = (keys.lsp_clients != synced.lsp_clients).then(|| self.lua_lsp_clients());
+        #[cfg(not(feature = "lsp"))]
+        let lsp_clients = None;
         let buffer_vars = (keys.buffer_vars != synced.buffer_vars).then(|| self.lua_buffer_vars());
         let user_settings =
             (keys.user_settings != synced.user_settings).then(|| self.state.settings.clone());
@@ -229,6 +233,7 @@ impl<T: TerminalBackend> Editor<T> {
                 buf_list,
                 win_list,
                 lsp_diagnostics,
+                lsp_clients,
                 buffer_vars,
                 user_settings,
                 #[cfg(feature = "treesitter")]
@@ -283,6 +288,10 @@ impl<T: TerminalBackend> Editor<T> {
             )),
             #[cfg(not(feature = "lsp"))]
             lsp_diagnostics: None,
+            #[cfg(feature = "lsp")]
+            lsp_clients: Some(fingerprint(self.lua_lsp_clients())),
+            #[cfg(not(feature = "lsp"))]
+            lsp_clients: None,
             buffer_vars: Some(fingerprint(
                 self.document_manager
                     .documents_iter()

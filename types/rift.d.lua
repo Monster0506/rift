@@ -125,6 +125,7 @@ function rift.job.start(...) end -- Rust
 function rift.job.stop(...) end -- Rust
 function rift.json.decode(...) end -- Lua
 function rift.json.encode(...) end -- Lua
+function rift.lsp.clients(...) end -- Rust
 function rift.lsp.code_action(...) end -- Rust
 function rift.lsp.diagnostic_next(...) end -- Rust
 function rift.lsp.diagnostic_prev(...) end -- Rust

@@ -32,6 +32,7 @@ impl mlua::UserData for BufHandle {
         add_file_methods(methods);
         add_search_methods(methods);
         add_annotation_methods(methods);
+        add_lsp_methods(methods);
         methods.add_meta_method(LuaMetaMethod::ToString, |_, this, ()| {
             Ok(format!("buf:{}", this.id))
         });
@@ -231,6 +232,27 @@ fn add_annotation_methods<M: mlua::UserDataMethods<BufHandle>>(methods: &mut M) 
     });
 }
 
+#[cfg(feature = "lsp")]
+fn add_lsp_methods<M: mlua::UserDataMethods<BufHandle>>(methods: &mut M) {
+    methods.add_method(
+        "to_lsp",
+        |lua, this, (pos, client): (LuaTable, LuaValue)| to_lsp(lua, this.id, &pos, &client),
+    );
+    methods.add_method(
+        "from_lsp",
+        |lua, this, (pos, client): (LuaTable, LuaValue)| from_lsp(lua, this.id, &pos, &client),
+    );
+}
+
+#[cfg(not(feature = "lsp"))]
+fn add_lsp_methods<M: mlua::UserDataMethods<BufHandle>>(methods: &mut M) {
+    for name in ["to_lsp", "from_lsp"] {
+        methods.add_method(name, |_, _, _: LuaMultiValue| -> LuaResult<()> {
+            Err(LuaError::RuntimeError("lsp feature not compiled in".into()))
+        });
+    }
+}
+
 pub(super) fn is_open(lua: &Lua, id: u64) -> LuaResult<bool> {
     let shared = lua
         .app_data_ref::<Rc<RefCell<LuaSharedState>>>()
@@ -347,7 +369,7 @@ fn out_of_range() -> LuaError {
     LuaError::RuntimeError("position out of range".into())
 }
 
-pub(super) fn char_offset(buffer: &TextBuffer, (row, col): (i64, i64)) -> LuaResult<usize> {
+fn row_char_col(buffer: &TextBuffer, (row, col): (i64, i64)) -> LuaResult<(usize, usize)> {
     let row0 = row
         .checked_sub(1)
         .and_then(|r| usize::try_from(r).ok())
@@ -357,7 +379,66 @@ pub(super) fn char_offset(buffer: &TextBuffer, (row, col): (i64, i64)) -> LuaRes
     let char_col = buffer
         .byte_col_to_char_col(row0, col)
         .ok_or_else(out_of_range)?;
+    Ok((row0, char_col))
+}
+
+pub(super) fn char_offset(buffer: &TextBuffer, pos: (i64, i64)) -> LuaResult<usize> {
+    let (row0, char_col) = row_char_col(buffer, pos)?;
     Ok(buffer.line_col_position(row0, char_col))
+}
+
+#[cfg(feature = "lsp")]
+fn line_chars(buffer: &TextBuffer, row0: usize) -> impl Iterator<Item = char> + '_ {
+    let start = buffer.line_col_position(row0, 0);
+    (start..start + buffer.line_text_chars(row0))
+        .filter_map(|index| buffer.char_at(index))
+        .map(Character::to_char_lossy)
+}
+
+#[cfg(feature = "lsp")]
+fn lsp_encoding(lua: &Lua, client: &LuaValue) -> LuaResult<crate::lsp::protocol::PositionEncoding> {
+    let id = super::lsp_api::client_id(client)?;
+    let shared = shared_state(lua)?;
+    let state = shared.borrow();
+    let info = state
+        .lsp_client(id)
+        .ok_or_else(|| LuaError::RuntimeError(format!("unknown lsp client {id}")))?;
+    Ok(crate::lsp::protocol::PositionEncoding::from_wire(info.encoding).unwrap_or_default())
+}
+
+#[cfg(feature = "lsp")]
+fn to_lsp(lua: &Lua, id: u64, pos: &LuaTable, client: &LuaValue) -> LuaResult<LuaTable> {
+    let encoding = lsp_encoding(lua, client)?;
+    read_open(lua, id, |_, snap| {
+        let buffer = &snap.buffer;
+        let (row0, char_col) = row_char_col(buffer, pos_of(pos)?)?;
+        let units = encoding.units_for_char_offset(line_chars(buffer, row0), char_col);
+        let out = lua.create_table()?;
+        out.set("line", lua_int(row0))?;
+        out.set("character", lua_int(units))?;
+        Ok(out)
+    })
+}
+
+#[cfg(feature = "lsp")]
+fn from_lsp(lua: &Lua, id: u64, pos: &LuaTable, client: &LuaValue) -> LuaResult<LuaTable> {
+    let encoding = lsp_encoding(lua, client)?;
+    let line: Option<i64> = pos.get("line")?;
+    let character: Option<i64> = pos.get("character")?;
+    let (line, character) = line
+        .zip(character)
+        .ok_or_else(|| LuaError::RuntimeError("position needs line and character".into()))?;
+    read_open(lua, id, |_, snap| {
+        let buffer = &snap.buffer;
+        let row0 = usize::try_from(line)
+            .ok()
+            .filter(|&row| row < buffer.get_total_lines())
+            .ok_or_else(out_of_range)?;
+        let units = u32::try_from(character).map_err(|_| out_of_range())?;
+        let char_col = encoding.char_offset_in_line(line_chars(buffer, row0), units);
+        let col = buffer.char_col_to_byte_col(row0, char_col);
+        pos_table(lua, (lua_int(row0 + 1), lua_int(col)))
+    })
 }
 
 struct Span {

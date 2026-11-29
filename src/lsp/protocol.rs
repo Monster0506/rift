@@ -64,11 +64,20 @@ pub(crate) enum PositionEncoding {
 
 impl PositionEncoding {
     #[must_use]
-    pub(super) fn from_wire(s: &str) -> Option<Self> {
+    pub(crate) fn from_wire(s: &str) -> Option<Self> {
         match s {
             "utf-16" => Some(Self::Utf16),
             "utf-8" => Some(Self::Utf8),
             _ => None,
+        }
+    }
+
+    #[cfg(feature = "plugins")]
+    #[must_use]
+    pub(crate) const fn as_wire(self) -> &'static str {
+        match self {
+            Self::Utf16 => "utf-16",
+            Self::Utf8 => "utf-8",
         }
     }
 

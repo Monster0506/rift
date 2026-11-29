@@ -100,12 +100,25 @@ pub(crate) struct SyncKeys {
     pub(crate) buf_list: Option<u64>,
     pub(crate) win_list: Option<u64>,
     pub(crate) lsp_diagnostics: Option<u64>,
+    pub(crate) lsp_clients: Option<u64>,
     pub(crate) buffer_vars: Option<u64>,
 }
 
 /// `normalized_uri` -> `(line, col, severity, message)`.
 pub(crate) type LspDiagnosticsSnapshot =
     std::collections::HashMap<String, Vec<(u32, u32, u32, String)>>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct LspClientInfo {
+    pub(crate) id: u64,
+    pub(crate) name: String,
+    pub(crate) language: String,
+    pub(crate) root: Option<String>,
+    pub(crate) capabilities: Vec<&'static str>,
+    pub(crate) state: &'static str,
+    pub(crate) encoding: &'static str,
+    pub(crate) buffers: Vec<u64>,
+}
 
 /// Everything the Lua host takes before one dispatch. One value keeps the
 /// real host, the plugins-off stub, and `PluginHost` on a single signature.
@@ -125,6 +138,7 @@ pub(crate) struct StateUpdate<'a> {
     pub(crate) buf_list: Option<Vec<BufEntry>>,
     pub(crate) win_list: Option<Vec<WinEntry>>,
     pub(crate) lsp_diagnostics: Option<LspDiagnosticsSnapshot>,
+    pub(crate) lsp_clients: Option<Vec<LspClientInfo>>,
     pub(crate) buffer_vars: Option<
         std::collections::HashMap<
             u64,

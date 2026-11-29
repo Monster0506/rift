@@ -1,6 +1,6 @@
 use super::LuaHost;
 #[cfg(feature = "lsp")]
-use super::{lua_to_json, LuaSharedState};
+use super::{lua_int, lua_to_json, LspClientInfo, LuaSharedState};
 #[cfg(feature = "lsp")]
 use crate::action::{Action, EditorAction};
 #[cfg(feature = "lsp")]
@@ -74,6 +74,7 @@ impl LuaHost {
 
         Self::register_lsp_actions(lua, &lsp, shared)?;
         Self::register_lsp_diagnostic_query(lua, &lsp, shared)?;
+        Self::register_lsp_clients(lua, &lsp, shared)?;
         api.set("lsp", lsp)?;
         Ok(())
     }
@@ -161,6 +162,35 @@ impl LuaHost {
         Ok(())
     }
 
+    #[cfg(feature = "lsp")]
+    fn register_lsp_clients(
+        lua: &Lua,
+        lsp: &LuaTable,
+        shared: &Rc<RefCell<LuaSharedState>>,
+    ) -> LuaResult<()> {
+        let sh = Rc::clone(shared);
+        let f = lua.create_function(move |lua, opts: Option<LuaTable>| {
+            let language: Option<String> = match &opts {
+                Some(opts) => opts.get("language")?,
+                None => None,
+            };
+            let state = sh.borrow();
+            let buf = super::opts_buf(opts.as_ref())?
+                .map(|id| state.target(Some(id)))
+                .transpose()?;
+            let result = lua.create_table()?;
+            let matching = state.lsp_clients.iter().filter(|info| {
+                language.as_ref().is_none_or(|l| *l == info.language)
+                    && buf.is_none_or(|id| info.buffers.contains(&id))
+            });
+            for (index, info) in matching.enumerate() {
+                result.set(index + 1, client_table(lua, info)?)?;
+            }
+            Ok(result)
+        })?;
+        lsp.set("clients", f)
+    }
+
     #[cfg(not(feature = "lsp"))]
     pub(super) fn register_lsp_stub(lua: &Lua, api: &LuaTable) -> LuaResult<()> {
         let lsp = lua.create_table()?;
@@ -175,4 +205,43 @@ impl LuaHost {
         api.set("lsp", lsp)?;
         Ok(())
     }
+}
+
+#[cfg(feature = "lsp")]
+impl LuaSharedState {
+    pub(super) fn lsp_client(&self, id: u64) -> Option<&LspClientInfo> {
+        self.lsp_clients.iter().find(|info| info.id == id)
+    }
+}
+
+#[cfg(feature = "lsp")]
+pub(super) fn client_id(value: &LuaValue) -> LuaResult<u64> {
+    let id = match value {
+        LuaValue::Integer(id) => Some(*id),
+        LuaValue::Table(table) => table.get::<Option<i64>>("id")?,
+        other => {
+            return Err(LuaError::RuntimeError(format!(
+                "expected lsp client id or table, got {}",
+                other.type_name()
+            )))
+        }
+    };
+    id.and_then(|id| u64::try_from(id).ok())
+        .ok_or_else(|| LuaError::RuntimeError("invalid lsp client".into()))
+}
+
+#[cfg(feature = "lsp")]
+fn client_table(lua: &Lua, info: &LspClientInfo) -> LuaResult<LuaTable> {
+    let table = lua.create_table()?;
+    table.set("id", lua_int(info.id))?;
+    table.set("name", info.name.as_str())?;
+    table.set("language", info.language.as_str())?;
+    table.set("root", info.root.as_deref())?;
+    table.set(
+        "capabilities",
+        lua.create_sequence_from(info.capabilities.iter().copied())?,
+    )?;
+    table.set("state", info.state)?;
+    table.set("encoding", info.encoding)?;
+    Ok(table)
 }

@@ -26,6 +26,31 @@ impl LspCapability {
             _ => None,
         }
     }
+
+    #[cfg(feature = "plugins")]
+    pub(crate) const ALL: [Self; 7] = [
+        Self::GotoDefinition,
+        Self::References,
+        Self::Hover,
+        Self::Rename,
+        Self::Format,
+        Self::Diagnostics,
+        Self::CodeActions,
+    ];
+
+    #[cfg(feature = "plugins")]
+    #[must_use]
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::GotoDefinition => "definition",
+            Self::References => "references",
+            Self::Hover => "hover",
+            Self::Rename => "rename",
+            Self::Format => "format",
+            Self::Diagnostics => "diagnostics",
+            Self::CodeActions => "code_actions",
+        }
+    }
 }
 
 /// Configuration for a language server registered by a plugin.

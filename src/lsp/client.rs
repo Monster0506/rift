@@ -50,6 +50,7 @@ pub(super) struct LspClient {
     receiver: Receiver<RawLspMessage>,
     _reader_thread: thread::JoinHandle<()>,
     pub(super) initialized: bool,
+    pub(super) id: u64,
     pub(super) root_uri: Option<String>,
 }
 
@@ -100,6 +101,7 @@ impl LspClient {
             receiver: rx,
             _reader_thread: reader_thread,
             initialized: false,
+            id: 0,
             root_uri,
         })
     }
@@ -130,6 +132,7 @@ impl LspClient {
             receiver: rx,
             _reader_thread: reader_thread,
             initialized: false,
+            id: 0,
             root_uri,
         })
     }

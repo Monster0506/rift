@@ -18,6 +18,7 @@ impl LspClient {
             receiver: rx,
             _reader_thread: reader_thread,
             initialized: false,
+            id: 0,
             root_uri: None,
         }
     }

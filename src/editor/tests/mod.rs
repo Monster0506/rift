@@ -39,6 +39,8 @@ mod plugin_job_tests;
 mod plugin_keymap_tests;
 #[cfg(feature = "plugins")]
 mod plugin_loading_tests;
+#[cfg(all(feature = "plugins", feature = "lsp"))]
+mod plugin_lsp_tests;
 #[cfg(feature = "plugins")]
 mod plugin_search_tests;
 #[cfg(feature = "plugins")]

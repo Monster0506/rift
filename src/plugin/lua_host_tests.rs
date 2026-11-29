@@ -2224,12 +2224,15 @@ fn test_lsp_register_queues_mutation() {
 #[test]
 fn test_lsp_stub_functions_raise_not_compiled_in() {
     let host = make_host();
+    open_bufs(&host, &[1]);
     for call in [
         r#"rift.lsp.register({ language = "rust", command = "rust-analyzer" })"#,
         "rift.lsp.goto_definition()",
         "rift.lsp.hover()",
         r#"rift.lsp.rename("new_name")"#,
         "rift.lsp.get_diagnostics()",
+        "rift.lsp.clients()",
+        "rift.buf(1):to_lsp({ row = 1, col = 0 }, 1)",
     ] {
         let err = host.exec(call).unwrap_or_default();
         assert!(err.contains("lsp feature not compiled in"), "{call}: {err}");

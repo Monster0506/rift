@@ -1,6 +1,8 @@
 pub(crate) mod broker;
 mod client;
 pub(crate) mod config;
+#[cfg(feature = "plugins")]
+pub(crate) mod plugin_api;
 pub(crate) mod protocol;
 
 use std::collections::{BTreeMap, HashMap};
@@ -194,6 +196,7 @@ pub(crate) struct LspManager {
     flycheck_tokens: HashMap<String, std::collections::HashSet<String>>,
     /// Languages that reached `ServerReady` once; later progress only shows status.
     ready_once: std::collections::HashSet<String>,
+    next_client_id: u64,
 }
 
 impl LspManager {
@@ -240,6 +243,7 @@ impl LspManager {
             exits: HashMap::new(),
             flycheck_tokens: HashMap::new(),
             ready_once: std::collections::HashSet::new(),
+            next_client_id: 0,
         }
     }
 
@@ -385,6 +389,8 @@ impl LspManager {
                     }
                 },
             };
+            self.next_client_id += 1;
+            client.id = self.next_client_id;
 
             // Send initialize
             let params = initialize_params(root_uri, &server)?;

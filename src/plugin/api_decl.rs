@@ -125,6 +125,7 @@ pub(crate) const API: &[(&str, &str)] = &[
     ("job.stop", "Rust"),
     ("json.decode", "Lua"),
     ("json.encode", "Lua"),
+    ("lsp.clients", "Rust"),
     ("lsp.code_action", "Rust"),
     ("lsp.diagnostic_next", "Rust"),
     ("lsp.diagnostic_prev", "Rust"),

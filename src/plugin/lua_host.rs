@@ -8,7 +8,7 @@ use crate::notification::NotificationType;
 use crate::plugin::events::{EventPayload, SaveDecision, SaveHold, SaveRequestId};
 pub(crate) use crate::plugin::lua_state::{
     AnnotationView, BufAnnotations, BufEntry, BufMeta, BufUpdate, HistoryAvailability,
-    LspDiagnosticsSnapshot, StateUpdate, SyncKeys, WinEntry,
+    LspClientInfo, LspDiagnosticsSnapshot, StateUpdate, SyncKeys, WinEntry,
 };
 use crate::plugin::lua_value::{lua_index, lua_int, value_into_lua};
 use crate::plugin::PluginMutation;
@@ -254,6 +254,7 @@ struct LuaSharedState {
     /// Snapshot of LSP diagnostics: `normalized_uri` -> [(line, col, severity, message)].
     /// severity: 1=error, 2=warning, 3=info, 4=hint
     lsp_diagnostics: LspDiagnosticsSnapshot,
+    lsp_clients: Vec<LspClientInfo>,
     current_plugin: Option<String>,
     plugin_health: std::collections::HashMap<String, PluginHealth>,
     is_active: bool,
@@ -553,6 +554,7 @@ impl LuaSharedState {
             float_title: None,
             next_float_id: 0,
             lsp_diagnostics: std::collections::HashMap::new(),
+            lsp_clients: Vec::new(),
             current_plugin: None,
             plugin_health: std::collections::HashMap::new(),
             is_active: true,
@@ -1489,6 +1491,12 @@ impl LuaHost {
             keys.lsp_diagnostics,
         );
         replace(
+            &mut s.lsp_clients,
+            &mut synced.lsp_clients,
+            update.lsp_clients,
+            keys.lsp_clients,
+        );
+        replace(
             &mut s.buffer_vars,
             &mut synced.buffer_vars,
             update.buffer_vars,
@@ -2382,3 +2390,7 @@ mod plugin_tests;
 #[cfg(test)]
 #[path = "lua_services_tests.rs"]
 mod services_tests;
+
+#[cfg(all(test, feature = "lsp"))]
+#[path = "lua_lsp_tests.rs"]
+mod lsp_tests;

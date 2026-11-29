@@ -35,6 +35,8 @@ mod panel_handlers;
 mod pending_grammar;
 #[cfg(feature = "plugins")]
 mod plugin_jobs;
+#[cfg(all(feature = "plugins", feature = "lsp"))]
+mod plugin_lsp;
 #[cfg(feature = "plugins")]
 mod plugin_ops;
 pub(crate) mod rendering;
