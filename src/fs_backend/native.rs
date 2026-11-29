@@ -1,12 +1,10 @@
 //! Real `std::fs`-backed implementation of [`super::FileSystem`].
 
-use super::{FileSystem, FsEntry};
+use super::{FileSystem, FsEntry, FsStat};
 use crate::error::RiftError;
 use crate::job_manager::jobs::fs::{is_cross_device, FsCopyJob};
 use std::fs;
-use std::io::Read;
-#[cfg(test)]
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 /// Resolve `.`/`..` components manually for paths that don't exist yet, then
@@ -45,7 +43,6 @@ impl FileSystem for NativeFileSystem {
         Ok(buf)
     }
 
-    #[cfg(test)]
     fn write_file(&self, path: &Path, content: &[u8]) -> Result<(), RiftError> {
         let parent = path.parent().unwrap_or_else(|| Path::new("."));
         let temp_path = parent.join(format!(
@@ -149,5 +146,22 @@ impl FileSystem for NativeFileSystem {
             fs::remove_file(path)?;
         }
         Ok(())
+    }
+
+    fn append_file(&self, path: &Path, content: &[u8]) -> Result<(), RiftError> {
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)?;
+        file.write_all(content)?;
+        Ok(())
+    }
+
+    fn stat(&self, path: &Path) -> Result<FsStat, RiftError> {
+        let meta = fs::metadata(path)?;
+        Ok(FsStat {
+            size: meta.len(),
+            is_dir: meta.is_dir(),
+        })
     }
 }

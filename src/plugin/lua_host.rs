@@ -247,6 +247,7 @@ struct LuaSharedState {
     win_ids: Vec<u64>,
     written: std::collections::HashSet<u64>,
     win_failures: std::collections::HashMap<u64, String>,
+    env_overrides: std::collections::HashMap<String, Option<String>>,
     /// Snapshot of LSP diagnostics: `normalized_uri` -> [(line, col, severity, message)].
     /// severity: 1=error, 2=warning, 3=info, 4=hint
     lsp_diagnostics: LspDiagnosticsSnapshot,
@@ -542,6 +543,7 @@ impl LuaSharedState {
             win_ids: Vec::new(),
             written: std::collections::HashSet::new(),
             win_failures: std::collections::HashMap::new(),
+            env_overrides: std::collections::HashMap::new(),
             lsp_diagnostics: std::collections::HashMap::new(),
             current_plugin: None,
             plugin_health: std::collections::HashMap::new(),
@@ -652,30 +654,6 @@ function rift.json.encode(val)
         end
     end
     return "null"
-end
-
--- rift.fs - path and file utilities
-rift.fs = {}
-function rift.fs.basename(path)
-    return path:match("([^/\\]+)$") or path
-end
-function rift.fs.dirname(path)
-    return path:match("^(.*)[/\\][^/\\]*$") or "."
-end
-function rift.fs.joinpath(...)
-    return table.concat({...}, "/")
-end
-function rift.fs.exists(path)
-    local f = io.open(path, "r")
-    if f then f:close() return true end
-    return false
-end
-function rift.fs.read(path)
-    local f = io.open(path, "r")
-    if not f then return nil end
-    local content = f:read("*a")
-    f:close()
-    return content
 end
 
 -- rift.json.decode(str) -> value
@@ -1029,6 +1007,7 @@ impl LuaHost {
         options_api::register(&lua, &api, &shared)?;
         events_api::register(&lua, &api, &shared)?;
         actions_api::register(&lua, &api, &shared)?;
+        files_api::register(&lua, &api, &shared)?;
         Self::register_filetypes(&lua, &api, &shared)?;
         #[cfg(feature = "lsp")]
         Self::register_lsp(&lua, &api, &shared)?;
@@ -2229,6 +2208,9 @@ mod events_api;
 #[path = "lua_actions.rs"]
 mod actions_api;
 
+#[path = "lua_files.rs"]
+mod files_api;
+
 #[path = "lua_jobs.rs"]
 mod jobs_api;
 
@@ -2274,3 +2256,7 @@ mod treesitter_api {
 #[cfg(test)]
 #[path = "lua_host_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "lua_files_tests.rs"]
+mod files_tests;

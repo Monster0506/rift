@@ -12,6 +12,11 @@ pub(crate) struct FsEntry {
     pub(crate) is_dir: bool,
 }
 
+pub(crate) struct FsStat {
+    pub(crate) size: u64,
+    pub(crate) is_dir: bool,
+}
+
 /// Everything the editor needs from "a filesystem" -- only `std::fs` today,
 /// but the seam means an alternate backend can slot in without touching callers.
 pub(crate) trait FileSystem: Send + Sync {
@@ -28,7 +33,6 @@ pub(crate) trait FileSystem: Send + Sync {
     /// Returns an error if the file cannot be opened or read.
     fn read_file_prefix(&self, path: &Path, max_bytes: usize) -> Result<Vec<u8>, RiftError>;
 
-    #[cfg(test)]
     /// Write `content`, replacing any existing file at `path`.
     ///
     /// # Errors
@@ -79,6 +83,10 @@ pub(crate) trait FileSystem: Send + Sync {
     /// # Errors
     /// Returns an error if the path cannot be removed.
     fn delete_recursive(&self, path: &Path) -> Result<(), RiftError>;
+
+    fn append_file(&self, path: &Path, content: &[u8]) -> Result<(), RiftError>;
+
+    fn stat(&self, path: &Path) -> Result<FsStat, RiftError>;
 }
 
 #[must_use]
