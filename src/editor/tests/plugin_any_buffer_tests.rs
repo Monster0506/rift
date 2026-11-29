@@ -1066,3 +1066,83 @@ fn buffer_show_makes_a_background_buffer_active() {
         &format!("assert(not pcall(function() rift.buf({second}):show(9999) end))"),
     );
 }
+
+#[test]
+fn buffer_find_reports_positions_text_and_captures() {
+    let (_dir, editor, id) = file_buffer("one two\nthree two\nTWO\n");
+    lua_ok(
+        &editor,
+        &format!(
+            "local b = rift.buf({id})
+             local m = b:find('two')
+             assert(#m == 2)
+             assert(m[1].start.row == 1 and m[1].start.col == 4 and m[1].stop.col == 7)
+             assert(m[1].text == 'two' and m[2].start.row == 2 and m[2].start.col == 6)
+             assert(#b:find('two', {{ ignore_case = true }}) == 3)
+             assert(#b:find('two', {{ limit = 1 }}) == 1)
+             local rows = b:find('two', {{ range = {{ start = {{ row = 2, col = 0 }}, stop = {{ row = 3, col = 0 }} }} }})
+             assert(#rows == 1 and rows[1].start.row == 2)
+             local c = b:find('t.ree', {{ regex = true }})
+             assert(#c == 1 and #c[1].captures == 0 and c[1].text == 'three')
+             assert(#b:find('t.o', {{ regex = true }}) == 2)
+             assert(#b:find('t.o') == 0)"
+        ),
+    );
+}
+
+#[test]
+fn buffer_find_whole_word_and_misuse() {
+    let (_dir, editor, id) = file_buffer("cat concat cat_x cat\n");
+    lua_ok(
+        &editor,
+        &format!(
+            "local b = rift.buf({id})
+             assert(#b:find('cat') == 4)
+             assert(#b:find('cat', {{ whole_word = true }}) == 2)
+             for _, call in ipairs({{
+               function() b:find('') end,
+               function() b:find('x', {{ bogus = true }}) end,
+               function() b:find('(', {{ regex = true }}) end,
+             }}) do
+               assert(not pcall(call))
+             end"
+        ),
+    );
+}
+
+#[test]
+fn buffer_replace_rewrites_regex_matches_as_one_undo_step() {
+    let (_dir, mut editor, id) = file_buffer("a-1 b-2\nc-3\n");
+    lua_ok(
+        &editor,
+        &format!(
+            "local b = rift.buf({id})
+             local n = b:replace('[a-z]-[0-9]', '<\\\\0>', {{ regex = true }})
+             assert(n == 3, n)
+             assert(b:text() == '<a-1> <b-2>\\n<c-3>\\n')"
+        ),
+    );
+    sync(&mut editor);
+    assert_eq!(text(&editor, id), "<a-1> <b-2>\n<c-3>\n");
+    lua_ok(&editor, &format!("rift.buf({id}):undo()"));
+    sync(&mut editor);
+    assert_eq!(text(&editor, id), "a-1 b-2\nc-3\n");
+}
+
+#[test]
+fn buffer_replace_is_literal_by_default_and_rejects_bad_escapes() {
+    let (_dir, mut editor, id) = file_buffer("a.b a.b\n");
+    lua_ok(
+        &editor,
+        &format!(
+            "local b = rift.buf({id})
+             assert(b:replace('a.b', '\\\\1') == 2)
+             assert(b:text() == '\\\\1 \\\\1\\n')
+             assert(not pcall(function() b:replace('1', '\\\\q', {{ regex = true }}) end))
+             local ok, err = pcall(function() b:replace('1', '\\\\1', {{ regex = true }}) end)
+             assert(not ok and tostring(err):find('not supported yet'), tostring(err))"
+        ),
+    );
+    sync(&mut editor);
+    assert_eq!(text(&editor, id), "\\1 \\1\n");
+}

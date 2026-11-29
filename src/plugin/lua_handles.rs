@@ -10,6 +10,9 @@ use crate::document::ops::TextEdit;
 use crate::document::DocumentId;
 use crate::plugin::lua_value::{lua_index, lua_int, value_from_lua, value_into_lua};
 
+#[path = "lua_find.rs"]
+mod find;
+
 const REGISTRY_KEY: &str = "rift.buf_handles";
 
 pub(super) struct BufHandle {
@@ -27,10 +30,26 @@ impl mlua::UserData for BufHandle {
         add_text_methods(methods);
         add_line_methods(methods);
         add_file_methods(methods);
+        add_search_methods(methods);
         methods.add_meta_method(LuaMetaMethod::ToString, |_, this, ()| {
             Ok(format!("buf:{}", this.id))
         });
     }
+}
+
+fn add_search_methods<M: mlua::UserDataMethods<BufHandle>>(methods: &mut M) {
+    methods.add_method(
+        "find",
+        |lua, this, (pattern, opts): (String, Option<LuaTable>)| {
+            find::find(lua, this.id, &pattern, opts.as_ref())
+        },
+    );
+    methods.add_method(
+        "replace",
+        |lua, this, (pattern, replacement, opts): (String, String, Option<LuaTable>)| {
+            find::replace(lua, this.id, &pattern, &replacement, opts.as_ref())
+        },
+    );
 }
 
 fn add_read_methods<M: mlua::UserDataMethods<BufHandle>>(methods: &mut M) {
