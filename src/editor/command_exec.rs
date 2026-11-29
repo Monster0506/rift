@@ -69,7 +69,7 @@ impl<T: TerminalBackend> Editor<T> {
             .document_manager
             .get_document(self.active_document_id())
             .unwrap();
-        let gutter_width = Self::line_number_gutter_width(doc);
+        let gutter_width = self.window_gutter_width(self.split_tree.focused_window_id(), doc);
         let content_width = self
             .focused_viewport()
             .visible_cols()

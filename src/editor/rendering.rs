@@ -212,7 +212,8 @@ impl<T: TerminalBackend> Editor<T> {
                 .saturating_sub(gutter_width)
                 .max(1);
             crate::perf_span!("display_map_resolve", crate::perf::PerfFields::default());
-            self.resolve_display_map(doc_id, content_width, cursor_char, visible_rows, true)
+            let win = self.split_tree.focused_window_id();
+            self.resolve_display_map(doc_id, win, content_width, cursor_char, visible_rows, true)
         };
 
         let needs_clear = if let Some(ref dm) = display_map {
@@ -423,7 +424,7 @@ impl<T: TerminalBackend> Editor<T> {
                 continue;
             };
             let gutter = if multi_window {
-                Self::line_number_gutter_width(doc)
+                self.window_gutter_width(layout.window_id, doc)
             } else {
                 self.active_gutter_cols(doc_id)
             };
@@ -466,7 +467,7 @@ impl<T: TerminalBackend> Editor<T> {
                 let Some(layout) = layouts.iter().find(|l| l.window_id == focused_id) else {
                     return 0;
                 };
-                let content_width = Self::window_content_width(doc, layout.cols);
+                let content_width = self.window_content_width(focused_id, doc, layout.cols);
                 let vp = &self.split_tree.focused_window().viewport;
                 (
                     layout.row,
@@ -490,7 +491,7 @@ impl<T: TerminalBackend> Editor<T> {
         let cursor = buffer.cursor();
         let line = buffer.get_line();
         let row = self
-            .resolve_display_map(doc_id, content_width, cursor, rows, true)
+            .resolve_display_map(doc_id, focused_id, content_width, cursor, rows, true)
             .map_or_else(
                 || line.saturating_sub(top_line),
                 |dm| dm.char_to_visual_row(cursor).saturating_sub(top_visual),
@@ -507,6 +508,7 @@ impl<T: TerminalBackend> Editor<T> {
     ) -> Option<std::sync::Arc<crate::wrap::DisplayMap>> {
         self.resolve_display_map(
             doc_id,
+            self.split_tree.focused_window_id(),
             content_width,
             cursor_char,
             extend_margin_rows,
@@ -517,6 +519,7 @@ impl<T: TerminalBackend> Editor<T> {
     fn resolve_display_map(
         &mut self,
         doc_id: crate::document::DocumentId,
+        window: crate::split::window::WindowId,
         content_width: usize,
         cursor_char: usize,
         extend_margin_rows: usize,
@@ -524,8 +527,6 @@ impl<T: TerminalBackend> Editor<T> {
     ) -> Option<std::sync::Arc<crate::wrap::DisplayMap>> {
         use std::sync::Arc;
         const CACHE_CAP: usize = 8;
-        let soft_wrap = self.state.settings.soft_wrap();
-        let wrap_width = self.state.settings.wrap_width();
         let include_lsp = self.state.settings.lsp().virtual_text;
         let doc = self.document_manager.get_document_mut(doc_id)?;
         let ghost = paint && doc.ghost_preview().is_some();
@@ -542,7 +543,12 @@ impl<T: TerminalBackend> Editor<T> {
         let revision = buffer.revision();
         let buf_len = buffer.len();
         let annotations_revision = doc.annotations.revision();
-        let params = super::resolve_wrap_params(doc, content_width, soft_wrap, wrap_width);
+        let params = super::window_wrap_params(
+            doc,
+            self.split_tree.get_window(window),
+            content_width,
+            &self.state.settings,
+        );
         let eol_rows = || {
             annotations.trailing_adornment_lines(include_lsp, |b| {
                 buffer.line_index.get_line_at(buffer.byte_to_char(b))
@@ -623,8 +629,13 @@ impl<T: TerminalBackend> Editor<T> {
         map
     }
 
-    fn window_content_width(doc: &crate::document::Document, cols: usize) -> usize {
-        cols.saturating_sub(Self::line_number_gutter_width(doc))
+    fn window_content_width(
+        &self,
+        window: crate::split::window::WindowId,
+        doc: &crate::document::Document,
+        cols: usize,
+    ) -> usize {
+        cols.saturating_sub(self.window_gutter_width(window, doc))
             .max(1)
     }
 
@@ -693,6 +704,7 @@ impl<T: TerminalBackend> Editor<T> {
             document_manager,
             render_system,
             state,
+            split_tree,
             current_mode,
             term,
             input,
@@ -776,7 +788,7 @@ impl<T: TerminalBackend> Editor<T> {
             annotation_inline: (!annotation_inline.is_empty()).then_some(&annotation_inline),
             annotation_concealed: (!annotation_concealed.is_empty())
                 .then_some(&annotation_concealed),
-            show_line_numbers: doc.options().show_line_numbers(),
+            show_line_numbers: split_tree.focused_window().shows_numbers(doc),
             display_map,
             scroll_hints: scroll_hint.as_slice(),
             syntax_generation,
@@ -911,10 +923,16 @@ impl<T: TerminalBackend> Editor<T> {
                 .document_manager
                 .get_document(source_doc_id)
                 .map(|source_doc| {
-                    let gutter_width = Self::line_number_gutter_width(source_doc);
+                    let source_window = self.split_tree.get_window(source_window_id);
+                    let number = source_window.map_or_else(
+                        || source_doc.options().show_line_numbers(),
+                        |window| window.shows_numbers(source_doc),
+                    );
+                    let gutter_width = Self::line_number_gutter_width(source_doc, number);
                     let content_width = source_cols.saturating_sub(gutter_width).max(1);
                     let params = super::resolve_wrap_params(
                         source_doc,
+                        source_window.and_then(|window| window.options.wrap.as_ref()),
                         content_width,
                         soft_wrap,
                         self.state.settings.wrap_width(),
@@ -989,7 +1007,7 @@ impl<T: TerminalBackend> Editor<T> {
             );
             let total_lines = buffer.get_total_lines();
             let viewport_col = if doc.is_terminal() { 0 } else { cursor_col };
-            let gutter_width = Self::line_number_gutter_width(doc);
+            let gutter_width = self.window_gutter_width(layout.window_id, doc);
             let terminal_resize = if doc.is_terminal() {
                 let new_rows = u16::try_from(layout.rows).unwrap_or(u16::MAX);
                 let new_cols = u16::try_from(layout.cols).unwrap_or(u16::MAX);
@@ -1032,9 +1050,14 @@ impl<T: TerminalBackend> Editor<T> {
 
         if soft_wrap {
             let content_width = layout.cols.saturating_sub(gutter_width).max(1);
-            if let Some(dm) =
-                self.resolve_display_map(doc_id, content_width, cursor_pos, layout.rows + 1, true)
-            {
+            if let Some(dm) = self.resolve_display_map(
+                doc_id,
+                layout.window_id,
+                content_width,
+                cursor_pos,
+                layout.rows + 1,
+                true,
+            ) {
                 let cursor_visual_row = dm.char_to_visual_row(cursor_pos);
                 let total_visual = dm.total_visual_rows();
                 if let Some(viewport) = self.window_viewport_mut(layout.window_id) {
@@ -1056,7 +1079,7 @@ impl<T: TerminalBackend> Editor<T> {
             let window = self.split_tree.get_window(window_id)?;
             let doc = self.document_manager.get_document(window.document_id)?;
             Some((
-                Self::window_content_width(doc, layout.cols),
+                self.window_content_width(window_id, doc, layout.cols),
                 layout.rows,
                 window.document_id,
                 window.view_cursor(doc.buffer()),
@@ -1155,9 +1178,9 @@ impl<T: TerminalBackend> Editor<T> {
     ) -> Option<std::sync::Arc<crate::wrap::DisplayMap>> {
         let window = self.split_tree.get_window(id)?;
         let doc = self.document_manager.get_document(window.document_id)?;
-        let width = Self::window_content_width(doc, cols);
+        let width = self.window_content_width(id, doc, cols);
         let cursor = paint_cursor(doc, window.view_cursor(doc.buffer()));
-        self.resolve_display_map(window.document_id, width, cursor, rows + 1, true)
+        self.resolve_display_map(window.document_id, id, width, cursor, rows + 1, true)
     }
 
     fn render_multi_window(&mut self, needs_clear: bool) -> Result<(), RiftError> {
@@ -1281,7 +1304,7 @@ impl<T: TerminalBackend> Editor<T> {
         doc.recompute_directory_highlights();
 
         let tab_width = doc.options().tab_width();
-        let gutter_width = Self::line_number_gutter_width(doc);
+        let gutter_width = Self::line_number_gutter_width(doc, window.shows_numbers(doc));
         let (start_line, end_line, start_byte, end_byte) =
             Self::visible_span(paint_buffer(doc), &window.viewport, display_map);
         let syntax = paint_syntax(doc, start_byte..end_byte);
@@ -1345,7 +1368,7 @@ impl<T: TerminalBackend> Editor<T> {
             annotation_inline: (!annotation_inline.is_empty()).then_some(&annotation_inline),
             annotation_concealed: (!annotation_concealed.is_empty())
                 .then_some(&annotation_concealed),
-            show_line_numbers: doc.options().show_line_numbers(),
+            show_line_numbers: window.shows_numbers(doc),
             display_map,
             gutter_width_override: Some(gutter_width),
             search_matches_override: if window.document_id == focused_doc_id {
@@ -1363,14 +1386,26 @@ impl<T: TerminalBackend> Editor<T> {
     }
 
     fn active_gutter_cols(&self, doc_id: crate::document::DocumentId) -> usize {
-        self.document_manager
-            .get_document(doc_id)
-            .map_or(0, Self::line_number_gutter_width)
+        self.document_manager.get_document(doc_id).map_or(0, |doc| {
+            self.window_gutter_width(self.split_tree.focused_window_id(), doc)
+        })
     }
 
-    pub(super) fn line_number_gutter_width(doc: &crate::document::Document) -> usize {
+    pub(in crate::editor) fn window_gutter_width(
+        &self,
+        window: crate::split::window::WindowId,
+        doc: &crate::document::Document,
+    ) -> usize {
+        let number = self.split_tree.get_window(window).map_or_else(
+            || doc.options().show_line_numbers(),
+            |window| window.shows_numbers(doc),
+        );
+        Self::line_number_gutter_width(doc, number)
+    }
+
+    pub(super) fn line_number_gutter_width(doc: &crate::document::Document, number: bool) -> usize {
         let lines = paint_buffer(doc).last_real_line() + 1;
-        crate::state::State::doc_gutter_cols(doc.options().show_line_numbers(), lines)
+        crate::state::State::doc_gutter_cols(number, lines)
     }
 
     fn concealed_outside_cursor_line(
@@ -1523,7 +1558,7 @@ impl<T: TerminalBackend> Editor<T> {
             annotation_adornments: None,
             annotation_inline: None,
             annotation_concealed: None,
-            show_line_numbers: focused_doc.options().show_line_numbers(),
+            show_line_numbers: focused_window.shows_numbers(focused_doc),
             display_map: focused_display_map,
             scroll_hints,
             syntax_generation: 0,

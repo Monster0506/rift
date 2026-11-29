@@ -354,6 +354,11 @@ pub(crate) enum PluginMutation {
         size: Option<usize>,
         focus: bool,
     },
+    SetWindowOption {
+        win: u64,
+        name: String,
+        value: String,
+    },
     UndoBuffer {
         buf: DocumentId,
         count: u64,

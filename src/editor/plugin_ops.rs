@@ -246,6 +246,7 @@ impl<T: TerminalBackend> Editor<T> {
                     )
                 })
                 .hash(&mut layout);
+            window.options.hash(&mut layout);
             self.document_manager
                 .get_document(window.document_id)
                 .map(|doc| {
@@ -385,10 +386,13 @@ impl<T: TerminalBackend> Editor<T> {
                 let wrap = doc.and_then(|doc| {
                     let cols = view.map_or(l.cols, crate::viewport::Viewport::visible_cols);
                     let content = cols
-                        .saturating_sub(Self::line_number_gutter_width(doc))
+                        .saturating_sub(self.window_gutter_width(l.window_id, doc))
                         .max(1);
                     super::resolve_wrap_params(
                         doc,
+                        self.split_tree
+                            .get_window(l.window_id)
+                            .and_then(|window| window.options.wrap.as_ref()),
                         content,
                         self.state.settings.soft_wrap(),
                         self.state.settings.wrap_width(),
@@ -404,7 +408,7 @@ impl<T: TerminalBackend> Editor<T> {
                         },
                     )
                 });
-                let gutter = doc.map_or(0, Self::line_number_gutter_width);
+                let gutter = doc.map_or(0, |doc| self.window_gutter_width(l.window_id, doc));
                 let visible_cols = view.map_or(l.cols, crate::viewport::Viewport::visible_cols);
                 let tab_width = doc.map_or(4, |doc| doc.options().tab_width());
                 let leading: Vec<_> = doc.map_or_else(Vec::new, |doc| {
@@ -434,6 +438,9 @@ impl<T: TerminalBackend> Editor<T> {
                     visible_cols,
                     tab_width,
                     leading: leading.into(),
+                    options: doc
+                        .zip(self.split_tree.get_window(l.window_id))
+                        .map_or_default(|(doc, window)| doc.options().with_window(&window.options)),
                 }
             })
             .collect()
@@ -569,6 +576,7 @@ impl<T: TerminalBackend> Editor<T> {
             PluginMutation::SetScroll(..)
             | PluginMutation::SetWindowScroll { .. }
             | PluginMutation::SetWindowCursor { .. }
+            | PluginMutation::SetWindowOption { .. }
             | PluginMutation::SetLineEnding { .. }
             | PluginMutation::SetBufferVar { .. }
             | PluginMutation::SetSelection { .. } => self.apply_cursor_mutation(mutation),
@@ -758,6 +766,16 @@ impl<T: TerminalBackend> Editor<T> {
             }
             PluginMutation::SetSelection { buf, regions } => {
                 self.plugin_set_selection(buf, regions);
+            }
+            PluginMutation::SetWindowOption { win, name, value } => {
+                if let Err(reason) =
+                    self.set_window_option(crate::split::window::WindowId::new(win), &name, &value)
+                {
+                    self.notify(
+                        crate::notification::NotificationType::Warning,
+                        format!("window {win}: {reason}"),
+                    );
+                }
             }
             _ => self.report_misrouted(),
         }

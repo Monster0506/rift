@@ -4,7 +4,7 @@ use crate::command_line::settings::descriptor::{
 use crate::command_line::settings::registry::SettingsRegistry;
 use crate::document::LineEnding;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum WrapMode {
     Off,
     Expr(String),
@@ -114,6 +114,18 @@ impl DocumentOptions {
     #[must_use]
     pub(crate) const fn wrap(&self) -> Option<&WrapMode> {
         self.wrap.as_ref()
+    }
+
+    #[must_use]
+    pub(crate) fn with_window(&self, window: &crate::split::window::WindowOptions) -> Self {
+        let mut options = self.clone();
+        if let Some(number) = window.number {
+            options.show_line_numbers = number;
+        }
+        if let Some(wrap) = &window.wrap {
+            options.wrap = Some(wrap.clone());
+        }
+        options
     }
 }
 

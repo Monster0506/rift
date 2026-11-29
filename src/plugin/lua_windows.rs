@@ -4,7 +4,7 @@ use std::rc::Rc;
 use mlua::prelude::*;
 
 use super::handles_api;
-use super::{LuaSharedState, WinEntry};
+use super::{setting_value_to_lua, LuaSharedState, WinEntry};
 use crate::document::ops::{BufferChange, BufferTarget};
 use crate::plugin::lua_value::lua_int;
 use crate::plugin::PluginMutation;
@@ -89,21 +89,19 @@ impl mlua::UserData for WinHandle {
 }
 
 fn add_layout_methods<M: mlua::UserDataMethods<WinHandle>>(methods: &mut M) {
-    methods.add_method("opt", |lua, this, _name: String| {
-        open(lua, this.id)?;
-        Err::<LuaValue, _>(LuaError::RuntimeError(
-            "window-local options are not supported yet".into(),
-        ))
+    methods.add_method("opt", |lua, this, name: String| {
+        let canonical = window_option(&name)?;
+        let entry = open(lua, this.id)?;
+        let shared = state_rc(lua)?;
+        let state = shared.borrow();
+        let value = window_resolver()
+            .get(canonical, &entry.options, &state.user_settings)
+            .ok_or_else(|| LuaError::RuntimeError(format!("unknown option \"{name}\"")))?;
+        setting_value_to_lua(lua, &value)
     });
-    methods.add_method(
-        "set_opt",
-        |lua, this, (_name, _value): (String, LuaValue)| {
-            open(lua, this.id)?;
-            Err::<(), _>(LuaError::RuntimeError(
-                "window-local options are not supported yet".into(),
-            ))
-        },
-    );
+    methods.add_method("set_opt", |lua, this, (name, value): (String, LuaValue)| {
+        set_window_option(lua, this.id, &name, &value)
+    });
     methods.add_method("split", |lua, this, opts: LuaTable| {
         let id = split(lua, this.id, &opts)?;
         win_value(lua, id)
@@ -210,6 +208,70 @@ fn state_rc(lua: &Lua) -> LuaResult<Rc<RefCell<LuaSharedState>>> {
     lua.app_data_ref::<Rc<RefCell<LuaSharedState>>>()
         .map(|s| Rc::clone(&s))
         .ok_or_else(|| LuaError::RuntimeError("plugin state unavailable".into()))
+}
+
+fn window_resolver() -> crate::command_line::settings::resolver::SettingsResolver<
+    crate::document::definitions::DocumentOptions,
+    crate::state::UserSettings,
+> {
+    crate::command_line::settings::resolver::SettingsResolver::new(
+        crate::document::definitions::create_document_settings_registry(),
+        crate::state::definitions::create_settings_registry(),
+    )
+}
+
+fn window_option(name: &str) -> LuaResult<&'static str> {
+    match name {
+        "number" | "nu" | "show_line_numbers" => Ok("number"),
+        "wrap" => Ok("wrap"),
+        other => Err(LuaError::RuntimeError(format!(
+            "option \"{other}\" is not window-local"
+        ))),
+    }
+}
+
+fn set_window_option(lua: &Lua, id: u64, name: &str, value: &LuaValue) -> LuaResult<()> {
+    let canonical = window_option(name)?;
+    let value = match value {
+        LuaValue::Boolean(flag) => flag.to_string(),
+        LuaValue::Integer(number) => number.to_string(),
+        LuaValue::Number(number) => number.to_string(),
+        LuaValue::String(text) => text.to_str()?.to_string(),
+        _ => {
+            return Err(LuaError::RuntimeError(format!(
+                "w:set_opt '{name}': value must be a boolean, number or string"
+            )))
+        }
+    };
+    let entry = open(lua, id)?;
+    let mut options = entry.options;
+    window_resolver()
+        .set(
+            canonical,
+            Some(&value),
+            &mut options,
+            &mut crate::state::UserSettings::new(),
+        )
+        .map_err(|error| {
+            LuaError::RuntimeError(format!("w:set_opt '{name}': {}", error.message))
+        })?;
+    let shared = state_rc(lua)?;
+    let mut state = shared.borrow_mut();
+    if !state.is_active {
+        return Err(LuaError::RuntimeError(
+            "cannot change window: plugin generation is retired".into(),
+        ));
+    }
+    if let Some(win) = state.win_list.iter_mut().find(|win| win.id == id) {
+        win.options = options;
+    }
+    state.synced.win_list = None;
+    state.mutations.push(PluginMutation::SetWindowOption {
+        win: id,
+        name: canonical.to_string(),
+        value,
+    });
+    Ok(())
 }
 
 fn reject_callback(callback: Option<&LuaFunction>, name: &str) -> LuaResult<()> {

@@ -2053,15 +2053,105 @@ fn window_split_reservation_survives_a_user_split_before_apply() {
 }
 
 #[test]
-fn window_local_options_raise_until_the_editor_stores_them() {
+fn window_local_number_applies_to_one_window_of_a_shared_buffer() {
+    let mut editor = lua_editor("one\n");
+    do_vsplit(&mut editor);
+    editor.update_lua_state();
+    lua_ok(
+        &editor,
+        &format!(
+            "{OTHER_WINDOW} _G.other = other \
+             other:set_opt('number', false) \
+             assert(other:opt('number') == false) assert(current:opt('number') == true)"
+        ),
+    );
+    editor.apply_plugin_mutations();
+    editor.update_and_render().unwrap();
+    editor.update_lua_state();
+    lua_ok(
+        &editor,
+        "assert(_G.other:opt('number') == false) assert(rift.win():opt('number') == true) \
+         assert(rift.opt.get('number') == true)",
+    );
+    let focused = editor.split_tree.focused_window_id();
+    let numbers: Vec<_> = editor
+        .split_tree
+        .windows()
+        .map(|(id, window)| (*id == focused, window.options.number))
+        .collect();
+    assert!(numbers.contains(&(true, None)), "{numbers:?}");
+    assert!(numbers.contains(&(false, Some(false))), "{numbers:?}");
+}
+
+#[test]
+fn window_local_number_hides_the_line_number_gutter_when_rendered() {
+    let mut editor = lua_editor("one\n");
+    let before = render_ascii(&mut editor);
+    assert!(
+        before.lines().next().unwrap().trim_start().starts_with('1'),
+        "{before}"
+    );
+    lua_ok(&editor, "rift.win():set_opt('number', false)");
+    editor.apply_plugin_mutations();
+
+    let after = render_ascii(&mut editor);
+
+    assert!(
+        after
+            .lines()
+            .next()
+            .unwrap()
+            .trim_start()
+            .starts_with("one"),
+        "{after}"
+    );
+}
+
+#[test]
+fn window_local_wrap_changes_how_one_window_wraps() {
+    let mut editor = create_editor_sized(8, 20);
+    editor
+        .active_document()
+        .set_option("number", Some("false"))
+        .unwrap();
+    load_text(&mut editor, "abcdefghijklmnopqrstuvwxyz");
+    editor.plugin_host.mark_lua_used();
+    editor.update_lua_state();
+    let wrapped = render_ascii(&mut editor);
+    assert_eq!(
+        wrapped.lines().nth(1).unwrap().trim_end(),
+        "uvwxyz",
+        "{wrapped}"
+    );
+
+    lua_ok(
+        &editor,
+        "rift.win():set_opt('wrap', 0) assert(rift.win():opt('wrap') == 0)",
+    );
+    editor.apply_plugin_mutations();
+    let unwrapped = render_ascii(&mut editor);
+
+    assert_eq!(
+        unwrapped.lines().nth(1).unwrap().trim_end(),
+        "",
+        "{unwrapped}"
+    );
+}
+
+#[test]
+fn window_options_reject_non_window_options_bad_values_and_closed_windows() {
     let editor = lua_editor("one\n");
     lua_ok(
         &editor,
         "local w = rift.win() \
-         local ok, err = pcall(w.opt, w, 'number') \
-         assert(not ok and tostring(err):find('not supported yet'), tostring(err)) \
-         ok, err = pcall(w.set_opt, w, 'number', true) \
-         assert(not ok and tostring(err):find('not supported yet'), tostring(err))",
+         local ok, err = pcall(w.opt, w, 'tabwidth') \
+         assert(not ok and tostring(err):find('not window%-local'), tostring(err)) \
+         ok, err = pcall(w.set_opt, w, 'tabwidth', 8) \
+         assert(not ok and tostring(err):find('not window%-local'), tostring(err)) \
+         ok, err = pcall(w.set_opt, w, 'number', 'maybe') \
+         assert(not ok and tostring(err):find('w:set_opt'), tostring(err)) \
+         ok, err = pcall(w.set_opt, w, 'number', {}) \
+         assert(not ok and tostring(err):find('boolean, number or string'), tostring(err))",
     );
 }
 

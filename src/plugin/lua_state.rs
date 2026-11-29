@@ -89,6 +89,7 @@ pub(crate) struct WinEntry {
     pub(crate) visible_cols: usize,
     pub(crate) tab_width: usize,
     pub(crate) leading: std::sync::Arc<[(usize, usize)]>,
+    pub(crate) options: crate::document::definitions::DocumentOptions,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

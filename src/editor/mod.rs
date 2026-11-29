@@ -99,6 +99,7 @@ fn plugin_dirs() -> Vec<std::path::PathBuf> {
 
 fn resolve_wrap_params(
     doc: &Document,
+    window_wrap: Option<&crate::document::definitions::WrapMode>,
     content_width: usize,
     global_soft_wrap: bool,
     global_wrap_width: Option<usize>,
@@ -107,7 +108,7 @@ fn resolve_wrap_params(
     if doc.projection() != crate::document::runtime::TextProjectionPolicy::PlainText {
         return None;
     }
-    let w = match doc.options().wrap() {
+    let w = match window_wrap.or_else(|| doc.options().wrap()) {
         Some(WrapMode::Off) => return None,
         Some(mode) => mode.resolve(content_width),
         None => {
@@ -118,6 +119,21 @@ fn resolve_wrap_params(
         }
     };
     Some((w, doc.options().tab_width()))
+}
+
+fn window_wrap_params(
+    doc: &Document,
+    window: Option<&crate::split::window::Window>,
+    content_width: usize,
+    settings: &crate::state::UserSettings,
+) -> Option<(usize, usize)> {
+    resolve_wrap_params(
+        doc,
+        window.and_then(|window| window.options.wrap.as_ref()),
+        content_width,
+        settings.soft_wrap(),
+        settings.wrap_width(),
+    )
 }
 
 #[derive(Clone)]
@@ -133,8 +149,13 @@ fn resolve_display_map(
     global_soft_wrap: bool,
     global_wrap_width: Option<usize>,
 ) -> Option<crate::wrap::DisplayMap> {
-    let (w, tab_width) =
-        resolve_wrap_params(doc, content_width, global_soft_wrap, global_wrap_width)?;
+    let (w, tab_width) = resolve_wrap_params(
+        doc,
+        None,
+        content_width,
+        global_soft_wrap,
+        global_wrap_width,
+    )?;
     Some(crate::wrap::DisplayMap::build(doc.buffer(), w, tab_width))
 }
 
