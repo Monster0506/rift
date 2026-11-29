@@ -1733,3 +1733,43 @@ fn window_screen_pos_uses_display_cells_and_rejects_invalid_positions() {
          assert(not ok)",
     );
 }
+
+#[test]
+fn win_navigate_moves_focus_and_rejects_invalid_directions() {
+    let mut editor = lua_editor("one\n");
+    do_vsplit(&mut editor);
+    editor.update_lua_state();
+    lua_ok(
+        &editor,
+        "_G.before_navigation = rift.win().id \
+         assert(not pcall(rift.win.navigate, 'diagonal')) \
+         rift.win.navigate('left')",
+    );
+    editor.apply_plugin_mutations();
+    editor.update_lua_state();
+    lua_ok(&editor, "assert(rift.win().id ~= _G.before_navigation)");
+}
+
+#[test]
+fn win_equalize_balances_split_window_widths() {
+    let mut editor = lua_editor("one\n");
+    do_vsplit(&mut editor);
+    do_resize_pane(&mut editor, 8);
+    editor.update_lua_state();
+    lua_ok(
+        &editor,
+        "local w = rift.win.list() \
+         _G.previous_width_difference = math.abs(w[1]:info().width - w[2]:info().width) \
+         assert(_G.previous_width_difference > 1) \
+         rift.win.equalize()",
+    );
+    editor.apply_plugin_mutations();
+    editor.update_and_render().unwrap();
+    editor.update_lua_state();
+    lua_ok(
+        &editor,
+        "local w = rift.win.list() \
+         local difference = math.abs(w[1]:info().width - w[2]:info().width) \
+         assert(difference < _G.previous_width_difference, difference)",
+    );
+}

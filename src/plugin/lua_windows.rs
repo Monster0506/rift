@@ -333,9 +333,47 @@ pub(super) fn register(
         }
         Ok(LuaValue::Nil)
     })?;
+    let nav_sh = Rc::clone(shared);
+    let navigate = lua.create_function(move |_, dir: String| {
+        use crate::split::navigation::Direction;
+        let direction = match dir.as_str() {
+            "left" => Direction::Left,
+            "right" => Direction::Right,
+            "up" => Direction::Up,
+            "down" => Direction::Down,
+            _ => return Err(LuaError::RuntimeError(format!("unknown direction: {dir}"))),
+        };
+        nav_sh
+            .borrow_mut()
+            .mutations
+            .push(PluginMutation::ExecAction(crate::action::Action::Editor(
+                crate::action::EditorAction::SplitWindow {
+                    direction: crate::split::tree::SplitDirection::Horizontal,
+                    subcommand: crate::command_line::commands::types::SplitSubcommand::Navigate(
+                        direction,
+                    ),
+                },
+            )));
+        Ok(())
+    })?;
+    let equalize_sh = Rc::clone(shared);
+    let equalize = lua.create_function(move |_, ()| {
+        equalize_sh
+            .borrow_mut()
+            .mutations
+            .push(PluginMutation::ExecAction(crate::action::Action::Editor(
+                crate::action::EditorAction::SplitWindow {
+                    direction: crate::split::tree::SplitDirection::Vertical,
+                    subcommand: crate::command_line::commands::types::SplitSubcommand::Equalize,
+                },
+            )));
+        Ok(())
+    })?;
 
     let win = lua.create_table()?;
     win.set("list", list)?;
+    win.set("navigate", navigate)?;
+    win.set("equalize", equalize)?;
     win.set("previous", previous)?;
     win.set_metatable(Some(meta))?;
     api.set("win", win)?;

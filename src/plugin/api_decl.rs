@@ -139,6 +139,8 @@ pub(crate) const API: &[(&str, &str)] = &[
     ("unmap_buffer_kind", "Rust"),
     ("win", "Rust"),
     ("win.list", "Rust"),
+    ("win.navigate", "Rust"),
+    ("win.equalize", "Rust"),
     ("win.previous", "Rust"),
     ("windows.current", "Rust"),
     ("windows.exchange", "Rust"),

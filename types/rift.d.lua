@@ -139,6 +139,8 @@ function rift.unmap(...) end -- Rust
 function rift.unmap_buffer_kind(...) end -- Rust
 function rift.win(...) end -- Rust
 function rift.win.list(...) end -- Rust
+function rift.win.navigate(...) end -- Rust
+function rift.win.equalize(...) end -- Rust
 function rift.win.previous(...) end -- Rust
 function rift.windows.current(...) end -- Rust
 function rift.windows.exchange(...) end -- Rust
