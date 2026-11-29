@@ -1,4 +1,6 @@
-use super::{buf_or_current, handles_api, opts_target, parse_action, LuaHost, LuaSharedState};
+use super::{
+    buf_or_current, handles_api, opts_target, parse_action, windows_api, LuaHost, LuaSharedState,
+};
 use crate::document::runtime::ReadOnlyPolicy;
 use crate::document::DocumentId;
 use crate::plugin::lua_value::{lua_index, lua_int, value_from_lua, value_into_lua};
@@ -441,6 +443,62 @@ impl LuaHost {
         Ok(())
     }
 
+    fn register_buffer_open(
+        lua: &Lua,
+        api: &LuaTable,
+        shared: &Rc<RefCell<LuaSharedState>>,
+    ) -> LuaResult<()> {
+        {
+            let sh = Rc::clone(shared);
+            let open =
+                lua.create_function(move |lua, (path, opts): (String, Option<LuaTable>)| {
+                    let (force, win) = match &opts {
+                        Some(opts) => (
+                            opts.get::<Option<bool>>("force")?.unwrap_or(false),
+                            opts.get::<Option<windows_api::WinArg>>("win")?
+                                .map(|win| win.0),
+                        ),
+                        None => (false, None),
+                    };
+                    let mut s = sh.borrow_mut();
+                    if let Some(win) = win {
+                        if !s.win_list.iter().any(|entry| entry.id == win) {
+                            return Err(LuaError::RuntimeError(format!("no open window {win}")));
+                        }
+                    }
+                    if let Some(existing) = s.find_open_path(&path) {
+                        if force {
+                            s.mutations.push(PluginMutation::ReloadBuffer {
+                                buf: DocumentId::new(existing),
+                                force: true,
+                            });
+                        }
+                        if let Some(win) = win {
+                            s.mutations.push(PluginMutation::SetWindowBuffer {
+                                win,
+                                buf: DocumentId::new(existing),
+                            });
+                        }
+                        return handles_api::buf_value(lua, existing);
+                    }
+                    let id = s.reserve_local_buf("file", None, &[], false, Some(&path))?;
+                    s.mutations.push(PluginMutation::OpenBuffer {
+                        id: DocumentId::new(id),
+                        path,
+                    });
+                    if let Some(win) = win {
+                        s.mutations.push(PluginMutation::SetWindowBuffer {
+                            win,
+                            buf: DocumentId::new(id),
+                        });
+                    }
+                    handles_api::buf_value(lua, id)
+                })?;
+            let buf: LuaTable = api.get("buf")?;
+            buf.set("open", open)?;
+        }
+        Ok(())
+    }
     pub(super) fn register_buffer_create(
         lua: &Lua,
         api: &LuaTable,
@@ -475,43 +533,7 @@ impl LuaHost {
             let buf: LuaTable = api.get("buf")?;
             buf.set("create", create)?;
         }
-
-        {
-            let sh = Rc::clone(shared);
-            let open =
-                lua.create_function(move |lua, (path, opts): (String, Option<LuaTable>)| {
-                    let (force, win) = match &opts {
-                        Some(opts) => (
-                            opts.get::<Option<bool>>("force")?.unwrap_or(false),
-                            opts.get::<mlua::Value>("win")?,
-                        ),
-                        None => (false, mlua::Value::Nil),
-                    };
-                    if !win.is_nil() {
-                        return Err(LuaError::RuntimeError(
-                            "rift.buf.open: opts.win is not supported yet".into(),
-                        ));
-                    }
-                    let mut s = sh.borrow_mut();
-                    if let Some(existing) = s.find_open_path(&path) {
-                        if force {
-                            s.mutations.push(PluginMutation::ReloadBuffer {
-                                buf: DocumentId::new(existing),
-                                force: true,
-                            });
-                        }
-                        return handles_api::buf_value(lua, existing);
-                    }
-                    let id = s.reserve_local_buf("file", None, &[], false, Some(&path))?;
-                    s.mutations.push(PluginMutation::OpenBuffer {
-                        id: DocumentId::new(id),
-                        path,
-                    });
-                    handles_api::buf_value(lua, id)
-                })?;
-            let buf: LuaTable = api.get("buf")?;
-            buf.set("open", open)?;
-        }
+        Self::register_buffer_open(lua, api, shared)?;
 
         {
             let sh = Rc::clone(shared);

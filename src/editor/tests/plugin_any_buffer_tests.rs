@@ -865,18 +865,51 @@ fn buf_open_of_a_directory_reports_creation_failed() {
 }
 
 #[test]
-fn buf_open_rejects_window_placement_until_windows_land() {
+fn buf_open_with_win_shows_an_already_open_buffer_in_that_window() {
+    let (dir, mut editor, first, second) = background_file();
+    let path = dir.path().join("first.txt");
+    lua_ok(
+        &editor,
+        &format!(
+            "rift.buf.open([[{}]], {{ win = rift.win() }})",
+            path.display()
+        ),
+    );
+    sync(&mut editor);
+    assert_eq!(editor.active_document_id().get(), first);
+    assert_ne!(first, second);
+    lua_ok(&editor, &format!("assert(rift.win():buf().id == {first})"));
+}
+
+#[test]
+fn buf_open_with_win_shows_a_newly_opened_file_in_that_window() {
+    let (dir, mut editor, _first, _second) = background_file();
+    let path = dir.path().join("third.txt");
+    std::fs::write(&path, "gamma").unwrap();
+    lua_ok(
+        &editor,
+        &format!(
+            "_G.h = rift.buf.open([[{}]], {{ win = rift.win() }})",
+            path.display()
+        ),
+    );
+    sync(&mut editor);
+    lua_ok(&editor, "assert(rift.win():buf() == _G.h)");
+}
+
+#[test]
+fn buf_open_rejects_an_unknown_window() {
     let (dir, editor, _first, _second) = background_file();
     let path = dir.path().join("first.txt");
     let err = editor
         .plugin_host
         .lua_exec(&format!(
-            "rift.buf.open([[{}]], {{ win = 1 }})",
+            "rift.buf.open([[{}]], {{ win = 9999 }})",
             path.display()
         ))
-        .expect("win is rejected");
+        .expect("an unknown window is rejected");
     assert!(
-        format!("{err:?}").contains("opts.win is not supported yet"),
+        format!("{err:?}").contains("no open window 9999"),
         "{err:?}"
     );
 }
