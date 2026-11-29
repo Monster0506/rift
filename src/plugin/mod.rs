@@ -319,12 +319,21 @@ pub(crate) enum PluginMutation {
         buf: DocumentId,
         force: bool,
     },
-    /// Move the focused window in the given direction.
     MoveWindow {
+        win: Option<u64>,
         direction: crate::split::navigation::Direction,
     },
     /// Swap the contents of the focused window with the previously focused window.
     SwapWindows,
+    ExchangeWindows {
+        first: u64,
+        second: u64,
+    },
+    ResizeWindow {
+        win: u64,
+        direction: crate::split::tree::SplitDirection,
+        delta: i32,
+    },
     /// Focus the previously focused window.
     FocusPreviousWindow,
     FocusWindow {

@@ -727,9 +727,10 @@ impl LuaHost {
                         )))
                     }
                 };
-                sh.borrow_mut()
-                    .mutations
-                    .push(PluginMutation::MoveWindow { direction });
+                sh.borrow_mut().mutations.push(PluginMutation::MoveWindow {
+                    win: None,
+                    direction,
+                });
                 Ok(())
             })?;
             windows.set("move", f)?;

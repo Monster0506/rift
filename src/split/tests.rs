@@ -480,7 +480,12 @@ fn hsplit_30_70_ratio() {
         )
         .unwrap();
     let resize_layouts = tree.compute_layout(21, 80);
-    tree.resize_focused(SplitDirection::Horizontal, -4.0, &resize_layouts);
+    tree.resize(
+        tree.focused_window_id(),
+        SplitDirection::Horizontal,
+        -4.0,
+        &resize_layouts,
+    );
 
     let layouts = tree.compute_layout(21, 80);
     let l1 = layouts.iter().find(|l| l.window_id == w1).unwrap();
@@ -504,7 +509,12 @@ fn vsplit_60_40_ratio() {
         )
         .unwrap();
     let resize_layouts = tree.compute_layout(24, 81);
-    tree.resize_focused(SplitDirection::Vertical, 8.0, &resize_layouts);
+    tree.resize(
+        tree.focused_window_id(),
+        SplitDirection::Vertical,
+        8.0,
+        &resize_layouts,
+    );
 
     let layouts = tree.compute_layout(24, 81);
     let l1 = layouts.iter().find(|l| l.window_id == w1).unwrap();
@@ -528,7 +538,12 @@ fn layout_enforces_minimum_rows() {
         )
         .unwrap();
     let resize_layouts = tree.compute_layout(9, 80);
-    tree.resize_focused(SplitDirection::Horizontal, 10.0, &resize_layouts);
+    tree.resize(
+        tree.focused_window_id(),
+        SplitDirection::Horizontal,
+        10.0,
+        &resize_layouts,
+    );
 
     let layouts = tree.compute_layout(9, 80);
     let l1 = layouts.iter().find(|l| l.window_id == w1).unwrap();
@@ -552,7 +567,12 @@ fn layout_enforces_minimum_cols() {
         )
         .unwrap();
     let resize_layouts = tree.compute_layout(24, 25);
-    tree.resize_focused(SplitDirection::Vertical, 10.0, &resize_layouts);
+    tree.resize(
+        tree.focused_window_id(),
+        SplitDirection::Vertical,
+        10.0,
+        &resize_layouts,
+    );
 
     let layouts = tree.compute_layout(24, 25);
     let l1 = layouts.iter().find(|l| l.window_id == w1).unwrap();
@@ -749,7 +769,12 @@ fn resize_hsplit() {
     let layouts = tree.compute_layout(25, 80);
 
     tree.set_focus(w1);
-    let result = tree.resize_focused(SplitDirection::Horizontal, 2.0, &layouts);
+    let result = tree.resize(
+        tree.focused_window_id(),
+        SplitDirection::Horizontal,
+        2.0,
+        &layouts,
+    );
     assert!(result);
 }
 
@@ -770,7 +795,12 @@ fn resize_wrong_direction_returns_false() {
     let layouts = tree.compute_layout(25, 80);
 
     tree.set_focus(w1);
-    let result = tree.resize_focused(SplitDirection::Vertical, 2.0, &layouts);
+    let result = tree.resize(
+        tree.focused_window_id(),
+        SplitDirection::Vertical,
+        2.0,
+        &layouts,
+    );
     assert!(!result);
 }
 
@@ -832,7 +862,12 @@ fn resize_changes_ratio() {
     let l1_before = before.iter().find(|l| l.window_id == w1).unwrap().rows;
 
     tree.set_focus(w1);
-    tree.resize_focused(SplitDirection::Horizontal, 2.0, &before);
+    tree.resize(
+        tree.focused_window_id(),
+        SplitDirection::Horizontal,
+        2.0,
+        &before,
+    );
 
     let after = tree.compute_layout(25, 80);
     let l1_after = after.iter().find(|l| l.window_id == w1).unwrap().rows;
@@ -859,7 +894,12 @@ fn resize_clamps_at_bounds() {
     tree.set_focus(w1);
     let resize_layouts = tree.compute_layout(25, 80);
     for _ in 0..20 {
-        tree.resize_focused(SplitDirection::Horizontal, 2.0, &resize_layouts);
+        tree.resize(
+            tree.focused_window_id(),
+            SplitDirection::Horizontal,
+            2.0,
+            &resize_layouts,
+        );
     }
 
     let layouts = tree.compute_layout(25, 80);
@@ -971,7 +1011,7 @@ fn exchange_windows_same_id_returns_false() {
 fn move_window_single_window_returns_false() {
     let mut tree = SplitTree::new(crate::document::DocumentId::new(1), 24, 80);
     let layouts = tree.compute_layout(24, 80);
-    assert!(!tree.move_window(Direction::Right, &layouts));
+    assert!(!tree.move_window(tree.focused_window_id(), Direction::Right, &layouts));
 }
 
 // --- no-neighbor: flip parent direction ---
@@ -994,7 +1034,7 @@ fn move_window_no_neighbor_flips_parent_direction() {
 
     tree.set_focus(w2);
     let layouts = tree.compute_layout(25, 80);
-    assert!(tree.move_window(Direction::Right, &layouts));
+    assert!(tree.move_window(tree.focused_window_id(), Direction::Right, &layouts));
 
     assert_eq!(tree.window_count(), 2);
     assert_eq!(tree.focused_window_id(), w2);
@@ -1026,7 +1066,7 @@ fn move_window_no_neighbor_flip_left_swaps_children() {
 
     tree.set_focus(w2);
     let layouts = tree.compute_layout(25, 80);
-    assert!(tree.move_window(Direction::Left, &layouts));
+    assert!(tree.move_window(tree.focused_window_id(), Direction::Left, &layouts));
 
     let new_layouts = tree.compute_layout(24, 81);
     let l1 = new_layouts.iter().find(|l| l.window_id == w1).unwrap();
@@ -1052,7 +1092,12 @@ fn move_window_no_neighbor_preserves_ratio() {
         )
         .unwrap();
     let resize_layouts = tree.compute_layout(25, 80);
-    tree.resize_focused(SplitDirection::Horizontal, 5.0, &resize_layouts);
+    tree.resize(
+        tree.focused_window_id(),
+        SplitDirection::Horizontal,
+        5.0,
+        &resize_layouts,
+    );
 
     tree.set_focus(w2);
     let layouts = tree.compute_layout(25, 80);
@@ -1061,7 +1106,7 @@ fn move_window_no_neighbor_preserves_ratio() {
     let l2_before = layouts.iter().find(|l| l.window_id == w2).unwrap().rows;
     let total_before = 25usize;
 
-    tree.move_window(Direction::Right, &layouts);
+    tree.move_window(tree.focused_window_id(), Direction::Right, &layouts);
 
     let new_layouts = tree.compute_layout(24, 81);
     let l1_after = new_layouts.iter().find(|l| l.window_id == w1).unwrap().cols;
@@ -1094,7 +1139,7 @@ fn move_window_toward_neighbor() {
         .unwrap();
 
     let layouts = tree.compute_layout(24, 81);
-    assert!(tree.move_window(Direction::Right, &layouts));
+    assert!(tree.move_window(tree.focused_window_id(), Direction::Right, &layouts));
 
     assert_eq!(tree.window_count(), 2);
     let new_layouts = tree.compute_layout(24, 81);
@@ -1122,7 +1167,7 @@ fn move_window_preserves_size_when_has_neighbor() {
     let layouts = tree.compute_layout(24, 81);
     let w1_cols_before = layouts.iter().find(|l| l.window_id == w1).unwrap().cols;
 
-    tree.move_window(Direction::Right, &layouts);
+    tree.move_window(tree.focused_window_id(), Direction::Right, &layouts);
 
     let new_layouts = tree.compute_layout(24, 81);
     let w1_cols_after = new_layouts.iter().find(|l| l.window_id == w1).unwrap().cols;
@@ -1171,7 +1216,7 @@ fn demo3_left_neighbor_swap() {
     let (mut tree, w1, w2, w3) = three_window_tree();
     tree.set_focus(w1);
     let layouts = tree.compute_layout(48, 80);
-    assert!(tree.move_window(Direction::Right, &layouts));
+    assert!(tree.move_window(tree.focused_window_id(), Direction::Right, &layouts));
 
     let nl = tree.compute_layout(48, 80);
     let l1 = nl.iter().find(|l| l.window_id == w1).unwrap();
@@ -1190,7 +1235,7 @@ fn demo8_up_joins_top_row_between() {
     let (mut tree, w1, w2, w3) = three_window_tree();
     tree.set_focus(w3);
     let layouts = tree.compute_layout(48, 80);
-    assert!(tree.move_window(Direction::Up, &layouts));
+    assert!(tree.move_window(tree.focused_window_id(), Direction::Up, &layouts));
 
     let nl = tree.compute_layout(48, 80);
     let l1 = nl.iter().find(|l| l.window_id == w1).unwrap();
@@ -1209,7 +1254,7 @@ fn demo16_down_moves_to_bottom_row() {
     let (mut tree, w1, w2, w3) = three_window_tree();
     tree.set_focus(w2);
     let layouts = tree.compute_layout(48, 80);
-    assert!(tree.move_window(Direction::Down, &layouts));
+    assert!(tree.move_window(tree.focused_window_id(), Direction::Down, &layouts));
 
     let nl = tree.compute_layout(48, 80);
     let l1 = nl.iter().find(|l| l.window_id == w1).unwrap();
@@ -1230,7 +1275,7 @@ fn demo17_down_moves_to_bottom_row_left() {
     let (mut tree, w1, w2, w3) = three_window_tree();
     tree.set_focus(w1);
     let layouts = tree.compute_layout(48, 80);
-    assert!(tree.move_window(Direction::Down, &layouts));
+    assert!(tree.move_window(tree.focused_window_id(), Direction::Down, &layouts));
 
     let nl = tree.compute_layout(48, 80);
     let l1 = nl.iter().find(|l| l.window_id == w1).unwrap();

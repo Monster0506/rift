@@ -213,9 +213,13 @@ impl<T: TerminalBackend> Editor<T> {
             }
             SplitSubcommand::File(path) => self.split_file_window(direction, &path),
             SplitSubcommand::Navigate(dir) => self.navigate_window(dir),
-            SplitSubcommand::Resize(delta) => self.resize_window(direction, delta),
+            SplitSubcommand::Resize(delta) => {
+                let focused = self.split_tree.focused_window_id();
+                self.resize_window(focused, direction, delta);
+            }
             SplitSubcommand::Move(dir) => {
-                self.move_window(dir);
+                let focused = self.split_tree.focused_window_id();
+                self.move_window(focused, dir);
             }
             SplitSubcommand::Equalize => self.equalize_windows(),
             SplitSubcommand::Exchange => {

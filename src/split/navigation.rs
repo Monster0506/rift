@@ -17,11 +17,18 @@ impl SplitTree {
         direction: Direction,
         layouts: &[WindowLayout],
     ) -> Option<WindowId> {
-        let focused = layouts
-            .iter()
-            .find(|l| l.window_id == self.focused_window_id())?;
-        navigate_from(focused, direction, layouts)
+        navigate_window(self.focused_window_id(), direction, layouts)
     }
+}
+
+#[must_use]
+pub(crate) fn navigate_window(
+    id: WindowId,
+    direction: Direction,
+    layouts: &[WindowLayout],
+) -> Option<WindowId> {
+    let from = layouts.iter().find(|l| l.window_id == id)?;
+    navigate_from(from, direction, layouts)
 }
 
 fn navigate_from(

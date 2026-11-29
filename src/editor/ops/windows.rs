@@ -281,18 +281,14 @@ impl<T: TerminalBackend> Editor<T> {
         }
     }
 
-    pub(crate) fn move_window(&mut self, direction: Direction) -> bool {
+    pub(crate) fn move_window(&mut self, id: WindowId, direction: Direction) -> bool {
         let layouts = self.window_layouts();
-        #[cfg(feature = "plugins")]
-        let moved_id = self.split_tree.focused_window_id();
-        if !self.split_tree.move_window(direction, &layouts) {
+        if !self.split_tree.move_window(id, direction, &layouts) {
             return false;
         }
         self.request_full_redraw();
         #[cfg(feature = "plugins")]
-        self.raise(EventPayload::WinMoved {
-            win: moved_id.get(),
-        });
+        self.raise(EventPayload::WinMoved { win: id.get() });
         true
     }
 
@@ -301,37 +297,56 @@ impl<T: TerminalBackend> Editor<T> {
         let Some(prev_id) = self.split_tree.previous_window() else {
             return false;
         };
-        let Some(next_buf) = self
-            .split_tree
-            .get_window(prev_id)
-            .map(|window| window.document_id)
-        else {
+        self.exchange_windows(focused_id, prev_id)
+    }
+
+    pub(crate) fn exchange_windows(&mut self, first: WindowId, second: WindowId) -> bool {
+        let focused_id = self.split_tree.focused_window_id();
+        let (Some(first_buf), Some(second_buf)) = (
+            self.split_tree
+                .get_window(first)
+                .map(|window| window.document_id),
+            self.split_tree
+                .get_window(second)
+                .map(|window| window.document_id),
+        ) else {
             return false;
         };
-        if focused_id == prev_id
-            || self
+        if first == second {
+            return false;
+        }
+        if focused_id == first || focused_id == second {
+            let next_buf = if focused_id == first {
+                second_buf
+            } else {
+                first_buf
+            };
+            if self
                 .focus_document_with(next_buf, |editor| {
                     editor.save_focused_view();
-                    editor.split_tree.exchange_windows(focused_id, prev_id);
+                    editor.split_tree.exchange_windows(first, second);
                     editor.restore_focused_view();
                 })
                 .is_err()
-        {
+            {
+                return false;
+            }
+        } else if !self.split_tree.exchange_windows(first, second) {
             return false;
         }
         self.request_full_redraw();
         #[cfg(feature = "plugins")]
         self.raise(EventPayload::WinSwapped {
-            win1: focused_id.get(),
-            win2: prev_id.get(),
+            win1: first.get(),
+            win2: second.get(),
         });
         true
     }
 
-    pub(crate) fn resize_window(&mut self, direction: SplitDirection, delta: i32) {
+    pub(crate) fn resize_window(&mut self, id: WindowId, direction: SplitDirection, delta: i32) {
         let layouts = self.window_layouts();
         self.split_tree
-            .resize_focused(direction, f64::from(delta), &layouts);
+            .resize(id, direction, f64::from(delta), &layouts);
         self.request_full_redraw();
     }
 

@@ -81,43 +81,93 @@ impl mlua::UserData for WinHandle {
         methods.add_method("screen_pos", |lua, this, pos: LuaTable| {
             screen_pos(lua, this.id, &pos)
         });
-        methods.add_method("focus", |lua, this, callback: Option<LuaFunction>| {
-            reject_callback(callback.as_ref(), "w:focus")?;
-            queue(lua, this.id, PluginMutation::FocusWindow { win: this.id })
-        });
-        methods.add_method(
-            "close",
-            |lua, this, (opts, callback): (Option<LuaTable>, Option<LuaFunction>)| {
-                reject_callback(callback.as_ref(), "w:close")?;
-                if opts.is_some_and(|t| t.pairs::<LuaValue, LuaValue>().next().is_some()) {
-                    return Err(LuaError::RuntimeError(
-                        "w:close options are not supported yet".into(),
-                    ));
-                }
-                queue(lua, this.id, PluginMutation::CloseWindow { win: this.id })
-            },
-        );
-        methods.add_method("set_buf", |lua, this, buf: handles_api::BufArg| {
-            let shared = state_rc(lua)?;
-            if shared.borrow().snapshot(buf.0).is_none() {
-                return Err(LuaError::RuntimeError(format!("no open buffer {}", buf.0)));
-            }
-            queue(
-                lua,
-                this.id,
-                PluginMutation::SetWindowBuffer {
-                    win: this.id,
-                    buf: crate::document::DocumentId::new(buf.0),
-                },
-            )
-        });
-        methods.add_method("center", |lua, this, row: Option<i64>| {
-            center(lua, this.id, row)
-        });
+        add_layout_methods(methods);
         methods.add_meta_method(LuaMetaMethod::ToString, |_, this, ()| {
             Ok(format!("win:{}", this.id))
         });
     }
+}
+
+fn add_layout_methods<M: mlua::UserDataMethods<WinHandle>>(methods: &mut M) {
+    methods.add_method("focus", |lua, this, callback: Option<LuaFunction>| {
+        reject_callback(callback.as_ref(), "w:focus")?;
+        queue(lua, this.id, PluginMutation::FocusWindow { win: this.id })
+    });
+    methods.add_method(
+        "close",
+        |lua, this, (opts, callback): (Option<LuaTable>, Option<LuaFunction>)| {
+            reject_callback(callback.as_ref(), "w:close")?;
+            if opts.is_some_and(|t| t.pairs::<LuaValue, LuaValue>().next().is_some()) {
+                return Err(LuaError::RuntimeError(
+                    "w:close options are not supported yet".into(),
+                ));
+            }
+            queue(lua, this.id, PluginMutation::CloseWindow { win: this.id })
+        },
+    );
+    methods.add_method("set_buf", |lua, this, buf: handles_api::BufArg| {
+        let shared = state_rc(lua)?;
+        if shared.borrow().snapshot(buf.0).is_none() {
+            return Err(LuaError::RuntimeError(format!("no open buffer {}", buf.0)));
+        }
+        queue(
+            lua,
+            this.id,
+            PluginMutation::SetWindowBuffer {
+                win: this.id,
+                buf: crate::document::DocumentId::new(buf.0),
+            },
+        )
+    });
+    methods.add_method("center", |lua, this, row: Option<i64>| {
+        center(lua, this.id, row)
+    });
+    methods.add_method(
+        "move",
+        |lua, this, (dir, callback): (String, Option<LuaFunction>)| {
+            reject_callback(callback.as_ref(), "w:move")?;
+            let direction = parse_direction(&dir)?;
+            queue(
+                lua,
+                this.id,
+                PluginMutation::MoveWindow {
+                    win: Some(this.id),
+                    direction,
+                },
+            )
+        },
+    );
+    methods.add_method(
+        "exchange",
+        |lua, this, (other, callback): (Option<WinArg>, Option<LuaFunction>)| {
+            reject_callback(callback.as_ref(), "w:exchange")?;
+            let second = match other {
+                Some(WinArg(id)) => id,
+                None => state_rc(lua)?
+                    .borrow()
+                    .previous_win_id
+                    .ok_or_else(|| LuaError::RuntimeError("no previous window".into()))?,
+            };
+            if find(lua, second)?.is_none() {
+                return Err(LuaError::RuntimeError(format!("no open window {second}")));
+            }
+            queue(
+                lua,
+                this.id,
+                PluginMutation::ExchangeWindows {
+                    first: this.id,
+                    second,
+                },
+            )
+        },
+    );
+    methods.add_method(
+        "resize",
+        |lua, this, (opts, callback): (LuaTable, Option<LuaFunction>)| {
+            reject_callback(callback.as_ref(), "w:resize")?;
+            resize(lua, this.id, &opts)
+        },
+    );
 }
 
 struct WinArg(u64);
@@ -192,6 +242,62 @@ fn center(lua: &Lua, id: u64, row: Option<i64>) -> LuaResult<()> {
         row0.saturating_sub(content_rows / 2).min(max_top)
     };
     set_scroll(lua, id, lua_int(top) + 1, lua_int(entry.left))
+}
+
+fn parse_direction(name: &str) -> LuaResult<crate::split::navigation::Direction> {
+    use crate::split::navigation::Direction;
+    match name {
+        "left" => Ok(Direction::Left),
+        "right" => Ok(Direction::Right),
+        "up" => Ok(Direction::Up),
+        "down" => Ok(Direction::Down),
+        _ => Err(LuaError::RuntimeError(format!("unknown direction: {name}"))),
+    }
+}
+
+fn resize(lua: &Lua, id: u64, opts: &LuaTable) -> LuaResult<()> {
+    use crate::split::tree::SplitDirection;
+    for pair in opts.pairs::<String, LuaValue>() {
+        let (key, _) = pair?;
+        if key != "width" && key != "height" {
+            return Err(LuaError::RuntimeError(format!(
+                "unknown resize option \"{key}\""
+            )));
+        }
+    }
+    let width: Option<i64> = opts.get("width")?;
+    let height: Option<i64> = opts.get("height")?;
+    if width.is_none() && height.is_none() {
+        return Err(LuaError::RuntimeError(
+            "w:resize needs width or height".into(),
+        ));
+    }
+    let entry = open(lua, id)?;
+    for (target, current, direction) in [
+        (width, entry.cols, SplitDirection::Vertical),
+        (height, entry.rows, SplitDirection::Horizontal),
+    ] {
+        let Some(target) = target else {
+            continue;
+        };
+        if target < 1 {
+            return Err(LuaError::RuntimeError("size out of range".into()));
+        }
+        let delta = i32::try_from(target - lua_int(current))
+            .map_err(|_| LuaError::RuntimeError("size out of range".into()))?;
+        if delta != 0 {
+            queue(
+                lua,
+                id,
+                PluginMutation::ResizeWindow {
+                    win: id,
+                    direction,
+                    delta,
+                },
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn find(lua: &Lua, id: u64) -> LuaResult<Option<WinEntry>> {
@@ -419,14 +525,7 @@ pub(super) fn register(
     })?;
     let nav_sh = Rc::clone(shared);
     let navigate = lua.create_function(move |_, dir: String| {
-        use crate::split::navigation::Direction;
-        let direction = match dir.as_str() {
-            "left" => Direction::Left,
-            "right" => Direction::Right,
-            "up" => Direction::Up,
-            "down" => Direction::Down,
-            _ => return Err(LuaError::RuntimeError(format!("unknown direction: {dir}"))),
-        };
+        let direction = parse_direction(&dir)?;
         nav_sh
             .borrow_mut()
             .mutations

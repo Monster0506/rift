@@ -1852,3 +1852,101 @@ fn window_queued_operations_reject_callbacks_and_options() {
          assert(not ok and tostring(err):find('not supported yet'), tostring(err))",
     );
 }
+
+#[test]
+fn window_move_swaps_the_side_the_window_is_on() {
+    let mut editor = lua_editor("one\n");
+    do_vsplit(&mut editor);
+    editor.update_lua_state();
+    lua_ok(
+        &editor,
+        &format!(
+            "{OTHER_WINDOW} _G.cur, _G.oth = current, other \
+             _G.was_right = current:info().col > other:info().col \
+             current:move(_G.was_right and 'left' or 'right')"
+        ),
+    );
+    editor.apply_plugin_mutations();
+    editor.update_and_render().unwrap();
+    editor.update_lua_state();
+    lua_ok(
+        &editor,
+        "local now_right = _G.cur:info().col > _G.oth:info().col \
+         assert(now_right ~= _G.was_right) \
+         assert(not pcall(_G.cur.move, _G.cur, 'sideways'))",
+    );
+}
+
+#[test]
+fn window_exchange_swaps_two_windows_without_moving_focus() {
+    let mut editor = lua_editor("one\n");
+    do_vsplit(&mut editor);
+    do_vsplit(&mut editor);
+    editor.update_lua_state();
+    lua_ok(
+        &editor,
+        "local current = rift.win() _G.current = current _G.others = {} \
+         for _, w in ipairs(rift.win.list()) do \
+           if w ~= current then table.insert(_G.others, w) end \
+         end \
+         _G.a, _G.b = _G.others[1], _G.others[2] \
+         _G.a_was_left = _G.a:info().col < _G.b:info().col \
+         _G.a:exchange(_G.b)",
+    );
+    editor.apply_plugin_mutations();
+    editor.update_and_render().unwrap();
+    editor.update_lua_state();
+    lua_ok(
+        &editor,
+        "assert(rift.win() == _G.current) \
+         assert((_G.a:info().col < _G.b:info().col) ~= _G.a_was_left)",
+    );
+}
+
+#[test]
+fn window_exchange_defaults_to_the_previous_window_and_rejects_closed_ones() {
+    let editor = lua_editor("one\n");
+    lua_ok(
+        &editor,
+        "local w = rift.win() \
+         local ok, err = pcall(w.exchange, w) \
+         assert(not ok and tostring(err):find('no previous window'), tostring(err)) \
+         ok, err = pcall(w.exchange, w, 999) \
+         assert(not ok and tostring(err):find('no open window'), tostring(err))",
+    );
+}
+
+#[test]
+fn window_resize_changes_the_requested_dimension_of_the_given_window() {
+    let mut editor = lua_editor("one\n");
+    do_vsplit(&mut editor);
+    editor.update_lua_state();
+    lua_ok(
+        &editor,
+        &format!(
+            "{OTHER_WINDOW} _G.oth = other _G.before = other:info().width \
+             other:resize({{ width = _G.before + 6 }})"
+        ),
+    );
+    editor.apply_plugin_mutations();
+    editor.update_and_render().unwrap();
+    editor.update_lua_state();
+    lua_ok(
+        &editor,
+        "assert(_G.oth:info().width > _G.before, _G.oth:info().width .. ' vs ' .. _G.before)",
+    );
+}
+
+#[test]
+fn window_resize_rejects_bad_options() {
+    let editor = lua_editor("one\n");
+    lua_ok(
+        &editor,
+        "local w = rift.win() \
+         for _, bad in ipairs({ {}, { depth = 3 }, { width = 0 }, { height = -2 } }) do \
+           assert(not pcall(w.resize, w, bad)) \
+         end \
+         local ok, err = pcall(w.resize, w, { width = 10 }, function() end) \
+         assert(not ok and tostring(err):find('not supported yet'), tostring(err))",
+    );
+}

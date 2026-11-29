@@ -300,15 +300,15 @@ impl SplitTree {
 
     pub(super) fn move_window(
         &mut self,
+        id: WindowId,
         direction: Direction,
         layouts: &[crate::split::layout::WindowLayout],
     ) -> bool {
-        if self.windows.len() <= 1 {
+        if self.windows.len() <= 1 || !self.windows.contains_key(&id) {
             return false;
         }
 
-        let focused_id = self.focused_window;
-        let neighbor_id = self.navigate(direction, layouts);
+        let neighbor_id = crate::split::navigation::navigate_window(id, direction, layouts);
 
         let desired_cols: std::collections::HashMap<WindowId, usize> =
             layouts.iter().map(|l| (l.window_id, l.cols)).collect();
@@ -324,26 +324,26 @@ impl SplitTree {
             let insert_is_first = matches!(direction, Direction::Left);
             self.root = Self::remove_leaf(
                 std::mem::replace(&mut self.root, SplitNode::Leaf(WindowId::new(0))),
-                focused_id,
+                id,
             );
             self.root = Self::insert_adjacent(
                 std::mem::replace(&mut self.root, SplitNode::Leaf(WindowId::new(0))),
                 nid,
                 SplitDirection::Vertical,
-                focused_id,
+                id,
                 insert_is_first,
                 0.5,
             );
             Self::rebalance_cols(&mut self.root, &desired_cols);
-        } else if Self::is_correctly_positioned(&self.root, focused_id, split_dir, focused_is_first)
-        {
-            let w_size = layouts
-                .iter()
-                .find(|l| l.window_id == focused_id)
-                .map_or(1, |l| match split_dir {
-                    SplitDirection::Vertical => l.cols,
-                    SplitDirection::Horizontal => l.rows,
-                });
+        } else if Self::is_correctly_positioned(&self.root, id, split_dir, focused_is_first) {
+            let w_size =
+                layouts
+                    .iter()
+                    .find(|l| l.window_id == id)
+                    .map_or(1, |l| match split_dir {
+                        SplitDirection::Vertical => l.cols,
+                        SplitDirection::Horizontal => l.rows,
+                    });
             let total = match split_dir {
                 SplitDirection::Vertical => layouts.iter().map(|l| l.cols).max().unwrap_or(1),
                 SplitDirection::Horizontal => layouts.iter().map(|l| l.rows).max().unwrap_or(1),
@@ -356,14 +356,14 @@ impl SplitTree {
 
             self.root = Self::remove_leaf(
                 std::mem::replace(&mut self.root, SplitNode::Leaf(WindowId::new(0))),
-                focused_id,
+                id,
             );
             let old_root = std::mem::replace(&mut self.root, SplitNode::Leaf(WindowId::new(0)));
             self.root = if focused_is_first {
                 SplitNode::Split {
                     direction: split_dir,
                     ratio,
-                    first: Box::new(SplitNode::Leaf(focused_id)),
+                    first: Box::new(SplitNode::Leaf(id)),
                     second: Box::new(old_root),
                 }
             } else {
@@ -371,15 +371,13 @@ impl SplitTree {
                     direction: split_dir,
                     ratio,
                     first: Box::new(old_root),
-                    second: Box::new(SplitNode::Leaf(focused_id)),
+                    second: Box::new(SplitNode::Leaf(id)),
                 }
             };
             Self::rebalance_cols(&mut self.root, &desired_cols);
         } else {
-            Self::flip_parent_direction(&mut self.root, focused_id, direction);
+            Self::flip_parent_direction(&mut self.root, id, direction);
         }
-
-        self.focused_window = focused_id;
         true
     }
 
@@ -667,20 +665,14 @@ impl SplitTree {
         }
     }
 
-    /// Point the focused window at `doc_id`.
-    pub(super) fn resize_focused(
+    pub(super) fn resize(
         &mut self,
+        id: WindowId,
         direction: SplitDirection,
         delta_cells: f64,
         layouts: &[crate::split::layout::WindowLayout],
     ) -> bool {
-        Self::resize_node(
-            &mut self.root,
-            self.focused_window,
-            direction,
-            delta_cells,
-            layouts,
-        )
+        Self::resize_node(&mut self.root, id, direction, delta_cells, layouts)
     }
 
     fn resize_node(

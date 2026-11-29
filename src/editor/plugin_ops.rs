@@ -553,6 +553,8 @@ impl<T: TerminalBackend> Editor<T> {
             | PluginMutation::SetSelection { .. } => self.apply_cursor_mutation(mutation),
             PluginMutation::MoveWindow { .. }
             | PluginMutation::SwapWindows
+            | PluginMutation::ExchangeWindows { .. }
+            | PluginMutation::ResizeWindow { .. }
             | PluginMutation::FocusPreviousWindow
             | PluginMutation::FocusWindow { .. }
             | PluginMutation::CloseWindow { .. }
@@ -702,9 +704,28 @@ impl<T: TerminalBackend> Editor<T> {
 
     fn apply_window_mutation(&mut self, mutation: &PluginMutation) {
         match *mutation {
-            PluginMutation::MoveWindow { direction } => {
-                self.move_window(direction);
+            PluginMutation::MoveWindow { win, direction } => {
+                let id = win.map_or_else(
+                    || self.split_tree.focused_window_id(),
+                    crate::split::window::WindowId::new,
+                );
+                self.move_window(id, direction);
             }
+            PluginMutation::ExchangeWindows { first, second } => {
+                let first_id = crate::split::window::WindowId::new(first);
+                let second_id = crate::split::window::WindowId::new(second);
+                if !self.exchange_windows(first_id, second_id) {
+                    self.notify(
+                        crate::notification::NotificationType::Warning,
+                        format!("windows {first} and {second} could not be exchanged"),
+                    );
+                }
+            }
+            PluginMutation::ResizeWindow {
+                win,
+                direction,
+                delta,
+            } => self.resize_window(crate::split::window::WindowId::new(win), direction, delta),
             PluginMutation::SwapWindows => {
                 self.swap_windows();
             }
