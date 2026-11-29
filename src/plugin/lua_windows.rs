@@ -89,6 +89,21 @@ impl mlua::UserData for WinHandle {
 }
 
 fn add_layout_methods<M: mlua::UserDataMethods<WinHandle>>(methods: &mut M) {
+    methods.add_method("opt", |lua, this, _name: String| {
+        open(lua, this.id)?;
+        Err::<LuaValue, _>(LuaError::RuntimeError(
+            "window-local options are not supported yet".into(),
+        ))
+    });
+    methods.add_method(
+        "set_opt",
+        |lua, this, (_name, _value): (String, LuaValue)| {
+            open(lua, this.id)?;
+            Err::<(), _>(LuaError::RuntimeError(
+                "window-local options are not supported yet".into(),
+            ))
+        },
+    );
     methods.add_method("split", |lua, this, opts: LuaTable| {
         let id = split(lua, this.id, &opts)?;
         win_value(lua, id)
@@ -174,7 +189,7 @@ fn add_layout_methods<M: mlua::UserDataMethods<WinHandle>>(methods: &mut M) {
     );
 }
 
-struct WinArg(u64);
+pub(super) struct WinArg(pub(super) u64);
 
 impl FromLua for WinArg {
     fn from_lua(value: LuaValue, _lua: &Lua) -> LuaResult<Self> {

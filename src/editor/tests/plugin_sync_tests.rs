@@ -2053,6 +2053,19 @@ fn window_split_reservation_survives_a_user_split_before_apply() {
 }
 
 #[test]
+fn window_local_options_raise_until_the_editor_stores_them() {
+    let editor = lua_editor("one\n");
+    lua_ok(
+        &editor,
+        "local w = rift.win() \
+         local ok, err = pcall(w.opt, w, 'number') \
+         assert(not ok and tostring(err):find('not supported yet'), tostring(err)) \
+         ok, err = pcall(w.set_opt, w, 'number', true) \
+         assert(not ok and tostring(err):find('not supported yet'), tostring(err))",
+    );
+}
+
+#[test]
 fn window_split_rejects_bad_options_and_past_the_quota() {
     let editor = lua_editor("one\n");
     editor.update_lua_state();
