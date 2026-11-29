@@ -78,15 +78,21 @@ const fn is_lsp_frame_event(_payload: &EventPayload) -> bool {
 impl<T: TerminalBackend> Editor<T> {
     pub(crate) fn raise(&mut self, payload: EventPayload) -> SaveDecision {
         let event = EditorEvent(payload);
-        if matches!(event.payload(), EventPayload::BufSavePre { .. }) {
-            return self.call_plugins(|editor| editor.plugin_host.dispatch(&event));
-        }
         if let EventPayload::CursorHold { now, .. } = event.payload() {
             self.call_plugins(|editor| {
                 editor.plugin_host.dispatch(&event);
                 editor.plugin_host.fire_due_lua_timers(*now);
             });
-        } else if delivered_at_frame(event.payload()) {
+            return SaveDecision::Proceed;
+        }
+        if !self.plugin_host.wants_event(event.payload().name()) {
+            self.plugin_host.skip_event(event.payload());
+            return SaveDecision::Proceed;
+        }
+        if event.payload().is_cancelable() {
+            return self.call_plugins(|editor| editor.plugin_host.dispatch(&event));
+        }
+        if delivered_at_frame(event.payload()) {
             if let Some(queued) = self
                 .frame_events
                 .iter_mut()

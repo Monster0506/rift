@@ -3183,7 +3183,7 @@ fn test_event_names_and_describe_report_the_registry() {
          for _, n in ipairs(names) do seen[n] = true end \
          assert(seen.BufSavePre and seen.ModeChanged and seen.WinNew) \
          local d = rift.event.describe('BufSavePre') \
-         assert(d.cancelable and d.holdable and d.delivery == 'decision') \
+         assert(d.cancelable and d.holdable and d.delivery == 'sync') \
          local m = rift.event.describe('ModeChanged') \
          assert(not m.cancelable and m.payload[1] == 'from' and m.payload[2] == 'to') \
          assert(rift.event.describe('User:x').name == 'User:x') \
@@ -3226,7 +3226,7 @@ fn test_save_pre_cancel_records_a_reason_and_later_handlers_see_the_flag() {
         buf: DocumentId::new(1),
         path: None,
     };
-    let (errors, decision) = host.dispatch_save_pre(&event, DocumentId::new(1));
+    let (errors, decision) = host.dispatch_decision(&event);
     assert!(errors.is_empty(), "{errors:?}");
     match decision {
         crate::plugin::events::SaveDecision::Cancel(reason) => {
@@ -3235,6 +3235,82 @@ fn test_save_pre_cancel_records_a_reason_and_later_handlers_see_the_flag() {
         other => panic!("expected a cancelled save, got {other:?}"),
     }
     assert!(host.exec("assert(_G.seen == true)").is_none());
+}
+
+#[test]
+fn test_sync_event_budget_skips_the_remaining_handlers_and_names_the_plugin() {
+    let host = make_host();
+    load_plugin(
+        &host,
+        "slow.lua",
+        "rift.event.on('EditorStart', function() \
+           local start = os.clock() \
+           while os.clock() - start < 0.08 do end \
+           _G.slow = true \
+         end)",
+    );
+    load_plugin(
+        &host,
+        "late.lua",
+        "rift.event.on('EditorStart', function() _G.late = true end)",
+    );
+    assert!(host.dispatch_event(&EventPayload::EditorStart).is_empty());
+    assert!(host.exec("assert(_G.slow and not _G.late)").is_none());
+    let warnings: Vec<String> = host
+        .drain_mutations()
+        .into_iter()
+        .filter_map(|mutation| match mutation {
+            PluginMutation::Notify {
+                message,
+                level: NotificationType::Warning,
+            } => Some(message),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("slow"), "{warnings:?}");
+    assert!(warnings[0].contains("EditorStart"), "{warnings:?}");
+    assert!(warnings[0].contains("skipped 1"), "{warnings:?}");
+}
+
+#[test]
+fn test_a_fast_sync_dispatch_runs_every_handler_without_warnings() {
+    let host = make_host();
+    let err = host.exec(
+        "_G.count = 0 \
+         rift.event.on('EditorStart', function() _G.count = _G.count + 1 end) \
+         rift.event.on('EditorStart', function() _G.count = _G.count + 1 end)",
+    );
+    assert!(err.is_none(), "{err:?}");
+    assert!(host.dispatch_event(&EventPayload::EditorStart).is_empty());
+    assert!(host.exec("assert(_G.count == 2)").is_none());
+    assert!(host.drain_mutations().is_empty());
+}
+
+#[test]
+fn test_handler_counts_follow_registration_removal_and_unload() {
+    let host = make_host();
+    assert!(!host.has_handlers("BufEnter"));
+    load_plugin(
+        &host,
+        "counted.lua",
+        "_G.first = rift.event.on('BufEnter', function() end) \
+         _G.second = rift.on('BufEnter', function() end)",
+    );
+    assert!(host.has_handlers("BufEnter"));
+    assert!(!host.has_handlers("BufLeave"));
+    assert!(host.exec("rift.event.off(_G.first)").is_none());
+    assert!(host.has_handlers("BufEnter"));
+    assert!(host.exec("rift.off(_G.second)").is_none());
+    assert!(!host.has_handlers("BufEnter"));
+    load_plugin(
+        &host,
+        "again.lua",
+        "rift.event.on('BufLeave', function() end)",
+    );
+    assert!(host.has_handlers("BufLeave"));
+    assert!(host.exec("rift.plugins.unload('again')").is_none());
+    assert!(!host.has_handlers("BufLeave"));
 }
 
 fn load_result(host: &LuaHost, file: &str, src: &str) -> Option<String> {

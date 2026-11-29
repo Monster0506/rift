@@ -89,7 +89,11 @@ impl<T: TerminalBackend> Editor<T> {
         // Output can arrive while polling; apply it before either kind of frame.
         self.drain_job_messages();
         #[cfg(feature = "plugins")]
-        let timers_fired = self.fire_due_plugin_timers(crate::time::Instant::now());
+        let timers_fired = {
+            let now = crate::time::Instant::now();
+            let resumed = self.expire_held_saves(now);
+            self.fire_due_plugin_timers(now) || resumed
+        };
         if input_ready {
             self.handle_input_event()?;
         } else {

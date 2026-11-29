@@ -1,7 +1,9 @@
 use super::handles_api::BufArg;
 use super::windows_api::WinArg;
-use super::{LuaHost, LuaSharedState};
-use crate::plugin::events::{event_spec, event_specs};
+use super::{LuaHost, LuaSharedState, SYNC_EVENT_BUDGET};
+use crate::document::DocumentId;
+use crate::notification::NotificationType;
+use crate::plugin::events::{event_spec, event_specs, EventPayload, SaveDecision, SaveHold};
 use crate::plugin::PluginMutation;
 use mlua::prelude::*;
 use std::cell::RefCell;
@@ -316,7 +318,7 @@ fn describe(lua: &Lua, name: &str) -> LuaResult<LuaTable> {
         .strip_prefix("User:")
         .is_some_and(|rest| !rest.is_empty())
     {
-        table.set("delivery", "immediate")?;
+        table.set("delivery", "sync")?;
         table.set("cancelable", false)?;
         table.set("holdable", false)?;
     } else {
@@ -393,5 +395,237 @@ pub(super) fn register(
         lua.create_function(|lua, name: String| describe(lua, &name))?,
     )?;
 
+    lua.set_app_data(HandlerCounts::default());
     api.set("event", event)
+}
+
+#[derive(Default)]
+struct HandlerCounts(std::collections::HashMap<String, usize>);
+
+pub(super) fn handler_added(lua: &Lua, event: &str) {
+    if let Some(mut counts) = lua.app_data_mut::<HandlerCounts>() {
+        *counts.0.entry(event.to_owned()).or_default() += 1;
+    }
+}
+
+pub(super) fn handler_removed(lua: &Lua, event: &str) {
+    if let Some(mut counts) = lua.app_data_mut::<HandlerCounts>() {
+        if let Some(count) = counts.0.get_mut(event) {
+            *count = count.saturating_sub(1);
+        }
+    }
+}
+
+impl LuaHost {
+    pub(in crate::plugin) fn has_handlers(&self, name: &str) -> bool {
+        self.lua
+            .app_data_ref::<HandlerCounts>()
+            .is_some_and(|counts| counts.0.get(name).is_some_and(|count| *count > 0))
+    }
+
+    #[must_use]
+    pub(in crate::plugin) fn dispatch_event(&self, event: &EventPayload) -> Vec<String> {
+        self.release_save_holds(event);
+        self.dispatch_event_impl(event, None)
+    }
+
+    #[must_use]
+    pub(in crate::plugin) fn dispatch_decision(
+        &self,
+        event: &EventPayload,
+    ) -> (Vec<String>, SaveDecision) {
+        if let EventPayload::BufSavePre { buf, .. } = event {
+            self.revoke_save_hold(*buf);
+        }
+        let mut decision = SaveDecision::Proceed;
+        let errors = self.dispatch_event_impl(event, Some(&mut decision));
+        (errors, decision)
+    }
+
+    pub(in crate::plugin) fn release_save_holds(&self, event: &EventPayload) {
+        match event {
+            EventPayload::BufClose { buf } => self.revoke_save_hold(*buf),
+            EventPayload::EditorQuit => {
+                for (_, (_, request)) in self.shared.borrow_mut().save_holds.drain() {
+                    request.revoke();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn revoke_save_hold(&self, buf: DocumentId) {
+        if let Some((_, request)) = self.shared.borrow_mut().save_holds.remove(&buf) {
+            request.revoke();
+        }
+    }
+
+    fn report_sync_budget(&self, event: &str, plugin: Option<&str>, skipped: usize) {
+        self.shared
+            .borrow_mut()
+            .mutations
+            .push(PluginMutation::Notify {
+                message: Self::plugin_error(
+                    plugin,
+                    event,
+                    &format_args!(
+                    "used up the {} ms sync event budget; skipped {skipped} remaining handler(s)",
+                    SYNC_EVENT_BUDGET.as_millis()
+                ),
+                ),
+                level: NotificationType::Warning,
+            });
+    }
+
+    fn dispatch_event_impl(
+        &self,
+        event: &EventPayload,
+        mut decision: Option<&mut SaveDecision>,
+    ) -> Vec<String> {
+        let name = event.name();
+        let Ok(handlers) = self.lua.globals().get::<LuaTable>("_rift_handlers") else {
+            return Vec::new();
+        };
+        let Ok(Some(list)) = handlers.get::<Option<LuaTable>>(name) else {
+            return Vec::new();
+        };
+        let payload = match event.to_lua_table(&self.lua) {
+            Ok(table) => table,
+            Err(error) => return vec![format!("failed to build event table for {name}: {error}")],
+        };
+        let snapshot = ordered_entries(&self.lua, &self.shared, &list, &payload);
+        let budget_end = event_spec(name)
+            .filter(|spec| spec.delivery == "sync")
+            .map(|_| std::time::Instant::now() + SYNC_EVENT_BUDGET);
+        let total = snapshot.len();
+        let mut last_plugin: Option<String> = None;
+        let mut errors = Vec::new();
+        for (index, entry) in snapshot.into_iter().enumerate() {
+            if budget_end.is_some_and(|end| std::time::Instant::now() >= end) {
+                self.report_sync_budget(name, last_plugin.as_deref(), total - index);
+                break;
+            }
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    errors.push(Self::plugin_error(
+                        None,
+                        name,
+                        &format_args!("bad handler: {error}"),
+                    ));
+                    continue;
+                }
+            };
+            let plugin = Self::entry_plugin(&entry);
+            if self.is_disabled(plugin.as_deref()) {
+                continue;
+            }
+            let Ok(callback) = entry.get::<LuaFunction>("fn") else {
+                errors.push(Self::plugin_error(
+                    plugin.as_deref(),
+                    name,
+                    &"bad handler entry",
+                ));
+                continue;
+            };
+            let result = match decision.as_deref_mut() {
+                Some(decision) => entry.get::<i64>("slot").and_then(|slot| {
+                    self.call_decision_handler(event, slot, plugin.as_deref(), &callback, decision)
+                }),
+                None => self.call_plugin(plugin.as_deref(), Self::AUTO_DISPATCH_BUDGET, || {
+                    callback.call::<()>(payload.clone())
+                }),
+            };
+            take_once(&self.lua, &entry);
+            if let Err(error) = result {
+                errors.push(Self::plugin_error(plugin.as_deref(), name, &error));
+            }
+            last_plugin = plugin;
+        }
+        errors
+    }
+
+    fn call_decision_handler(
+        &self,
+        event: &EventPayload,
+        slot: i64,
+        plugin: Option<&str>,
+        callback: &LuaFunction,
+        prior: &mut SaveDecision,
+    ) -> LuaResult<()> {
+        let holdable = match event {
+            EventPayload::BufSavePre { buf, .. } => Some(*buf),
+            _ => None,
+        };
+        let can_hold = match prior {
+            SaveDecision::Proceed => true,
+            SaveDecision::Hold(hold) => !hold.is_held(),
+            SaveDecision::Cancel(_) => false,
+        };
+        let ev = event.to_lua_table(&self.lua)?;
+        ev.set("cancelled", matches!(prior, SaveDecision::Cancel(_)))?;
+        let requested = Rc::new(RefCell::new(Some(SaveDecision::Proceed)));
+        let cancel = Rc::clone(&requested);
+        let cancelled_ev = ev.clone();
+        ev.set(
+            "cancel",
+            self.lua.create_function(move |_, reason: Option<String>| {
+                let mut cancel = cancel.borrow_mut();
+                if matches!(*cancel, None | Some(SaveDecision::Cancel(_))) {
+                    return Ok(false);
+                }
+                *cancel = Some(SaveDecision::Cancel(reason));
+                cancelled_ev.set("cancelled", true)?;
+                Ok(true)
+            })?,
+        )?;
+        if let Some(buf) = holdable {
+            let hold = Rc::clone(&requested);
+            let shared = Rc::clone(&self.shared);
+            let owner = plugin.map(str::to_owned);
+            ev.set(
+                "hold",
+                self.lua.create_function(move |lua, ()| {
+                    let mut decision = hold.borrow_mut();
+                    if !can_hold || !matches!(*decision, Some(SaveDecision::Proceed)) {
+                        return Ok(None);
+                    }
+                    let slots: LuaTable = lua.globals().get("_rift_slot_events")?;
+                    if !slots.contains_key(slot)? {
+                        return Ok(None);
+                    }
+                    let (hold, request) = SaveHold::new(buf);
+                    let continuation = request.clone();
+                    let shared_resume = Rc::clone(&shared);
+                    let resume = lua.create_function(move |_, ()| {
+                        if !continuation.queue_resume() {
+                            return Ok(false);
+                        }
+                        shared_resume
+                            .borrow_mut()
+                            .mutations
+                            .push(PluginMutation::ResumeSave {
+                                request: continuation.clone(),
+                            });
+                        Ok(true)
+                    })?;
+                    shared
+                        .borrow_mut()
+                        .save_holds
+                        .insert(buf, (owner.clone(), request));
+                    *decision = Some(SaveDecision::Hold(hold));
+                    Ok(Some(resume))
+                })?,
+            )?;
+        }
+
+        let result = self.call_plugin(plugin, Self::AUTO_DISPATCH_BUDGET, || {
+            callback.call::<()>(ev)
+        });
+        let requested = requested.borrow_mut().take().unwrap_or_default();
+        if result.is_ok() && !matches!(requested, SaveDecision::Proceed) {
+            *prior = requested;
+        }
+        result
+    }
 }

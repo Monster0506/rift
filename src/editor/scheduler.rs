@@ -61,6 +61,7 @@ pub(super) struct HeldSave {
     pub(super) path: Option<PathBuf>,
     pub(super) force: bool,
     pub(super) quit: Option<SaveQuit>,
+    pub(super) expires_at: Instant,
 }
 
 pub(super) struct SaveQuit {
@@ -135,7 +136,7 @@ impl Scheduler {
         active_document: DocumentId,
         now: Instant,
     ) -> Option<Instant> {
-        [
+        let deadlines = [
             self.syntax_reparse.next_deadline(),
             self.search_refresh,
             self.git_gutter_diff.deadline(active_document),
@@ -143,8 +144,10 @@ impl Scheduler {
             self.terminal_frame_delay(now).map(|delay| now + delay),
         ]
         .into_iter()
-        .flatten()
-        .min()
+        .flatten();
+        #[cfg(feature = "plugins")]
+        let deadlines = deadlines.chain(self.held_saves.values().map(|save| save.expires_at));
+        deadlines.min()
     }
 
     pub(super) fn forget_document(&mut self, id: DocumentId) {

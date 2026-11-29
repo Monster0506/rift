@@ -1302,8 +1302,8 @@ impl PluginHost {
         // Dispatch to Lua handlers and convert any errors to notifications.
         if let Some(lua) = self.active_lua() {
             let gen = lua.generation();
-            let (errors, decision) = if let EventPayload::BufSavePre { buf, .. } = payload {
-                lua.dispatch_save_pre(payload, *buf)
+            let (errors, decision) = if payload.is_cancelable() {
+                lua.dispatch_decision(payload)
             } else {
                 (lua.dispatch_event(payload), SaveDecision::Proceed)
             };
@@ -1319,6 +1319,23 @@ impl PluginHost {
             return decision;
         }
         SaveDecision::Proceed
+    }
+
+    pub(crate) fn has_handlers(&self, name: &str) -> bool {
+        self.handlers
+            .get(name)
+            .is_some_and(|handlers| !handlers.is_empty())
+            || self.active_lua().is_some_and(|lua| lua.has_handlers(name))
+    }
+
+    pub(crate) fn wants_event(&self, name: &str) -> bool {
+        self.has_handlers(name) || (name == "CursorMoved" && self.has_handlers("CursorHold"))
+    }
+
+    pub(crate) fn skip_event(&self, event: &EventPayload) {
+        if let Some(lua) = self.active_lua() {
+            lua.release_save_holds(event);
+        }
     }
 
     pub(crate) fn take_due_cursor_hold(

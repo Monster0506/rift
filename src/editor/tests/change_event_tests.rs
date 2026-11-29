@@ -199,3 +199,87 @@ fn buffer_open_precedes_close_even_without_a_frame_between_them() {
         [("BufOpen", buf), ("BufClose", buf)]
     );
 }
+
+#[cfg(feature = "plugins")]
+mod cost {
+    use super::*;
+    use crate::mode::Mode;
+
+    fn lua_editor() -> Editor<MockTerminal> {
+        let editor = settled("one\ntwo");
+        editor.plugin_host.mark_lua_used();
+        editor.update_lua_state();
+        editor
+    }
+
+    fn lua(editor: &Editor<MockTerminal>, code: &str) {
+        let error = editor.plugin_host.lua_exec(code);
+        assert!(error.is_none(), "{error:?}");
+    }
+
+    #[test]
+    fn an_event_without_handlers_does_not_sync_editor_state() {
+        let mut editor = lua_editor();
+        lua(&editor, "rift.event.on('BufEnter', function() end)");
+
+        editor.set_mode(Mode::Insert);
+        lua(
+            &editor,
+            "assert(rift.get_mode() == 'normal', rift.get_mode())",
+        );
+
+        lua(
+            &editor,
+            "rift.event.on('ModeChanged', function() _G.seen = rift.get_mode() end)",
+        );
+        editor.set_mode(Mode::Normal);
+        lua(&editor, "assert(_G.seen == 'normal', tostring(_G.seen))");
+    }
+
+    #[test]
+    fn an_event_without_handlers_queues_nothing_for_the_frame() {
+        let mut editor = lua_editor();
+        editor
+            .active_document()
+            .edit(Edit::type_text("x"), EditSource::User)
+            .unwrap();
+        editor.deliver_document_changes();
+        assert!(editor.frame_events.is_empty());
+
+        lua(&editor, "rift.event.on('CursorMoved', function() end)");
+        editor
+            .active_document()
+            .edit(Edit::type_text("y"), EditSource::User)
+            .unwrap();
+        editor.deliver_document_changes();
+        assert_eq!(editor.frame_events.len(), 1);
+    }
+
+    #[test]
+    fn a_cursor_hold_handler_keeps_cursor_moves_tracked() {
+        let mut editor = lua_editor();
+        let far = crate::time::Instant::now() + std::time::Duration::from_secs(3600);
+        let held = |editor: &mut Editor<MockTerminal>| {
+            editor
+                .plugin_host
+                .take_due_cursor_hold(far)
+                .map(|(_, row, col)| (row, col))
+        };
+        editor
+            .active_document()
+            .edit(Edit::type_text("x"), EditSource::User)
+            .unwrap();
+        editor.deliver_document_changes();
+        editor.dispatch_frame_events();
+        assert_eq!(held(&mut editor), Some((0, 0)));
+
+        lua(&editor, "rift.event.on('CursorHold', function() end)");
+        editor
+            .active_document()
+            .edit(Edit::type_text("y"), EditSource::User)
+            .unwrap();
+        editor.deliver_document_changes();
+        editor.dispatch_frame_events();
+        assert_eq!(held(&mut editor), Some((0, 2)));
+    }
+}

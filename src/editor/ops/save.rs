@@ -166,6 +166,8 @@ impl<T: TerminalBackend> Editor<T> {
                             path,
                             force,
                             quit: quit.take(),
+                            expires_at: crate::time::Instant::now()
+                                + crate::plugin::lua_host::HOLD_TIMEOUT,
                         },
                     );
                 }
@@ -185,6 +187,39 @@ impl<T: TerminalBackend> Editor<T> {
         {
             return;
         }
+        self.run_held_save(buf);
+    }
+
+    #[cfg(feature = "plugins")]
+    pub(in crate::editor) fn expire_held_saves(&mut self, now: crate::time::Instant) -> bool {
+        let due: Vec<DocumentId> = self
+            .scheduler
+            .held_saves
+            .iter()
+            .filter(|(_, save)| save.expires_at <= now)
+            .map(|(buf, _)| *buf)
+            .collect();
+        let mut resumed = false;
+        for buf in due {
+            if self
+                .scheduler
+                .held_saves
+                .get(&buf)
+                .is_some_and(|save| save.hold.expire())
+            {
+                self.notify(
+                    NotificationType::Warning,
+                    "save hold timed out; saving without waiting for the plugin".to_string(),
+                );
+                self.run_held_save(buf);
+                resumed = true;
+            }
+        }
+        resumed
+    }
+
+    #[cfg(feature = "plugins")]
+    fn run_held_save(&mut self, buf: DocumentId) {
         let Some(save) = self.scheduler.held_saves.remove(&buf) else {
             return;
         };

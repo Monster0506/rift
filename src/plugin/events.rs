@@ -4,7 +4,7 @@ use crate::document::DocumentId;
 use crate::mode::Mode;
 use crate::plugin::lua_value::lua_int;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, LazyLock, Weak};
 
 const HELD: u8 = 0;
 const READY: u8 = 1;
@@ -39,6 +39,12 @@ impl SaveHold {
     pub(crate) fn activate(&self) -> bool {
         self.0
             .compare_exchange(HELD, READY, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+    }
+
+    pub(crate) fn expire(&self) -> bool {
+        self.0
+            .compare_exchange(READY, QUEUED, Ordering::Relaxed, Ordering::Relaxed)
             .is_ok()
     }
 
@@ -365,9 +371,13 @@ impl EventPayload {
         Ok(t)
     }
 
-    /// Short name used for handler lookup tables.
     #[must_use]
-    pub(super) const fn name(&self) -> &'static str {
+    pub(crate) const fn is_cancelable(&self) -> bool {
+        matches!(self, Self::BufSavePre { .. })
+    }
+
+    #[must_use]
+    pub(crate) const fn name(&self) -> &'static str {
         match self {
             Self::BufOpen { .. } => "BufOpen",
             Self::BufClose { .. } => "BufClose",
@@ -430,47 +440,45 @@ const fn spec(
     }
 }
 
-pub(super) fn event_specs() -> Vec<EventSpec> {
+static SPECS: LazyLock<Vec<EventSpec>> = LazyLock::new(build_specs);
+
+fn build_specs() -> Vec<EventSpec> {
     let mut specs = vec![
         spec("BufOpen", "coalesced", &["buf", "path", "filetype"]),
-        spec("BufClose", "immediate", &["buf"]),
-        spec("BufEnter", "immediate", &["buf"]),
-        spec("BufLeave", "immediate", &["buf"]),
+        spec("BufClose", "sync", &["buf"]),
+        spec("BufEnter", "sync", &["buf"]),
+        spec("BufLeave", "sync", &["buf"]),
         EventSpec {
             cancelable: true,
             holdable: true,
-            ..spec("BufSavePre", "decision", &["buf", "path"])
+            ..spec("BufSavePre", "sync", &["buf", "path"])
         },
-        spec("BufSavePost", "immediate", &["buf", "path"]),
-        spec("BufReload", "immediate", &["buf"]),
+        spec("BufSavePost", "sync", &["buf", "path"]),
+        spec("BufReload", "sync", &["buf"]),
         spec("TextChangedCoarse", "coalesced", &["buf"]),
         spec("SearchChanged", "coalesced", &["buf"]),
         spec("TextYank", "coalesced", &["buf"]),
-        spec("OptionSet", "immediate", &["name", "buf"]),
+        spec("OptionSet", "sync", &["name", "buf"]),
         spec("SelectionChanged", "coalesced", &["buf"]),
         spec("CursorMoved", "coalesced", &["buf", "row", "col"]),
-        spec("CursorHold", "immediate", &["buf", "row", "col"]),
-        spec("ModeChanged", "immediate", &["from", "to"]),
-        spec("EditorStart", "immediate", &[]),
-        spec("EditorQuit", "immediate", &[]),
+        spec("CursorHold", "sync", &["buf", "row", "col"]),
+        spec("ModeChanged", "sync", &["from", "to"]),
+        spec("EditorStart", "sync", &[]),
+        spec("EditorQuit", "sync", &[]),
         spec("WindowResized", "coalesced", &["rows", "cols"]),
-        spec("WinEnter", "immediate", &["win", "buf"]),
-        spec("WinLeave", "immediate", &["win", "buf"]),
-        spec("WinNew", "immediate", &["win", "buf"]),
-        spec("WinClosed", "immediate", &["win", "buf"]),
-        spec("WinMoved", "immediate", &["win"]),
-        spec("WinSwapped", "immediate", &["win1", "win2"]),
+        spec("WinEnter", "sync", &["win", "buf"]),
+        spec("WinLeave", "sync", &["win", "buf"]),
+        spec("WinNew", "sync", &["win", "buf"]),
+        spec("WinClosed", "sync", &["win", "buf"]),
+        spec("WinMoved", "sync", &["win"]),
+        spec("WinSwapped", "sync", &["win1", "win2"]),
     ];
     #[cfg(feature = "treesitter")]
     specs.push(spec("SyntaxUpdated", "coalesced", &["buf", "lang"]));
     #[cfg(feature = "lsp")]
     specs.extend([
-        spec(
-            "LspServerConnected",
-            "immediate",
-            &["language", "server_name"],
-        ),
-        spec("LspServerReady", "immediate", &["language", "server_name"]),
+        spec("LspServerConnected", "sync", &["language", "server_name"]),
+        spec("LspServerReady", "sync", &["language", "server_name"]),
         spec("LspProgress", "coalesced", &["language", "server_name"]),
         spec(
             "LspDiagnosticsChanged",
@@ -481,6 +489,10 @@ pub(super) fn event_specs() -> Vec<EventSpec> {
     specs
 }
 
+pub(super) fn event_specs() -> &'static [EventSpec] {
+    &SPECS
+}
+
 pub(super) fn event_spec(name: &str) -> Option<EventSpec> {
-    event_specs().into_iter().find(|spec| spec.name == name)
+    event_specs().iter().find(|spec| spec.name == name).copied()
 }

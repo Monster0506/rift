@@ -704,6 +704,41 @@ mod save_pre {
             .any(|notification| { notification.message.contains("failed pre-save hook") }));
         lua(&editor, "assert(_G.post and not _G.resume())");
     }
+
+    #[test]
+    fn hold_that_is_never_resumed_saves_when_the_timeout_passes() {
+        let (_dir, path, mut editor) = editable_file();
+        lua(
+            &editor,
+            "rift.on('BufSavePre', function(ev)
+               _G.resume = assert(ev.hold())
+               rift.append_lines({ 'hook edit' })
+             end)
+             rift.on('BufSavePost', function() _G.post = true end)",
+        );
+
+        editor.execute_command_line("w");
+        drain_jobs(&mut editor);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "original\n");
+
+        let deadline = editor
+            .scheduler
+            .held_saves
+            .values()
+            .map(|save| save.expires_at)
+            .min()
+            .expect("a held save has a deadline");
+        assert!(deadline > crate::time::Instant::now() + std::time::Duration::from_millis(2500));
+        assert!(!editor.expire_held_saves(deadline - std::time::Duration::from_millis(1)));
+
+        assert!(editor.expire_held_saves(deadline));
+        drain_jobs(&mut editor);
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("hook edit"));
+        lua(&editor, "assert(_G.post and not _G.resume())");
+        assert!(!editor.expire_held_saves(deadline));
+    }
 }
 
 #[test]
