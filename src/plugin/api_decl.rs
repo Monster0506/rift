@@ -1,6 +1,10 @@
 use std::fmt::Write as _;
 
 pub(crate) const API: &[(&str, &str)] = &[
+    ("action.del", "Rust"),
+    ("action.list", "Rust"),
+    ("action.register", "Rust"),
+    ("action.run", "Rust"),
     ("add_package_path", "Rust"),
     ("annotations.add", "Rust"),
     ("annotations.at", "Rust"),
@@ -26,6 +30,9 @@ pub(crate) const API: &[(&str, &str)] = &[
     ("center_on_line", "Rust"),
     ("close_buf", "Rust"),
     ("close_float", "Rust"),
+    ("cmd.list", "Rust"),
+    ("cmd.register", "Rust"),
+    ("cmd.run", "Rust"),
     ("create_buffer", "Rust"),
     ("create_scratch_buf", "Rust"),
     ("current_buf", "Rust"),
@@ -99,6 +106,8 @@ pub(crate) const API: &[(&str, &str)] = &[
     ("lsp.rename", "Rust"),
     ("lsp.rename_dialog", "Rust"),
     ("map", "Rust"),
+    ("map.del", "Rust"),
+    ("map.set", "Rust"),
     ("map_buffer_kind", "Rust"),
     ("notify", "Rust"),
     ("off", "Rust"),

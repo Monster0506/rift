@@ -1016,6 +1016,7 @@ impl LuaHost {
         windows_api::register(&lua, &api, &shared)?;
         options_api::register(&lua, &api, &shared)?;
         events_api::register(&lua, &api, &shared)?;
+        actions_api::register(&lua, &api, &shared)?;
         Self::register_filetypes(&lua, &api, &shared)?;
         #[cfg(feature = "lsp")]
         Self::register_lsp(&lua, &api, &shared)?;
@@ -1968,6 +1969,17 @@ impl LuaHost {
         true
     }
 
+    fn action_context(&self) -> LuaResult<LuaTable> {
+        let ctx = self.lua.create_table()?;
+        ctx.set("args", self.lua.create_table()?)?;
+        let shared = self.shared.borrow();
+        ctx.set("mode", shared.mode.as_str())?;
+        if let Ok(id) = u64::try_from(shared.buf_id) {
+            ctx.set("buf", handles_api::buf_value(&self.lua, id)?)?;
+        }
+        Ok(ctx)
+    }
+
     /// Execute a plugin command registered via `rift.register_command`.
     /// Returns `true` if a handler was found and called.
     #[must_use]
@@ -2034,8 +2046,11 @@ impl LuaHost {
             Ok(f) => f,
             Err(_) => return false,
         };
+        let Ok(ctx) = self.action_context() else {
+            return false;
+        };
         if let Err(e) = self.call_plugin(plugin.as_deref(), Self::USER_CALL_BUDGET, || {
-            handler.call::<()>(())
+            handler.call::<()>(ctx)
         }) {
             self.report_error(plugin.as_deref(), id, &e);
         }
@@ -2198,6 +2213,9 @@ mod options_api;
 
 #[path = "lua_events.rs"]
 mod events_api;
+
+#[path = "lua_actions.rs"]
+mod actions_api;
 
 #[path = "lua_jobs.rs"]
 mod jobs_api;

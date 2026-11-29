@@ -2541,6 +2541,326 @@ fn test_save_pre_cancel_records_a_reason_and_later_handlers_see_the_flag() {
     assert!(host.exec("assert(_G.seen == true)").is_none());
 }
 
+fn load_result(host: &LuaHost, file: &str, src: &str) -> Option<String> {
+    let dir = tempfile::tempdir().expect("tempdir failed");
+    let path = dir.path().join(file);
+    std::fs::write(&path, src).expect("write failed");
+    host.load_file(&path)
+}
+
+fn mapped(host: &LuaHost) -> Vec<(String, String, String)> {
+    host.drain_mutations()
+        .into_iter()
+        .filter_map(|m| match m {
+            PluginMutation::MapKey { mode, keys, action } => Some((mode, keys, action)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn exec_actions(host: &LuaHost) -> usize {
+    host.drain_mutations()
+        .iter()
+        .filter(|m| matches!(m, PluginMutation::ExecAction(_)))
+        .count()
+}
+
+#[test]
+fn test_map_set_queues_one_mapping_per_mode() {
+    let host = make_host();
+    assert!(host
+        .exec("rift.map.set({'n', 'i'}, 'zq', 'editor:save')")
+        .is_none());
+    let expected = |mode: &str| {
+        (
+            mode.to_string(),
+            "zq".to_string(),
+            "editor:save".to_string(),
+        )
+    };
+    assert_eq!(mapped(&host), vec![expected("n"), expected("i")]);
+}
+
+#[test]
+fn test_map_set_rejects_bad_modes_keys_values_and_options() {
+    let host = make_host();
+    for (call, expected) in [
+        ("rift.map.set('zz', 'zq', 'editor:save')", "unknown mode"),
+        ("rift.map.set({}, 'zq', 'editor:save')", "must not be empty"),
+        (
+            "rift.map.set('n', '', 'editor:save')",
+            "invalid key sequence",
+        ),
+        ("rift.map.set('n', 'zq', 42)", "action id or a function"),
+        (
+            "rift.map.set('n', 'zq', 'editor:save', { expr = true })",
+            "not supported yet",
+        ),
+        (
+            "rift.map.set('n', 'zq', 'editor:save', { bogus = 1 })",
+            "unknown map option",
+        ),
+    ] {
+        let error = host
+            .exec(call)
+            .unwrap_or_else(|| panic!("{call} should fail"));
+        assert!(error.contains(expected), "{call}: {error}");
+    }
+    assert!(host
+        .exec("rift.map.set('n', 'zq', 'editor:nosuch')")
+        .is_some());
+    assert!(host.drain_mutations().is_empty());
+}
+
+#[test]
+fn test_map_set_function_rhs_registers_an_anonymous_action() {
+    let host = make_host();
+    assert!(host
+        .exec("rift.map.set('n', 'zq', function() _G.ran = true end)")
+        .is_none());
+    let maps = mapped(&host);
+    let id = maps[0].2.strip_prefix("plugin:").expect("plugin action");
+    assert!(host.execute_action(id));
+    assert!(host.exec("assert(_G.ran == true)").is_none());
+}
+
+#[test]
+fn test_map_del_only_removes_the_callers_own_mappings() {
+    let host = make_host();
+    let alpha = "rift.map.set('n', 'zq', 'editor:save')\n\
+                 rift.action.register{ id = 'alpha.drop', run = function() rift.map.del('n', 'zq') end }";
+    assert!(load_result(&host, "alpha.lua", alpha).is_none());
+    let error = load_result(&host, "beta.lua", "rift.map.del('n', 'zq')").expect("beta must fail");
+    assert!(error.contains("no mapping of yours"), "{error}");
+    let _ = host.drain_mutations();
+    assert!(host.execute_action("alpha.drop"));
+    assert!(host.drain_mutations().iter().any(
+        |m| matches!(m, PluginMutation::UnmapKey { mode, keys } if mode == "n" && keys == "zq")
+    ));
+    assert!(host.execute_action("alpha.drop"));
+    assert!(host.exec("rift.map.del('n', 'zq')").is_none());
+}
+
+#[test]
+fn test_map_set_kind_queues_a_buffer_kind_mapping() {
+    let host = make_host();
+    assert!(host
+        .exec("rift.map.set('n', 'q', 'editor:save', { kind = 'tree' })")
+        .is_none());
+    assert!(host.drain_mutations().iter().any(|m| matches!(
+        m,
+        PluginMutation::MapKeyKind { kind, keys, .. } if kind == "tree" && keys == "q"
+    )));
+}
+
+#[test]
+fn test_the_flat_map_function_still_works_through_the_callable_table() {
+    let host = make_host();
+    assert!(host.exec("rift.map('n', 'zq', 'editor:save')").is_none());
+    assert_eq!(mapped(&host).len(), 1);
+}
+
+#[test]
+fn test_action_register_requires_the_owner_prefix() {
+    let host = make_host();
+    let error = load_result(
+        &host,
+        "alpha.lua",
+        "rift.action.register{ id = 'other.go', run = function() end }",
+    )
+    .expect("prefix mismatch must fail");
+    assert!(error.contains("must start with \"alpha.\""), "{error}");
+    assert!(load_result(
+        &host,
+        "beta.lua",
+        "rift.action.register{ id = 'beta.go', run = function() end }"
+    )
+    .is_none());
+    assert!(host
+        .exec("rift.action.register{ id = 'user.go', run = function() end }")
+        .is_none());
+    let error = host
+        .exec("rift.action.register{ id = 'beta.go', run = function() end }")
+        .expect("user cannot claim a plugin prefix");
+    assert!(error.contains("must start with \"user.\""), "{error}");
+}
+
+#[test]
+fn test_action_register_rejects_bad_specs() {
+    let host = make_host();
+    for (spec, expected) in [
+        ("{ run = f }", "needs an id"),
+        ("{ id = 'user.a' }", "needs a run function"),
+        (
+            "{ id = 'user.a', run = f, bogus = 1 }",
+            "unknown action field",
+        ),
+        (
+            "{ id = 'user.a', run = f, touches = {'x'} }",
+            "not supported yet",
+        ),
+        (
+            "{ id = 'user.a', run = f, kind = 'motion' }",
+            "not supported yet",
+        ),
+        ("{ id = 'user.', run = f }", "must start with"),
+        (
+            "{ id = 'user.a', run = f, command = { name = 'A', bang = true } }",
+            "not supported yet",
+        ),
+        (
+            "{ id = 'user.a', run = f, command = { name = 'A', nargs = 'x' } }",
+            "invalid nargs",
+        ),
+        (
+            "{ id = 'user.a', run = f, command = { name = 'A', complete = 'color' } }",
+            "not supported yet",
+        ),
+    ] {
+        let call = format!("local f = function() end; rift.action.register{spec}");
+        let error = host
+            .exec(&call)
+            .unwrap_or_else(|| panic!("{call} should fail"));
+        assert!(error.contains(expected), "{call}: {error}");
+    }
+    assert!(host
+        .exec("assert(#rift.action.list('user.') == 0)")
+        .is_none());
+}
+
+#[test]
+fn test_action_run_receives_a_context_and_registers_commands_and_keys() {
+    let host = make_host();
+    let spec = "rift.action.register{ id = 'user.hello', desc = 'say hi',\n\
+        run = function(ctx) _G.args = ctx.args; _G.mode = ctx.mode end,\n\
+        command = { name = 'Hello', nargs = '*' },\n\
+        keys = { { modes = 'n', keys = 'zh' } } }";
+    assert!(host.exec(spec).is_none());
+    assert_eq!(
+        mapped(&host),
+        vec![(
+            "n".to_string(),
+            "zh".to_string(),
+            "plugin:user.hello".to_string()
+        )]
+    );
+    assert!(host.execute_command("Hello", &["a".to_string()]));
+    assert!(host.exec("assert(_G.args[1] == 'a')").is_none());
+    assert!(host.execute_action("user.hello"));
+    assert!(host
+        .exec("assert(#_G.args == 0 and _G.mode == 'normal')")
+        .is_none());
+}
+
+#[test]
+fn test_action_run_queues_builtin_and_plugin_actions_and_rejects_the_rest() {
+    let host = make_host();
+    assert!(host.exec("rift.action.run('editor:save')").is_none());
+    assert_eq!(exec_actions(&host), 1);
+    assert!(host
+        .exec("rift.action.register{ id = 'user.x', run = function() end }")
+        .is_none());
+    assert!(host.exec("rift.action.run('user.x')").is_none());
+    assert_eq!(exec_actions(&host), 1);
+    assert!(host.exec("rift.action.run('no.such')").is_some());
+    let error = host
+        .exec("rift.action.run('editor:save', nil, function() end)")
+        .expect("callbacks are unsupported");
+    assert!(error.contains("not supported yet"), "{error}");
+    let error = host
+        .exec("rift.action.run('editor:save', {{}})")
+        .expect("table arguments are invalid");
+    assert!(error.contains("strings or numbers"), "{error}");
+    assert_eq!(exec_actions(&host), 0);
+}
+
+#[test]
+fn test_action_list_filters_by_prefix_and_includes_plugin_actions() {
+    let host = make_host();
+    assert!(host
+        .exec("rift.action.register{ id = 'user.b', desc = 'second', run = function() end }")
+        .is_none());
+    assert!(host
+        .exec("rift.action.register{ id = 'user.a', desc = 'first', run = function() end }")
+        .is_none());
+    let check = "local rows = rift.action.list('user.')\n\
+        assert(#rows == 2)\n\
+        assert(rows[1].id == 'user.a' and rows[1].description == 'first')\n\
+        assert(rows[2].id == 'user.b')\n\
+        assert(#rift.action.list('editor:') > 0)\n\
+        for _, row in ipairs(rift.action.list('editor:')) do\n\
+          assert(row.id:sub(1, 7) == 'editor:')\n\
+        end";
+    assert!(host.exec(check).is_none());
+}
+
+#[test]
+fn test_action_del_is_limited_to_the_owner() {
+    let host = make_host();
+    assert!(load_result(
+        &host,
+        "alpha.lua",
+        "rift.action.register{ id = 'alpha.x', run = function() end }"
+    )
+    .is_none());
+    let error = load_result(&host, "beta.lua", "rift.action.del('alpha.x')")
+        .expect("beta must not delete alpha's action");
+    assert!(error.contains("belongs to alpha"), "{error}");
+    assert!(host.exec("rift.action.del('alpha.x')").is_none());
+    let error = host
+        .exec("rift.action.del('alpha.x')")
+        .expect("deleting twice must fail");
+    assert!(error.contains("no registered action"), "{error}");
+    assert!(!host.execute_action("alpha.x"));
+}
+
+#[test]
+fn test_cmd_register_list_and_run() {
+    let host = make_host();
+    assert!(host
+        .exec("rift.cmd.register('Greet', function(ctx) _G.who = ctx.args[1] end, { desc = 'hi' })")
+        .is_none());
+    assert!(host.execute_command("Greet", &["bob".to_string()]));
+    assert!(host.exec("assert(_G.who == 'bob')").is_none());
+    let check = "local found\n\
+        for _, row in ipairs(rift.cmd.list()) do\n\
+          if row.name == 'Greet' then found = row end\n\
+        end\n\
+        assert(found and found.description == 'hi')";
+    assert!(host.exec(check).is_none());
+    assert!(host.exec("rift.cmd.run('write')").is_none());
+    assert_eq!(exec_actions(&host), 1);
+    for (call, expected) in [
+        ("rift.cmd.run('write', function() end)", "not supported yet"),
+        (
+            "rift.cmd.register('a b', function() end)",
+            "invalid command name",
+        ),
+        (
+            "rift.cmd.register('X', function() end, { bang = true })",
+            "not supported yet",
+        ),
+        (
+            "rift.cmd.register('X', function() end, { bogus = 1 })",
+            "unknown command option",
+        ),
+    ] {
+        let error = host
+            .exec(call)
+            .unwrap_or_else(|| panic!("{call} should fail"));
+        assert!(error.contains(expected), "{call}: {error}");
+    }
+}
+
+#[test]
+fn test_cmd_register_rejects_a_name_owned_by_another_plugin() {
+    let host = make_host();
+    let register = "rift.cmd.register('Shared', function() end)";
+    assert!(load_result(&host, "alpha.lua", register).is_none());
+    let error = load_result(&host, "beta.lua", register).expect("beta must fail");
+    assert!(error.contains("already registered by alpha"), "{error}");
+}
+
 const SURFACE_WALK: &str = r#"
 local out = {}
 local function walk(t, prefix, depth)
