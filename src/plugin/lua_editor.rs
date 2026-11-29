@@ -374,6 +374,8 @@ impl LuaHost {
                 let buf = opts_target(&sh, opts.as_ref())?;
                 sh.borrow_mut().mutations.push(PluginMutation::SaveBuffer {
                     buf: DocumentId::new(buf),
+                    force: false,
+                    path: None,
                 });
                 Ok(())
             })?;

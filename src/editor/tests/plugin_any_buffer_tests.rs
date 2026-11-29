@@ -931,3 +931,138 @@ fn buffer_undo_works_on_a_background_buffer() {
 
     assert_eq!(text(&editor, first), "alpha\nbeta");
 }
+
+fn file_buffer(content: &str) -> (tempfile::TempDir, Editor<MockTerminal>, u64) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sugar.txt");
+    std::fs::write(&path, content).unwrap();
+    let mut editor = create_editor();
+    open_and_load(&mut editor, &path);
+    editor.plugin_host.mark_lua_used();
+    editor.update_lua_state();
+    let id = editor.active_document_id().get();
+    (dir, editor, id)
+}
+
+#[test]
+fn buffer_line_and_set_lines_replace_insert_and_delete_rows() {
+    let (_dir, mut editor, id) = file_buffer("alpha\nbeta\ngamma");
+    lua_ok(
+        &editor,
+        &format!(
+            "local b = rift.buf({id})
+             assert(b:line(2) == 'beta')
+             assert(b:line() == 'alpha')
+             b:set_lines(2, 2, {{ 'BETA', 'beta2' }})
+             assert(b:line(3) == 'beta2')
+             b:set_lines(1, 0, {{ 'zero' }})
+             assert(b:line(1) == 'zero' and b:line(2) == 'alpha')
+             b:set_lines(1, 1, {{}})
+             assert(b:line(1) == 'alpha')
+             b:set_lines(-1, -1, {{}})
+             assert(b:text() == 'alpha\\nBETA\\nbeta2')"
+        ),
+    );
+    sync(&mut editor);
+    assert_eq!(text(&editor, id), "alpha\nBETA\nbeta2");
+}
+
+#[test]
+fn buffer_set_lines_rejects_out_of_range_rows() {
+    let (_dir, editor, id) = file_buffer("alpha\nbeta");
+    lua_ok(
+        &editor,
+        &format!(
+            "local b = rift.buf({id})
+             for _, args in ipairs({{ {{ 0, 1 }}, {{ 1, 9 }}, {{ 4, 3 }}, {{ 3, 2 }} }}) do
+               local ok, err = pcall(function() b:set_lines(args[1], args[2], {{ 'x' }}) end)
+               assert(not ok and tostring(err):find('out of range'), tostring(err))
+             end
+             assert(b:text() == 'alpha\\nbeta')"
+        ),
+    );
+}
+
+#[test]
+fn buffer_append_keeps_the_final_newline_state() {
+    let (_dir, mut editor, id) = file_buffer("alpha\nbeta");
+    lua_ok(
+        &editor,
+        &format!("rift.buf({id}):append({{ 'gamma', 'delta' }})"),
+    );
+    sync(&mut editor);
+    assert_eq!(text(&editor, id), "alpha\nbeta\ngamma\ndelta");
+
+    let (_dir, mut editor, id) = file_buffer("alpha\nbeta\n");
+    lua_ok(&editor, &format!("rift.buf({id}):append({{ 'gamma' }})"));
+    sync(&mut editor);
+    assert_eq!(text(&editor, id), "alpha\nbeta\ngamma\n");
+}
+
+#[test]
+fn buffer_insert_and_delete_edit_by_position() {
+    let (_dir, mut editor, id) = file_buffer("alpha\nbeta");
+    lua_ok(
+        &editor,
+        &format!(
+            "local b = rift.buf({id})
+             local e = b:insert({{ row = 2, col = 4 }}, '!!')
+             assert(e.row == 2 and e.col == 6)
+             b:delete({{ start = {{ row = 1, col = 0 }}, stop = {{ row = 1, col = 2 }} }})
+             assert(b:text() == 'pha\\nbeta!!')"
+        ),
+    );
+    sync(&mut editor);
+    assert_eq!(text(&editor, id), "pha\nbeta!!");
+}
+
+#[test]
+fn buffer_word_at_returns_the_word_and_its_byte_range() {
+    let (_dir, editor, id) = file_buffer("alpha  beta_1\n");
+    lua_ok(
+        &editor,
+        &format!(
+            "local b = rift.buf({id})
+             local word, range = b:word_at({{ row = 1, col = 9 }})
+             assert(word == 'beta_1', tostring(word))
+             assert(range.start.col == 7 and range.stop.col == 13 and range.start.row == 1)
+             assert(b:word_at() == 'alpha')
+             assert(b:word_at({{ row = 1, col = 5 }}) == nil)
+             assert(b:word_at({{ row = 1, col = 13 }}) == 'beta_1')
+             local ok = pcall(function() return b:word_at({{ row = 1, col = 99 }}) end)
+             assert(not ok)
+             local ok2 = pcall(function() return b:word_at({{ row = 5, col = 0 }}) end)
+             assert(not ok2)"
+        ),
+    );
+}
+
+#[test]
+fn buffer_opt_reads_and_writes_one_buffer_only() {
+    let (_dir, mut editor, first, second) = background_file();
+    lua_ok(
+        &editor,
+        &format!(
+            "local a, b = rift.buf({first}), rift.buf({second})
+             a:set_opt('tabwidth', 7)
+             assert(a:opt('tabwidth') == 7)
+             assert(b:opt('tabwidth') ~= 7)"
+        ),
+    );
+    sync(&mut editor);
+    assert_eq!(doc(&editor, first).options().tab_width(), 7);
+    assert_ne!(doc(&editor, second).options().tab_width(), 7);
+}
+
+#[test]
+fn buffer_show_makes_a_background_buffer_active() {
+    let (_dir, mut editor, first, second) = background_file();
+    assert_eq!(editor.active_document_id().get(), second);
+    lua_ok(&editor, &format!("rift.buf({first}):show()"));
+    sync(&mut editor);
+    assert_eq!(editor.active_document_id().get(), first);
+    lua_ok(
+        &editor,
+        &format!("assert(not pcall(function() rift.buf({second}):show(9999) end))"),
+    );
+}

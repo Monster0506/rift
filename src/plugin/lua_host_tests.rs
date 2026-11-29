@@ -2861,6 +2861,83 @@ fn test_cmd_register_rejects_a_name_owned_by_another_plugin() {
     assert!(error.contains("already registered by alpha"), "{error}");
 }
 
+#[test]
+fn test_buffer_save_queues_force_and_path() {
+    let host = make_host();
+    open_bufs(&host, &[1]);
+    assert!(host.exec("rift.buf(1):save()").is_none());
+    assert!(host
+        .exec("rift.buf(1):save({ force = true, path = 'out.txt' })")
+        .is_none());
+    let saves: Vec<(bool, Option<String>)> = host
+        .drain_mutations()
+        .into_iter()
+        .filter_map(|m| match m {
+            PluginMutation::SaveBuffer { force, path, .. } => Some((force, path)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        saves,
+        vec![(false, None), (true, Some("out.txt".to_string()))]
+    );
+}
+
+#[test]
+fn test_buffer_save_and_reload_reject_bad_options_and_callbacks() {
+    let host = make_host();
+    open_bufs(&host, &[1]);
+    for (call, expected) in [
+        ("rift.buf(1):save({ no_hooks = true })", "not supported yet"),
+        ("rift.buf(1):save({ bogus = 1 })", "unknown b:save option"),
+        ("rift.buf(1):save(nil, function() end)", "not supported yet"),
+        (
+            "rift.buf(1):reload({ path = 'x' })",
+            "unknown b:reload option",
+        ),
+        (
+            "rift.buf(1):reload(nil, function() end)",
+            "not supported yet",
+        ),
+    ] {
+        let error = host
+            .exec(call)
+            .unwrap_or_else(|| panic!("{call} should fail"));
+        assert!(error.contains(expected), "{call}: {error}");
+    }
+    assert!(host.drain_mutations().is_empty());
+}
+
+#[test]
+fn test_buffer_reload_queues_force() {
+    let host = make_host();
+    open_bufs(&host, &[1]);
+    assert!(host.exec("rift.buf(1):reload({ force = true })").is_none());
+    assert!(host
+        .drain_mutations()
+        .iter()
+        .any(|m| matches!(m, PluginMutation::ReloadBuffer { force: true, .. })));
+}
+
+#[test]
+fn test_buffer_file_methods_raise_on_a_closed_buffer() {
+    let host = make_host();
+    open_bufs(&host, &[1]);
+    assert!(host.exec("_G.b = rift.buf(1)").is_none());
+    host.update_state(StateUpdate {
+        buf_id: 2,
+        bufs: Some(vec![(2, BufUpdate::default())]),
+        ..Default::default()
+    });
+    let _ = host.drain_mutations();
+    for call in ["_G.b:save()", "_G.b:reload()", "_G.b:show()"] {
+        let error = host
+            .exec(call)
+            .unwrap_or_else(|| panic!("{call} should fail"));
+        assert!(error.contains("closed"), "{call}: {error}");
+    }
+}
+
 const SURFACE_WALK: &str = r#"
 local out = {}
 local function walk(t, prefix, depth)

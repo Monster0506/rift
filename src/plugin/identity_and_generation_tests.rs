@@ -99,6 +99,8 @@ fn discard_mutations_for_generation_explicitly() {
     host.queue_mutation_with_origin(
         PluginMutation::SaveBuffer {
             buf: DocumentId::new(1),
+            force: false,
+            path: None,
         },
         gen2,
     );

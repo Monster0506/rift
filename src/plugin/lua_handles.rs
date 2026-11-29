@@ -22,96 +22,160 @@ impl mlua::UserData for BufHandle {
     }
 
     fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method("is_valid", |lua, this, ()| is_open(lua, this.id));
-        methods.add_method("info", |lua, this, ()| info(lua, this.id));
-        methods.add_method(
-            "lines",
-            |lua, this, (first, last): (Option<i64>, Option<i64>)| lines(lua, this.id, first, last),
-        );
-        methods.add_method("var", |lua, this, key: String| var(lua, this.id, &key));
-        methods.add_method("set_var", |lua, this, (key, value): (String, LuaValue)| {
-            set_var(lua, this.id, key, &value)
-        });
-        methods.add_method(
-            "undo",
-            |lua, this, (count, callback): (Option<i64>, Option<LuaFunction>)| {
-                step_history(lua, this.id, count, callback.as_ref(), false)
-            },
-        );
-        methods.add_method(
-            "redo",
-            |lua, this, (count, callback): (Option<i64>, Option<LuaFunction>)| {
-                step_history(lua, this.id, count, callback.as_ref(), true)
-            },
-        );
-        methods.add_method("undo_break", |lua, this, ()| {
-            queue_history(
-                lua,
-                this.id,
-                PluginMutation::UndoBreak {
-                    buf: DocumentId::new(this.id),
-                },
-                false,
-            )
-        });
-        methods.add_method(
-            "undo_goto",
-            |lua, this, (seq, callback): (i64, Option<LuaFunction>)| {
-                if callback.is_some() {
-                    return Err(LuaError::RuntimeError(
-                        "b:undo_goto callbacks are not supported yet".into(),
-                    ));
-                }
-                let seq = u64::try_from(seq)
-                    .map_err(|_| LuaError::RuntimeError("sequence out of range".into()))?;
-                queue_history(
-                    lua,
-                    this.id,
-                    PluginMutation::UndoGoto {
-                        buf: DocumentId::new(this.id),
-                        seq,
-                    },
-                    true,
-                )
-            },
-        );
-        methods.add_method("undo_join", |lua, this, ()| {
-            unsupported(lua, this.id, "b:undo_join")
-        });
-        methods.add_method("undo_tree", |lua, this, _callback: Option<LuaFunction>| {
-            unsupported(lua, this.id, "b:undo_tree")
-        });
-        methods.add_method("text", |lua, this, range: Option<LuaTable>| {
-            text(lua, this.id, range.as_ref())
-        });
-        methods.add_method(
-            "set_text",
-            |lua, this, (range, text): (LuaTable, String)| set_text(lua, this.id, range, text),
-        );
-        methods.add_method("apply_edits", |lua, this, edits: LuaTable| {
-            apply_edits(lua, this.id, &edits)
-        });
-        methods.add_method("selection", |lua, this, ()| selection(lua, this.id));
-        methods.add_method("selection_text", |lua, this, ()| {
-            selection_text(lua, this.id)
-        });
-        methods.add_method("set_selection", |lua, this, regions: LuaTable| {
-            set_selection(lua, this.id, &regions)
-        });
-        methods.add_method("offset", |lua, this, pos: LuaTable| {
-            byte_offset(lua, this.id, &pos)
-        });
-        methods.add_method("pos", |lua, this, offset: i64| pos_at(lua, this.id, offset));
-        methods.add_method(
-            "close",
-            |lua, this, (opts, callback): (Option<LuaTable>, Option<LuaFunction>)| {
-                close(lua, this.id, opts, callback.as_ref())
-            },
-        );
+        add_read_methods(methods);
+        add_history_methods(methods);
+        add_text_methods(methods);
+        add_line_methods(methods);
+        add_file_methods(methods);
         methods.add_meta_method(LuaMetaMethod::ToString, |_, this, ()| {
             Ok(format!("buf:{}", this.id))
         });
     }
+}
+
+fn add_read_methods<M: mlua::UserDataMethods<BufHandle>>(methods: &mut M) {
+    methods.add_method("is_valid", |lua, this, ()| is_open(lua, this.id));
+    methods.add_method("info", |lua, this, ()| info(lua, this.id));
+    methods.add_method(
+        "lines",
+        |lua, this, (first, last): (Option<i64>, Option<i64>)| lines(lua, this.id, first, last),
+    );
+    methods.add_method("var", |lua, this, key: String| var(lua, this.id, &key));
+    methods.add_method("set_var", |lua, this, (key, value): (String, LuaValue)| {
+        set_var(lua, this.id, key, &value)
+    });
+}
+
+fn add_history_methods<M: mlua::UserDataMethods<BufHandle>>(methods: &mut M) {
+    methods.add_method(
+        "undo",
+        |lua, this, (count, callback): (Option<i64>, Option<LuaFunction>)| {
+            step_history(lua, this.id, count, callback.as_ref(), false)
+        },
+    );
+    methods.add_method(
+        "redo",
+        |lua, this, (count, callback): (Option<i64>, Option<LuaFunction>)| {
+            step_history(lua, this.id, count, callback.as_ref(), true)
+        },
+    );
+    methods.add_method("undo_break", |lua, this, ()| {
+        queue_history(
+            lua,
+            this.id,
+            PluginMutation::UndoBreak {
+                buf: DocumentId::new(this.id),
+            },
+            false,
+        )
+    });
+    methods.add_method(
+        "undo_goto",
+        |lua, this, (seq, callback): (i64, Option<LuaFunction>)| {
+            if callback.is_some() {
+                return Err(LuaError::RuntimeError(
+                    "b:undo_goto callbacks are not supported yet".into(),
+                ));
+            }
+            let seq = u64::try_from(seq)
+                .map_err(|_| LuaError::RuntimeError("sequence out of range".into()))?;
+            queue_history(
+                lua,
+                this.id,
+                PluginMutation::UndoGoto {
+                    buf: DocumentId::new(this.id),
+                    seq,
+                },
+                true,
+            )
+        },
+    );
+    methods.add_method("undo_join", |lua, this, ()| {
+        unsupported(lua, this.id, "b:undo_join")
+    });
+    methods.add_method("undo_tree", |lua, this, _callback: Option<LuaFunction>| {
+        unsupported(lua, this.id, "b:undo_tree")
+    });
+}
+
+fn add_text_methods<M: mlua::UserDataMethods<BufHandle>>(methods: &mut M) {
+    methods.add_method("text", |lua, this, range: Option<LuaTable>| {
+        text(lua, this.id, range.as_ref())
+    });
+    methods.add_method(
+        "set_text",
+        |lua, this, (range, text): (LuaTable, String)| set_text(lua, this.id, range, text),
+    );
+    methods.add_method("apply_edits", |lua, this, edits: LuaTable| {
+        apply_edits(lua, this.id, &edits)
+    });
+    methods.add_method("selection", |lua, this, ()| selection(lua, this.id));
+    methods.add_method("selection_text", |lua, this, ()| {
+        selection_text(lua, this.id)
+    });
+    methods.add_method("set_selection", |lua, this, regions: LuaTable| {
+        set_selection(lua, this.id, &regions)
+    });
+    methods.add_method("offset", |lua, this, pos: LuaTable| {
+        byte_offset(lua, this.id, &pos)
+    });
+    methods.add_method("pos", |lua, this, offset: i64| pos_at(lua, this.id, offset));
+    methods.add_method(
+        "close",
+        |lua, this, (opts, callback): (Option<LuaTable>, Option<LuaFunction>)| {
+            close(lua, this.id, opts, callback.as_ref())
+        },
+    );
+}
+
+fn add_line_methods<M: mlua::UserDataMethods<BufHandle>>(methods: &mut M) {
+    methods.add_method("line", |lua, this, row: Option<i64>| {
+        line(lua, this.id, row)
+    });
+    methods.add_method(
+        "set_lines",
+        |lua, this, (first, last, rows): (i64, i64, LuaTable)| {
+            set_lines(lua, this.id, first, last, &rows)
+        },
+    );
+    methods.add_method("append", |lua, this, rows: LuaTable| {
+        append(lua, this.id, &rows)
+    });
+    methods.add_method("insert", |lua, this, (pos, text): (LuaTable, String)| {
+        let range = range_table(lua, &pos, &pos, "char")?;
+        set_text(lua, this.id, range, text)
+    });
+    methods.add_method("delete", |lua, this, range: LuaTable| {
+        set_text(lua, this.id, range, String::new()).map(|_| ())
+    });
+    methods.add_method("word_at", |lua, this, pos: Option<LuaTable>| {
+        word_at(lua, this.id, pos.as_ref())
+    });
+    methods.add_method("opt", |lua, this, name: String| opt(lua, this.id, name));
+    methods.add_method("set_opt", |lua, this, (name, value): (String, LuaValue)| {
+        set_opt(lua, this.id, name, value)
+    });
+}
+
+fn add_file_methods<M: mlua::UserDataMethods<BufHandle>>(methods: &mut M) {
+    methods.add_method(
+        "show",
+        |lua, this, win: Option<super::windows_api::WinArg>| {
+            show(lua, this.id, win.map(|win| win.0))
+        },
+    );
+    methods.add_method(
+        "save",
+        |lua, this, (opts, callback): (Option<LuaTable>, Option<LuaFunction>)| {
+            save(lua, this.id, opts, callback.as_ref())
+        },
+    );
+    methods.add_method(
+        "reload",
+        |lua, this, (opts, callback): (Option<LuaTable>, Option<LuaFunction>)| {
+            reload(lua, this.id, opts, callback.as_ref())
+        },
+    );
 }
 
 pub(super) fn is_open(lua: &Lua, id: u64) -> LuaResult<bool> {
@@ -679,4 +743,264 @@ fn close(
         force,
     });
     Ok(())
+}
+
+fn shared_state(lua: &Lua) -> LuaResult<Rc<RefCell<LuaSharedState>>> {
+    lua.app_data_ref::<Rc<RefCell<LuaSharedState>>>()
+        .map(|shared| Rc::clone(&shared))
+        .ok_or_else(|| LuaError::RuntimeError("plugin state unavailable".into()))
+}
+
+fn queue_open(lua: &Lua, id: u64, what: &str, mutation: PluginMutation) -> LuaResult<()> {
+    let shared = shared_state(lua)?;
+    let mut state = shared.borrow_mut();
+    if !state.is_active {
+        return Err(LuaError::RuntimeError(format!(
+            "cannot {what} buffer: plugin generation is retired"
+        )));
+    }
+    if state.snapshot(id).is_none() {
+        return Err(LuaError::RuntimeError(format!("buffer {id} is closed")));
+    }
+    state.mutations.push(mutation);
+    Ok(())
+}
+
+fn unsupported_callback(what: &str, callback: Option<&LuaFunction>) -> LuaResult<()> {
+    if callback.is_some() {
+        return Err(LuaError::RuntimeError(format!(
+            "{what} callbacks are not supported yet"
+        )));
+    }
+    Ok(())
+}
+
+fn range_table(lua: &Lua, start: &LuaTable, stop: &LuaTable, kind: &str) -> LuaResult<LuaTable> {
+    let range = lua.create_table()?;
+    range.set("start", start.clone())?;
+    range.set("stop", stop.clone())?;
+    range.set("kind", kind)?;
+    Ok(range)
+}
+
+fn line(lua: &Lua, id: u64, row: Option<i64>) -> LuaResult<LuaString> {
+    let row = match row {
+        Some(row) => row,
+        None => read_open(lua, id, |_, snap| {
+            Ok(char_pos(&snap.buffer, snap.buffer.cursor()).0)
+        })?,
+    };
+    lines(lua, id, Some(row), Some(row))?.get(1)
+}
+
+fn string_rows(rows: &LuaTable) -> LuaResult<Vec<String>> {
+    rows.sequence_values::<String>().collect()
+}
+
+fn set_lines(lua: &Lua, id: u64, first: i64, last: i64, rows: &LuaTable) -> LuaResult<()> {
+    let rows = string_rows(rows)?;
+    let count = read_open(lua, id, |_, snap| {
+        Ok(lua_int(snap.buffer.get_total_lines()))
+    })?;
+    let from_end = |row: i64| if row < 0 { count + row + 1 } else { row };
+    let (first, last) = (from_end(first), from_end(last));
+    if first < 1 || last > count || first > last + 1 || (first > last && first > count) {
+        return Err(LuaError::RuntimeError(format!(
+            "lines {first}..{last} out of range: buffer {id} has {count} lines"
+        )));
+    }
+    if first > last {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let at = lua.create_table()?;
+        at.set("row", first)?;
+        at.set("col", 0)?;
+        let range = range_table(lua, &at, &at, "line")?;
+        return set_text(lua, id, range, rows.join("\n") + "\n").map(|_| ());
+    }
+    let shared = shared_state(lua)?;
+    shared
+        .borrow_mut()
+        .queue_buffer_change(PluginMutation::ReplaceLines {
+            buf: DocumentId::new(id),
+            start: lua_index(first),
+            end: lua_index(last),
+            lines: rows,
+        });
+    Ok(())
+}
+
+fn append(lua: &Lua, id: u64, rows: &LuaTable) -> LuaResult<()> {
+    let rows = string_rows(rows)?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let joined = rows.join("\n");
+    let (text, end) = read_open(lua, id, |_, snap| {
+        let len = snap.buffer.len();
+        let terminated = len > 0 && text_of(&snap.buffer, len - 1..len) == "\n";
+        let text = if len == 0 {
+            joined
+        } else if terminated {
+            joined + "\n"
+        } else {
+            format!("\n{joined}")
+        };
+        Ok((text, char_pos(&snap.buffer, len)))
+    })?;
+    let at = pos_table(lua, end)?;
+    let range = range_table(lua, &at, &at, "char")?;
+    set_text(lua, id, range, text).map(|_| ())
+}
+
+fn is_word_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+fn word_at(lua: &Lua, id: u64, pos: Option<&LuaTable>) -> LuaResult<LuaMultiValue> {
+    read_open(lua, id, |_, snap| {
+        let (row, col) = match pos {
+            Some(pos) => pos_of(pos)?,
+            None => char_pos(&snap.buffer, snap.buffer.cursor()),
+        };
+        if row < 1 || row > lua_int(snap.buffer.get_total_lines()) {
+            return Err(out_of_range());
+        }
+        let line = super::line_bytes(&snap.buffer, lua_index(row - 1));
+        let col = usize::try_from(col).map_err(|_| out_of_range())?;
+        if col > line.len() {
+            return Err(out_of_range());
+        }
+        let at = col.min(line.len().saturating_sub(1));
+        if line.is_empty() || !is_word_byte(line[at]) {
+            return Ok(LuaMultiValue::new());
+        }
+        let start = line[..at]
+            .iter()
+            .rposition(|&byte| !is_word_byte(byte))
+            .map_or(0, |i| i + 1);
+        let stop = line[at..]
+            .iter()
+            .position(|&byte| !is_word_byte(byte))
+            .map_or(line.len(), |i| at + i);
+        let range = lua.create_table()?;
+        range.set("start", pos_table(lua, (row, lua_int(start)))?)?;
+        range.set("stop", pos_table(lua, (row, lua_int(stop)))?)?;
+        let word = lua.create_string(&line[start..stop])?;
+        Ok(LuaMultiValue::from_vec(vec![
+            LuaValue::String(word),
+            LuaValue::Table(range),
+        ]))
+    })
+}
+
+fn option_scope(lua: &Lua, id: u64) -> LuaResult<(LuaTable, LuaTable)> {
+    let opt: LuaTable = lua.globals().get::<LuaTable>("rift")?.get("opt")?;
+    let scope = lua.create_table()?;
+    scope.set("buf", lua_int(id))?;
+    Ok((opt, scope))
+}
+
+fn opt(lua: &Lua, id: u64, name: String) -> LuaResult<LuaValue> {
+    let (opt, scope) = option_scope(lua, id)?;
+    opt.get::<LuaFunction>("get")?.call((name, scope))
+}
+
+fn set_opt(lua: &Lua, id: u64, name: String, value: LuaValue) -> LuaResult<()> {
+    let (opt, scope) = option_scope(lua, id)?;
+    opt.get::<LuaFunction>("set")?.call((name, value, scope))
+}
+
+fn show(lua: &Lua, id: u64, win: Option<u64>) -> LuaResult<()> {
+    let shared = shared_state(lua)?;
+    let mut state = shared.borrow_mut();
+    if !state.is_active {
+        return Err(LuaError::RuntimeError(
+            "cannot show buffer: plugin generation is retired".into(),
+        ));
+    }
+    if state.snapshot(id).is_none() {
+        return Err(LuaError::RuntimeError(format!("buffer {id} is closed")));
+    }
+    let Some(win) = win else {
+        return state.switch_buffer(id);
+    };
+    if !state.win_list.iter().any(|entry| entry.id == win) {
+        return Err(LuaError::RuntimeError(format!("no open window {win}")));
+    }
+    state.mutations.push(PluginMutation::SetWindowBuffer {
+        win,
+        buf: DocumentId::new(id),
+    });
+    Ok(())
+}
+
+fn file_options(
+    lua: &Lua,
+    opts: Option<LuaTable>,
+    what: &str,
+    with_path: bool,
+) -> LuaResult<(bool, Option<String>)> {
+    let mut force = false;
+    let mut path = None;
+    if let Some(opts) = opts {
+        for pair in opts.pairs::<String, LuaValue>() {
+            let (key, value) = pair?;
+            match key.as_str() {
+                "force" => force = bool::from_lua(value, lua)?,
+                "path" if with_path => path = Some(String::from_lua(value, lua)?),
+                "no_hooks" if with_path => {
+                    return Err(LuaError::RuntimeError(
+                        "b:save option \"no_hooks\" is not supported yet".into(),
+                    ));
+                }
+                other => {
+                    return Err(LuaError::RuntimeError(format!(
+                        "unknown {what} option \"{other}\""
+                    )));
+                }
+            }
+        }
+    }
+    Ok((force, path))
+}
+
+fn save(
+    lua: &Lua,
+    id: u64,
+    opts: Option<LuaTable>,
+    callback: Option<&LuaFunction>,
+) -> LuaResult<()> {
+    unsupported_callback("b:save", callback)?;
+    let (force, path) = file_options(lua, opts, "b:save", true)?;
+    queue_open(
+        lua,
+        id,
+        "save",
+        PluginMutation::SaveBuffer {
+            buf: DocumentId::new(id),
+            force,
+            path,
+        },
+    )
+}
+
+fn reload(
+    lua: &Lua,
+    id: u64,
+    opts: Option<LuaTable>,
+    callback: Option<&LuaFunction>,
+) -> LuaResult<()> {
+    unsupported_callback("b:reload", callback)?;
+    let (force, _) = file_options(lua, opts, "b:reload", false)?;
+    queue_open(
+        lua,
+        id,
+        "reload",
+        PluginMutation::ReloadBuffer {
+            buf: DocumentId::new(id),
+            force,
+        },
+    )
 }

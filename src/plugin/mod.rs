@@ -259,6 +259,8 @@ pub(crate) enum PluginMutation {
     },
     SaveBuffer {
         buf: DocumentId,
+        force: bool,
+        path: Option<String>,
     },
     ResumeSave {
         request: events::SaveRequestId,

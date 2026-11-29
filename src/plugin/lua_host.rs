@@ -368,6 +368,18 @@ impl LuaSharedState {
         }
     }
 
+    fn switch_buffer(&mut self, id: u64) -> LuaResult<()> {
+        let id = self.target(Some(id))?;
+        self.buf_id = usize::try_from(id).map_err(LuaError::external)?;
+        for entry in &mut self.buf_list {
+            entry.is_current = entry.id as u64 == id;
+        }
+        self.synced.buf_list = None;
+        self.mutations
+            .push(PluginMutation::SwitchToBuffer(DocumentId::new(id)));
+        Ok(())
+    }
+
     pub(super) fn missing(&self, buf: u64, fallback: String) -> LuaError {
         let message = self
             .creation_failures

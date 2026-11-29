@@ -868,7 +868,9 @@ impl<T: TerminalBackend> Editor<T> {
         origin: Option<PluginGeneration>,
     ) {
         match mutation {
-            PluginMutation::SaveBuffer { buf } => self.plugin_save_buffer(buf),
+            PluginMutation::SaveBuffer { buf, force, path } => {
+                self.plugin_save_buffer(buf, force, path);
+            }
             PluginMutation::SwitchToBuffer(id) => self.plugin_switch_to_buffer(id),
             PluginMutation::OpenBuffer { id, path } => self.open_plugin_file(id, path),
             PluginMutation::OpenFile { path, force } => {
@@ -1367,9 +1369,9 @@ impl<T: TerminalBackend> Editor<T> {
         }
     }
 
-    fn plugin_save_buffer(&mut self, buf: DocumentId) {
+    fn plugin_save_buffer(&mut self, buf: DocumentId, force: bool, path: Option<String>) {
         if self.document_manager.get_document(buf).is_some() {
-            self.save_buffer(buf, None, false);
+            self.save_buffer(buf, path.map(std::path::PathBuf::from), force);
         } else {
             self.drop_plugin_write(buf, "save");
         }
