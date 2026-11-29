@@ -248,6 +248,9 @@ struct LuaSharedState {
     written: std::collections::HashSet<u64>,
     win_failures: std::collections::HashMap<u64, String>,
     env_overrides: std::collections::HashMap<String, Option<String>>,
+    float_open: Option<u64>,
+    float_title: Option<String>,
+    next_float_id: u64,
     /// Snapshot of LSP diagnostics: `normalized_uri` -> [(line, col, severity, message)].
     /// severity: 1=error, 2=warning, 3=info, 4=hint
     lsp_diagnostics: LspDiagnosticsSnapshot,
@@ -544,6 +547,9 @@ impl LuaSharedState {
             written: std::collections::HashSet::new(),
             win_failures: std::collections::HashMap::new(),
             env_overrides: std::collections::HashMap::new(),
+            float_open: None,
+            float_title: None,
+            next_float_id: 0,
             lsp_diagnostics: std::collections::HashMap::new(),
             current_plugin: None,
             plugin_health: std::collections::HashMap::new(),
@@ -1008,6 +1014,9 @@ impl LuaHost {
         events_api::register(&lua, &api, &shared)?;
         actions_api::register(&lua, &api, &shared)?;
         files_api::register(&lua, &api, &shared)?;
+        let ui = lua.create_table()?;
+        floats_api::register(&lua, &ui, &shared)?;
+        api.set("ui", ui)?;
         Self::register_filetypes(&lua, &api, &shared)?;
         #[cfg(feature = "lsp")]
         Self::register_lsp(&lua, &api, &shared)?;
@@ -2210,6 +2219,9 @@ mod actions_api;
 
 #[path = "lua_files.rs"]
 mod files_api;
+
+#[path = "lua_floats.rs"]
+mod floats_api;
 
 #[path = "lua_jobs.rs"]
 mod jobs_api;

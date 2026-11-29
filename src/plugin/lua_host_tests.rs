@@ -636,6 +636,87 @@ fn test_open_float_queues_mutation() {
 }
 
 #[test]
+fn test_ui_float_returns_an_interned_handle_and_opens_the_popup() {
+    let host = make_host();
+    assert!(host
+        .exec(
+            "local f = rift.ui.float({ lines = { 'a', 'b' }, title = 'T' })
+             assert(f:is_valid() and tostring(f):find('^float:'))
+             assert(rift.ui.floats()[1] == f and #rift.ui.floats() == 1)"
+        )
+        .is_none());
+    let opened: Vec<(String, Vec<String>)> = host
+        .drain_mutations()
+        .into_iter()
+        .filter_map(|m| match m {
+            PluginMutation::OpenFloat(f) => Some((f.title().to_string(), f.lines().to_vec())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        opened,
+        vec![("T".to_string(), vec!["a".to_string(), "b".to_string()])]
+    );
+}
+
+#[test]
+fn test_ui_float_update_close_and_replacement() {
+    let host = make_host();
+    assert!(host
+        .exec(
+            "local f = rift.ui.float({ lines = { 'a' }, title = 'T' })
+             f:update({ lines = { 'b', 'c' } })
+             f:close()
+             assert(not f:is_valid() and #rift.ui.floats() == 0)
+             assert(not pcall(function() f:update({ lines = { 'x' } }) end))
+             f:close()
+             local g = rift.ui.float({ lines = { 'one' } })
+             local h = rift.ui.float({ lines = { 'two' } })
+             assert(not g:is_valid() and h:is_valid() and g ~= h)"
+        )
+        .is_none());
+    let mutations = host.drain_mutations();
+    let updated = mutations.iter().find_map(|m| match m {
+        PluginMutation::OpenFloat(f) if f.lines().len() == 2 => Some(f.title().to_string()),
+        _ => None,
+    });
+    assert_eq!(updated.as_deref(), Some("T"));
+    assert_eq!(
+        mutations
+            .iter()
+            .filter(|m| matches!(m, PluginMutation::CloseFloat))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn test_ui_float_rejects_unsupported_and_invalid_options() {
+    let host = make_host();
+    for (call, expected) in [
+        (
+            "rift.ui.float({ lines = { 'a' }, border = 'single' })",
+            "not supported yet",
+        ),
+        (
+            "rift.ui.float({ lines = { 'a' }, focus = true })",
+            "not supported yet",
+        ),
+        ("rift.ui.float({})", "needs lines"),
+        ("rift.ui.float({ lines = 'a' })", "lines"),
+        (
+            "rift.ui.float({ lines = { 'a' } }):focus()",
+            "not supported yet",
+        ),
+    ] {
+        let error = host
+            .exec(call)
+            .unwrap_or_else(|| panic!("{call} should fail"));
+        assert!(error.contains(expected), "{call}: {error}");
+    }
+}
+
+#[test]
 fn test_close_float_queues_mutation() {
     let host = make_host();
     assert!(host.exec("rift.close_float()").is_none());

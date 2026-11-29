@@ -168,6 +168,8 @@ pub(crate) const API: &[(&str, &str)] = &[
     ("treesitter.set_query", "Rust"),
     ("treesitter.start", "Rust"),
     ("treesitter.stop", "Rust"),
+    ("ui.float", "Rust"),
+    ("ui.floats", "Rust"),
     ("unmap", "Rust"),
     ("unmap_buffer_kind", "Rust"),
     ("win", "Rust"),

@@ -168,6 +168,8 @@ function rift.treesitter.query(...) end -- Rust
 function rift.treesitter.set_query(...) end -- Rust
 function rift.treesitter.start(...) end -- Rust
 function rift.treesitter.stop(...) end -- Rust
+function rift.ui.float(...) end -- Rust
+function rift.ui.floats(...) end -- Rust
 function rift.unmap(...) end -- Rust
 function rift.unmap_buffer_kind(...) end -- Rust
 function rift.win(...) end -- Rust
