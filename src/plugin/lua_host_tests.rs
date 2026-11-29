@@ -2332,6 +2332,215 @@ fn test_rift_table_rejects_assignment_to_new_and_existing_keys() {
     );
 }
 
+#[test]
+fn test_event_on_rejects_unknown_events_options_modes_and_patterns() {
+    let host = make_host();
+    let err = host.exec(
+        "local ok, err = pcall(rift.event.on, 'NoSuchEvent', function() end) \
+         assert(not ok and tostring(err):find('unknown event'), tostring(err)) \
+         ok, err = pcall(rift.event.on, 'EditorStart', function() end, { depth = 1 }) \
+         assert(not ok and tostring(err):find('unknown event option'), tostring(err)) \
+         ok, err = pcall(rift.event.on, 'ModeChanged', function() end, { mode = 'sideways' }) \
+         assert(not ok and tostring(err):find('unknown mode'), tostring(err)) \
+         ok, err = pcall(rift.event.on, 'BufOpen', function() end, { pattern = '[' }) \
+         assert(not ok)",
+    );
+    assert!(err.is_none(), "{err:?}");
+}
+
+#[test]
+fn test_event_handlers_run_by_priority_then_registration() {
+    let host = make_host();
+    let err = host.exec(
+        "_G.order = {} \
+         local function mark(name) return function() table.insert(_G.order, name) end end \
+         rift.event.on('EditorStart', mark('a')) \
+         rift.event.on('EditorStart', mark('b'), { priority = 10 }) \
+         rift.event.on('EditorStart', mark('c')) \
+         rift.event.on('EditorStart', mark('d'), { priority = -5 })",
+    );
+    assert!(err.is_none(), "{err:?}");
+    assert!(host.dispatch_event(&EventPayload::EditorStart).is_empty());
+    assert!(host
+        .exec("assert(table.concat(_G.order, ',') == 'b,a,c,d', table.concat(_G.order, ','))")
+        .is_none());
+}
+
+#[test]
+fn test_event_once_handlers_run_a_single_time() {
+    let host = make_host();
+    let err = host.exec(
+        "_G.count = 0 \
+         rift.event.once('EditorStart', function() _G.count = _G.count + 1 end) \
+         rift.event.on('EditorStart', function() _G.count = _G.count + 10 end, { once = true })",
+    );
+    assert!(err.is_none(), "{err:?}");
+    assert!(host.dispatch_event(&EventPayload::EditorStart).is_empty());
+    assert!(host.dispatch_event(&EventPayload::EditorStart).is_empty());
+    assert!(host.exec("assert(_G.count == 11, _G.count)").is_none());
+}
+
+#[test]
+fn test_event_filters_select_handlers_before_the_call() {
+    let host = make_host();
+    open_bufs(&host, &[1, 2]);
+    let err = host.exec(
+        "_G.seen = {} \
+         local function note(name) return function() table.insert(_G.seen, name) end end \
+         rift.event.on('BufOpen', note('rust'), { filetype = 'rust' }) \
+         rift.event.on('BufOpen', note('buf2'), { buf = 2 }) \
+         rift.event.on('BufOpen', note('path'), { pattern = '%.rs$' }) \
+         rift.event.on('BufOpen', note('all'))",
+    );
+    assert!(err.is_none(), "{err:?}");
+    let open = |buf: u64, path: &str, filetype: &str| EventPayload::BufOpen {
+        buf: DocumentId::new(buf),
+        path: Some(std::path::PathBuf::from(path)),
+        filetype: Some(filetype.to_string()),
+    };
+    assert!(host.dispatch_event(&open(1, "main.rs", "rust")).is_empty());
+    let err = host
+        .exec("assert(table.concat(_G.seen, ',') == 'rust,path,all', table.concat(_G.seen, ','))");
+    assert!(err.is_none(), "{err:?}");
+    assert!(host.exec("_G.seen = {}").is_none());
+    assert!(host
+        .dispatch_event(&open(2, "notes.txt", "text"))
+        .is_empty());
+    let err =
+        host.exec("assert(table.concat(_G.seen, ',') == 'buf2,all', table.concat(_G.seen, ','))");
+    assert!(err.is_none(), "{err:?}");
+}
+
+#[test]
+fn test_event_mode_filter_uses_the_current_mode() {
+    let host = make_host();
+    let err = host.exec(
+        "_G.count = 0 \
+         rift.event.on('EditorStart', function() _G.count = _G.count + 1 end, { mode = 'insert' })",
+    );
+    assert!(err.is_none(), "{err:?}");
+    assert!(host.dispatch_event(&EventPayload::EditorStart).is_empty());
+    assert!(host.exec("assert(_G.count == 0)").is_none());
+    host.update_state(StateUpdate {
+        mode: "insert",
+        ..Default::default()
+    });
+    assert!(host.dispatch_event(&EventPayload::EditorStart).is_empty());
+    assert!(host.exec("assert(_G.count == 1, _G.count)").is_none());
+}
+
+#[test]
+fn test_event_off_only_removes_slots_the_caller_owns() {
+    let host = make_host();
+    load_plugin(
+        &host,
+        "owner.lua",
+        "_G.count = 0 _G.slot = rift.event.on('EditorStart', function() _G.count = _G.count + 1 end)",
+    );
+    load_plugin(
+        &host,
+        "intruder.lua",
+        "_G.ok, _G.err = pcall(rift.event.off, _G.slot)",
+    );
+    assert!(host
+        .exec("assert(not _G.ok and tostring(_G.err):find('belongs to plugin'), tostring(_G.err))")
+        .is_none());
+    assert!(host.dispatch_event(&EventPayload::EditorStart).is_empty());
+    assert!(host.exec("assert(_G.count == 1)").is_none());
+    assert!(host.exec("rift.event.off(_G.slot)").is_none());
+    assert!(host.dispatch_event(&EventPayload::EditorStart).is_empty());
+    assert!(host.exec("assert(_G.count == 1)").is_none());
+}
+
+#[test]
+fn test_event_emit_only_accepts_user_events_and_isolates_handler_errors() {
+    let host = make_host();
+    let err = host.exec(
+        "_G.payload = nil \
+         rift.event.on('User:ping', function() error('boom') end) \
+         rift.event.on('User:ping', function(ev) _G.payload = ev.x .. ':' .. ev.name end) \
+         rift.event.emit('User:ping', { x = 7 }) \
+         assert(_G.payload == '7:User:ping', tostring(_G.payload)) \
+         local ok, err = pcall(rift.event.emit, 'BufOpen') \
+         assert(not ok and tostring(err):find('only User'), tostring(err))",
+    );
+    assert!(err.is_none(), "{err:?}");
+    let messages: Vec<String> = host
+        .drain_mutations()
+        .into_iter()
+        .filter_map(|mutation| match mutation {
+            PluginMutation::Notify { message, .. } => Some(message),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        messages.iter().any(|message| message.contains("boom")),
+        "{messages:?}"
+    );
+}
+
+#[test]
+fn test_event_names_and_describe_report_the_registry() {
+    let host = make_host();
+    let err = host.exec(
+        "local names = rift.event.names() local seen = {} \
+         for _, n in ipairs(names) do seen[n] = true end \
+         assert(seen.BufSavePre and seen.ModeChanged and seen.WinNew) \
+         local d = rift.event.describe('BufSavePre') \
+         assert(d.cancelable and d.holdable and d.delivery == 'decision') \
+         local m = rift.event.describe('ModeChanged') \
+         assert(not m.cancelable and m.payload[1] == 'from' and m.payload[2] == 'to') \
+         assert(rift.event.describe('User:x').name == 'User:x') \
+         local ok, err = pcall(rift.event.describe, 'Bogus') \
+         assert(not ok and tostring(err):find('unknown event'), tostring(err))",
+    );
+    assert!(err.is_none(), "{err:?}");
+}
+
+#[test]
+fn test_event_group_clear_removes_only_that_group() {
+    let host = make_host();
+    let err = host.exec(
+        "_G.order = {} \
+         local function mark(name) return function() table.insert(_G.order, name) end end \
+         rift.event.on('EditorStart', mark('in'), { group = 'g' }) \
+         rift.event.on('EditorStart', mark('out')) \
+         rift.event.group('g').clear()",
+    );
+    assert!(err.is_none(), "{err:?}");
+    assert!(host.dispatch_event(&EventPayload::EditorStart).is_empty());
+    assert!(host
+        .exec("assert(table.concat(_G.order, ',') == 'out', table.concat(_G.order, ','))")
+        .is_none());
+}
+
+#[test]
+fn test_save_pre_cancel_records_a_reason_and_later_handlers_see_the_flag() {
+    let host = make_host();
+    let err = host.exec(
+        "_G.seen = {} \
+         rift.event.on('BufSavePre', function(ev) \
+           assert(ev.cancelled == false) \
+           assert(ev.cancel('no writes today') == true) \
+         end, { priority = 5 }) \
+         rift.event.on('BufSavePre', function(ev) _G.seen = ev.cancelled end)",
+    );
+    assert!(err.is_none(), "{err:?}");
+    let event = EventPayload::BufSavePre {
+        buf: DocumentId::new(1),
+        path: None,
+    };
+    let (errors, decision) = host.dispatch_save_pre(&event, DocumentId::new(1));
+    assert!(errors.is_empty(), "{errors:?}");
+    match decision {
+        crate::plugin::events::SaveDecision::Cancel(reason) => {
+            assert_eq!(reason.as_deref(), Some("no writes today"));
+        }
+        other => panic!("expected a cancelled save, got {other:?}"),
+    }
+    assert!(host.exec("assert(_G.seen == true)").is_none());
+}
+
 const SURFACE_WALK: &str = r#"
 local out = {}
 local function walk(t, prefix, depth)

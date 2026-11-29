@@ -145,7 +145,15 @@ impl<T: TerminalBackend> Editor<T> {
         };
         match decision {
             SaveDecision::Proceed => self.write_save(handle, dispatch, path, force, quit),
-            SaveDecision::Cancel => SaveOutcome::NotSaved,
+            SaveDecision::Cancel(reason) => {
+                if let Some(reason) = reason {
+                    self.notify(
+                        crate::notification::NotificationType::Warning,
+                        format!("save cancelled: {reason}"),
+                    );
+                }
+                SaveOutcome::NotSaved
+            }
             SaveDecision::Hold(hold) => {
                 if !self.exit_requested() && doc.matches_kind(kind) && hold.activate() {
                     self.scheduler.held_saves.insert(

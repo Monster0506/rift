@@ -15,7 +15,7 @@ const REVOKED: u8 = 3;
 pub(crate) enum SaveDecision {
     #[default]
     Proceed,
-    Cancel,
+    Cancel(Option<String>),
     Hold(SaveHold),
 }
 
@@ -405,4 +405,82 @@ impl EventPayload {
             Self::LspDiagnosticsChanged { .. } => "LspDiagnosticsChanged",
         }
     }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct EventSpec {
+    pub(super) name: &'static str,
+    pub(super) delivery: &'static str,
+    pub(super) cancelable: bool,
+    pub(super) holdable: bool,
+    pub(super) payload: &'static [&'static str],
+}
+
+const fn spec(
+    name: &'static str,
+    delivery: &'static str,
+    payload: &'static [&'static str],
+) -> EventSpec {
+    EventSpec {
+        name,
+        delivery,
+        cancelable: false,
+        holdable: false,
+        payload,
+    }
+}
+
+pub(super) fn event_specs() -> Vec<EventSpec> {
+    let mut specs = vec![
+        spec("BufOpen", "coalesced", &["buf", "path", "filetype"]),
+        spec("BufClose", "immediate", &["buf"]),
+        spec("BufEnter", "immediate", &["buf"]),
+        spec("BufLeave", "immediate", &["buf"]),
+        EventSpec {
+            cancelable: true,
+            holdable: true,
+            ..spec("BufSavePre", "decision", &["buf", "path"])
+        },
+        spec("BufSavePost", "immediate", &["buf", "path"]),
+        spec("BufReload", "immediate", &["buf"]),
+        spec("TextChangedCoarse", "coalesced", &["buf"]),
+        spec("SearchChanged", "coalesced", &["buf"]),
+        spec("TextYank", "coalesced", &["buf"]),
+        spec("OptionSet", "immediate", &["name", "buf"]),
+        spec("SelectionChanged", "coalesced", &["buf"]),
+        spec("CursorMoved", "coalesced", &["buf", "row", "col"]),
+        spec("CursorHold", "immediate", &["buf", "row", "col"]),
+        spec("ModeChanged", "immediate", &["from", "to"]),
+        spec("EditorStart", "immediate", &[]),
+        spec("EditorQuit", "immediate", &[]),
+        spec("WindowResized", "coalesced", &["rows", "cols"]),
+        spec("WinEnter", "immediate", &["win", "buf"]),
+        spec("WinLeave", "immediate", &["win", "buf"]),
+        spec("WinNew", "immediate", &["win", "buf"]),
+        spec("WinClosed", "immediate", &["win", "buf"]),
+        spec("WinMoved", "immediate", &["win"]),
+        spec("WinSwapped", "immediate", &["win1", "win2"]),
+    ];
+    #[cfg(feature = "treesitter")]
+    specs.push(spec("SyntaxUpdated", "coalesced", &["buf", "lang"]));
+    #[cfg(feature = "lsp")]
+    specs.extend([
+        spec(
+            "LspServerConnected",
+            "immediate",
+            &["language", "server_name"],
+        ),
+        spec("LspServerReady", "immediate", &["language", "server_name"]),
+        spec("LspProgress", "coalesced", &["language", "server_name"]),
+        spec(
+            "LspDiagnosticsChanged",
+            "coalesced",
+            &["uri", "error_count", "warning_count"],
+        ),
+    ]);
+    specs
+}
+
+pub(super) fn event_spec(name: &str) -> Option<EventSpec> {
+    event_specs().into_iter().find(|spec| spec.name == name)
 }

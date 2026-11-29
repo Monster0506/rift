@@ -35,6 +35,13 @@ function rift.delete_before(...) end -- Rust
 function rift.delete_current_line(...) end -- Lua
 function rift.delete_forward(...) end -- Rust
 function rift.emit(...) end -- Rust
+function rift.event.describe(...) end -- Rust
+function rift.event.emit(...) end -- Rust
+function rift.event.group(...) end -- Rust
+function rift.event.names(...) end -- Rust
+function rift.event.off(...) end -- Rust
+function rift.event.on(...) end -- Rust
+function rift.event.once(...) end -- Rust
 function rift.exec_action(...) end -- Rust
 function rift.fs.basename(...) end -- Lua
 function rift.fs.dirname(...) end -- Lua

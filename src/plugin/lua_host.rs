@@ -1010,6 +1010,7 @@ impl LuaHost {
         Self::register_windows(&lua, &api, &shared)?;
         windows_api::register(&lua, &api, &shared)?;
         options_api::register(&lua, &api, &shared)?;
+        events_api::register(&lua, &api, &shared)?;
         Self::register_filetypes(&lua, &api, &shared)?;
         #[cfg(feature = "lsp")]
         Self::register_lsp(&lua, &api, &shared)?;
@@ -1025,6 +1026,80 @@ impl LuaHost {
         Self::finish(lua, api, shared, hook_deadline, generation)
     }
 
+    fn add_handler(
+        lua: &Lua,
+        shared: &RefCell<LuaSharedState>,
+        event_name: String,
+        callback: LuaFunction,
+        configure: impl FnOnce(&LuaTable) -> LuaResult<()>,
+    ) -> LuaResult<i64> {
+        let (slot_id, plugin_name) = {
+            let mut s = shared.borrow_mut();
+            let id = s.next_slot;
+            s.next_slot += 1;
+            (id, s.current_plugin.clone())
+        };
+        let handlers: LuaTable = lua.globals().get("_rift_handlers")?;
+        let list: Option<LuaTable> = handlers.get(event_name.as_str())?;
+        let list = if let Some(t) = list {
+            t
+        } else {
+            let t = lua.create_table()?;
+            handlers.set(event_name.as_str(), t.clone())?;
+            t
+        };
+        let entry = lua.create_table()?;
+        entry.set("slot", slot_id)?;
+        entry.set("fn", callback)?;
+        if let Some(name) = &plugin_name {
+            entry.set("plugin", name.as_str())?;
+        }
+        configure(&entry)?;
+        list.push(entry)?;
+        let slot_events: LuaTable = lua.globals().get("_rift_slot_events")?;
+        slot_events.set(i64::from(slot_id), event_name)?;
+        if let Some(name) = &plugin_name {
+            let slot_plugin: LuaTable = lua.globals().get("_rift_slot_plugin")?;
+            slot_plugin.set(i64::from(slot_id), name.as_str())?;
+            let plugin_slots: LuaTable = lua.globals().get("_rift_plugin_slots")?;
+            let slots_list: Option<LuaTable> = plugin_slots.get(name.as_str())?;
+            let slots_list = if let Some(t) = slots_list {
+                t
+            } else {
+                let t = lua.create_table()?;
+                plugin_slots.set(name.as_str(), t.clone())?;
+                t
+            };
+            slots_list.push(i64::from(slot_id))?;
+        }
+        Ok(i64::from(slot_id))
+    }
+
+    fn remove_slot(lua: &Lua, handle: i64) -> LuaResult<()> {
+        let slot_events: LuaTable = lua.globals().get("_rift_slot_events")?;
+        let event_name: Option<String> = slot_events.get(handle)?;
+        let Some(event_name) = event_name else {
+            return Ok(());
+        };
+        let handlers: LuaTable = lua.globals().get("_rift_handlers")?;
+        let list: Option<LuaTable> = handlers.get(event_name.as_str())?;
+        if let Some(list) = list {
+            let new_list = lua.create_table()?;
+            for entry in list.sequence_values::<LuaTable>() {
+                let entry = entry?;
+                let slot: i64 = entry.get("slot").unwrap_or(0);
+                if slot != handle {
+                    new_list.push(entry)?;
+                }
+            }
+            handlers.set(event_name.as_str(), new_list)?;
+        }
+        slot_events.set(handle, LuaValue::Nil)?;
+        let slot_plugin: LuaTable = lua.globals().get("_rift_slot_plugin")?;
+        slot_plugin.set(handle, LuaNil)?;
+        Ok(())
+    }
+
     fn register_handlers(
         lua: &Lua,
         api: &LuaTable,
@@ -1036,75 +1111,14 @@ impl LuaHost {
             let sh = Rc::clone(shared);
             let on_fn =
                 lua.create_function(move |lua, (event_name, callback): (String, LuaFunction)| {
-                    let (slot_id, plugin_name) = {
-                        let mut s = sh.borrow_mut();
-                        let id = s.next_slot;
-                        s.next_slot += 1;
-                        (id, s.current_plugin.clone())
-                    };
-                    let handlers: LuaTable = lua.globals().get("_rift_handlers")?;
-                    let list: Option<LuaTable> = handlers.get(event_name.as_str())?;
-                    let list = if let Some(t) = list {
-                        t
-                    } else {
-                        let t = lua.create_table()?;
-                        handlers.set(event_name.as_str(), t.clone())?;
-                        t
-                    };
-                    let entry = lua.create_table()?;
-                    entry.set("slot", slot_id)?;
-                    entry.set("fn", callback)?;
-                    if let Some(ref name) = plugin_name {
-                        entry.set("plugin", name.as_str())?;
-                    }
-                    list.push(entry)?;
-                    let slot_events: LuaTable = lua.globals().get("_rift_slot_events")?;
-                    slot_events.set(i64::from(slot_id), event_name)?;
-                    if let Some(ref name) = plugin_name {
-                        let slot_plugin: LuaTable = lua.globals().get("_rift_slot_plugin")?;
-                        slot_plugin.set(i64::from(slot_id), name.as_str())?;
-                        let plugin_slots: LuaTable = lua.globals().get("_rift_plugin_slots")?;
-                        let slots_list: Option<LuaTable> = plugin_slots.get(name.as_str())?;
-                        let slots_list = if let Some(t) = slots_list {
-                            t
-                        } else {
-                            let t = lua.create_table()?;
-                            plugin_slots.set(name.as_str(), t.clone())?;
-                            t
-                        };
-                        slots_list.push(i64::from(slot_id))?;
-                    }
-                    Ok(i64::from(slot_id))
+                    Self::add_handler(lua, &sh, event_name, callback, |_| Ok(()))
                 })?;
             api.set("on", on_fn)?;
         }
 
         // rift.off(handle) - unregister a handler by its slot handle
         {
-            let f = lua.create_function(|lua, handle: i64| {
-                let slot_events: LuaTable = lua.globals().get("_rift_slot_events")?;
-                let event_name: Option<String> = slot_events.get(handle)?;
-                let Some(event_name) = event_name else {
-                    return Ok(());
-                };
-                let handlers: LuaTable = lua.globals().get("_rift_handlers")?;
-                let list: Option<LuaTable> = handlers.get(event_name.as_str())?;
-                if let Some(list) = list {
-                    let new_list = lua.create_table()?;
-                    for entry in list.sequence_values::<LuaTable>() {
-                        let entry = entry?;
-                        let slot: i64 = entry.get("slot").unwrap_or(0);
-                        if slot != handle {
-                            new_list.push(entry)?;
-                        }
-                    }
-                    handlers.set(event_name.as_str(), new_list)?;
-                }
-                slot_events.set(handle, LuaValue::Nil)?;
-                let slot_plugin: LuaTable = lua.globals().get("_rift_slot_plugin")?;
-                slot_plugin.set(handle, LuaNil)?;
-                Ok(())
-            })?;
+            let f = lua.create_function(|lua, handle: i64| Self::remove_slot(lua, handle))?;
             api.set("off", f)?;
         }
 
@@ -1602,9 +1616,20 @@ impl LuaHost {
             None
         };
 
-        // Snapshot the handler list before dispatch so handlers that call
-        // rift.on/rift.off mid-pass only affect the next dispatch.
-        let snapshot: Vec<LuaResult<LuaTable>> = list.sequence_values::<LuaTable>().collect();
+        let filter_payload = match &ev_table {
+            Some(table) => table.clone(),
+            None => match event.to_lua_table(&self.lua) {
+                Ok(table) => table,
+                Err(e) => {
+                    return vec![format!(
+                        "failed to build event table for {}: {}",
+                        event.name(),
+                        e
+                    )];
+                }
+            },
+        };
+        let snapshot = events_api::ordered_entries(&self.lua, &self.shared, &list, &filter_payload);
         let mut errors = Vec::new();
         for entry in snapshot {
             match entry {
@@ -1625,11 +1650,6 @@ impl LuaHost {
                         }
                     };
                     let call_result = if let Some((buf, decision)) = save_pre.as_mut() {
-                        let can_hold = match &**decision {
-                            SaveDecision::Proceed => true,
-                            SaveDecision::Hold(hold) => !hold.is_held(),
-                            SaveDecision::Cancel => false,
-                        };
                         entry.get("slot").and_then(|slot| {
                             self.call_save_pre_handler(
                                 event,
@@ -1637,7 +1657,7 @@ impl LuaHost {
                                 slot,
                                 plugin.as_deref(),
                                 &f,
-                                can_hold,
+                                decision,
                             )
                             .map(|requested| {
                                 if !matches!(requested, SaveDecision::Proceed) {
@@ -1650,6 +1670,7 @@ impl LuaHost {
                             f.call::<()>(ev_table.clone())
                         })
                     };
+                    events_api::take_once(&self.lua, &entry);
                     if let Err(e) = call_result {
                         errors.push(Self::plugin_error(plugin.as_deref(), event.name(), &e));
                     }
@@ -1671,19 +1692,27 @@ impl LuaHost {
         slot: i64,
         plugin: Option<&str>,
         f: &LuaFunction,
-        can_hold: bool,
+        prior: &SaveDecision,
     ) -> LuaResult<SaveDecision> {
+        let can_hold = match prior {
+            SaveDecision::Proceed => true,
+            SaveDecision::Hold(hold) => !hold.is_held(),
+            SaveDecision::Cancel(_) => false,
+        };
         let ev = event.to_lua_table(&self.lua)?;
+        ev.set("cancelled", matches!(prior, SaveDecision::Cancel(_)))?;
         let decision = Rc::new(RefCell::new(Some(SaveDecision::Proceed)));
         let cancel = Rc::clone(&decision);
+        let cancelled_ev = ev.clone();
         ev.set(
             "cancel",
-            self.lua.create_function(move |_, ()| {
+            self.lua.create_function(move |_, reason: Option<String>| {
                 let mut cancel = cancel.borrow_mut();
-                if matches!(*cancel, None | Some(SaveDecision::Cancel)) {
+                if matches!(*cancel, None | Some(SaveDecision::Cancel(_))) {
                     return Ok(false);
                 }
-                *cancel = Some(SaveDecision::Cancel);
+                *cancel = Some(SaveDecision::Cancel(reason));
+                cancelled_ev.set("cancelled", true)?;
                 Ok(true)
             })?,
         )?;
@@ -2160,6 +2189,9 @@ mod windows_api;
 
 #[path = "lua_options.rs"]
 mod options_api;
+
+#[path = "lua_events.rs"]
+mod events_api;
 
 #[path = "lua_jobs.rs"]
 mod jobs_api;
