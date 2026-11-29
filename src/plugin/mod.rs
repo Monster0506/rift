@@ -327,6 +327,16 @@ pub(crate) enum PluginMutation {
     SwapWindows,
     /// Focus the previously focused window.
     FocusPreviousWindow,
+    FocusWindow {
+        win: u64,
+    },
+    CloseWindow {
+        win: u64,
+    },
+    SetWindowBuffer {
+        win: u64,
+        buf: DocumentId,
+    },
     /// Register a file extension -> language name mapping.
     RegisterFiletype {
         ext: String,

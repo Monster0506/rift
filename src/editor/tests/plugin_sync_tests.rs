@@ -1773,3 +1773,82 @@ fn win_equalize_balances_split_window_widths() {
          assert(difference < _G.previous_width_difference, difference)",
     );
 }
+
+const OTHER_WINDOW: &str = "local current = rift.win() local other \
+     for _, w in ipairs(rift.win.list()) do if w ~= current then other = w end end";
+
+#[test]
+fn window_focus_moves_focus_after_apply() {
+    let mut editor = lua_editor("one\n");
+    do_vsplit(&mut editor);
+    editor.update_lua_state();
+    lua_ok(
+        &editor,
+        &format!("{OTHER_WINDOW} _G.target = other other:focus() assert(rift.win() == current)"),
+    );
+    editor.apply_plugin_mutations();
+    editor.update_lua_state();
+    lua_ok(&editor, "assert(rift.win() == _G.target)");
+}
+
+#[test]
+fn window_close_removes_the_window_and_invalidates_its_handle() {
+    let mut editor = lua_editor("one\n");
+    do_vsplit(&mut editor);
+    editor.update_lua_state();
+    lua_ok(
+        &editor,
+        &format!("{OTHER_WINDOW} _G.closed = other other:close()"),
+    );
+    editor.apply_plugin_mutations();
+    editor.update_lua_state();
+    lua_ok(
+        &editor,
+        "assert(#rift.win.list() == 1) assert(not _G.closed:is_valid()) \
+         local ok, err = pcall(_G.closed.focus, _G.closed) \
+         assert(not ok and tostring(err):find('is closed'), tostring(err))",
+    );
+}
+
+#[test]
+fn window_set_buf_shows_the_buffer_and_rejects_unknown_buffers() {
+    let mut editor = lua_editor("one\n");
+    lua_ok(
+        &editor,
+        "local b = rift.buf.create({ lines = { 'two' } }) _G.created = b \
+         rift.win():set_buf(b) \
+         local ok, err = pcall(rift.win().set_buf, rift.win(), 9999) \
+         assert(not ok and tostring(err):find('no open buffer'), tostring(err))",
+    );
+    editor.apply_plugin_mutations();
+    editor.update_lua_state();
+    lua_ok(&editor, "assert(rift.win():buf() == _G.created)");
+}
+
+#[test]
+fn window_center_scrolls_to_the_row_and_rejects_rows_outside_the_buffer() {
+    let editor = lua_editor(&"x\n".repeat(100));
+    editor.update_lua_state();
+    lua_ok(
+        &editor,
+        "local w = rift.win() w:center(60) \
+         local top = w:scroll() assert(top > 1 and top <= 60, top) \
+         local ok, err = pcall(w.center, w, 5000) \
+         assert(not ok and tostring(err):find('position out of range'), tostring(err))",
+    );
+}
+
+#[test]
+fn window_queued_operations_reject_callbacks_and_options() {
+    let editor = lua_editor("one\n");
+    lua_ok(
+        &editor,
+        "local w = rift.win() \
+         local ok, err = pcall(w.focus, w, function() end) \
+         assert(not ok and tostring(err):find('not supported yet'), tostring(err)) \
+         ok, err = pcall(w.close, w, { force = true }) \
+         assert(not ok and tostring(err):find('not supported yet'), tostring(err)) \
+         ok, err = pcall(w.close, w, nil, function() end) \
+         assert(not ok and tostring(err):find('not supported yet'), tostring(err))",
+    );
+}

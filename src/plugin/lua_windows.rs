@@ -81,6 +81,39 @@ impl mlua::UserData for WinHandle {
         methods.add_method("screen_pos", |lua, this, pos: LuaTable| {
             screen_pos(lua, this.id, &pos)
         });
+        methods.add_method("focus", |lua, this, callback: Option<LuaFunction>| {
+            reject_callback(callback.as_ref(), "w:focus")?;
+            queue(lua, this.id, PluginMutation::FocusWindow { win: this.id })
+        });
+        methods.add_method(
+            "close",
+            |lua, this, (opts, callback): (Option<LuaTable>, Option<LuaFunction>)| {
+                reject_callback(callback.as_ref(), "w:close")?;
+                if opts.is_some_and(|t| t.pairs::<LuaValue, LuaValue>().next().is_some()) {
+                    return Err(LuaError::RuntimeError(
+                        "w:close options are not supported yet".into(),
+                    ));
+                }
+                queue(lua, this.id, PluginMutation::CloseWindow { win: this.id })
+            },
+        );
+        methods.add_method("set_buf", |lua, this, buf: handles_api::BufArg| {
+            let shared = state_rc(lua)?;
+            if shared.borrow().snapshot(buf.0).is_none() {
+                return Err(LuaError::RuntimeError(format!("no open buffer {}", buf.0)));
+            }
+            queue(
+                lua,
+                this.id,
+                PluginMutation::SetWindowBuffer {
+                    win: this.id,
+                    buf: crate::document::DocumentId::new(buf.0),
+                },
+            )
+        });
+        methods.add_method("center", |lua, this, row: Option<i64>| {
+            center(lua, this.id, row)
+        });
         methods.add_meta_method(LuaMetaMethod::ToString, |_, this, ()| {
             Ok(format!("win:{}", this.id))
         });
@@ -108,6 +141,57 @@ fn state_rc(lua: &Lua) -> LuaResult<Rc<RefCell<LuaSharedState>>> {
     lua.app_data_ref::<Rc<RefCell<LuaSharedState>>>()
         .map(|s| Rc::clone(&s))
         .ok_or_else(|| LuaError::RuntimeError("plugin state unavailable".into()))
+}
+
+fn reject_callback(callback: Option<&LuaFunction>, name: &str) -> LuaResult<()> {
+    if callback.is_some() {
+        return Err(LuaError::RuntimeError(format!(
+            "{name} callbacks are not supported yet"
+        )));
+    }
+    Ok(())
+}
+
+fn queue(lua: &Lua, id: u64, mutation: PluginMutation) -> LuaResult<()> {
+    open(lua, id)?;
+    let shared = state_rc(lua)?;
+    let mut state = shared.borrow_mut();
+    if !state.is_active {
+        return Err(LuaError::RuntimeError(
+            "cannot change window: plugin generation is retired".into(),
+        ));
+    }
+    state.mutations.push(mutation);
+    Ok(())
+}
+
+fn center(lua: &Lua, id: u64, row: Option<i64>) -> LuaResult<()> {
+    let entry = open(lua, id)?;
+    let buf = buf_id(&entry)?;
+    let top = {
+        let shared = state_rc(lua)?;
+        let state = shared.borrow();
+        let snap = state
+            .snapshot(buf)
+            .ok_or_else(|| LuaError::RuntimeError(format!("buffer {buf} is closed")))?;
+        let total = snap.buffer.get_total_lines();
+        let row0 = match row {
+            Some(row) => usize::try_from(row)
+                .ok()
+                .and_then(|r| r.checked_sub(1))
+                .filter(|&r| r < total)
+                .ok_or_else(|| LuaError::RuntimeError("position out of range".into()))?,
+            None => {
+                snap.buffer
+                    .char_to_row_byte_col(entry.cursor.min(snap.buffer.len()))
+                    .0
+            }
+        };
+        let content_rows = entry.visible_rows.saturating_sub(1);
+        let max_top = total.saturating_sub(content_rows);
+        row0.saturating_sub(content_rows / 2).min(max_top)
+    };
+    set_scroll(lua, id, lua_int(top) + 1, lua_int(entry.left))
 }
 
 fn find(lua: &Lua, id: u64) -> LuaResult<Option<WinEntry>> {

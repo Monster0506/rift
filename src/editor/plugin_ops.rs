@@ -553,7 +553,10 @@ impl<T: TerminalBackend> Editor<T> {
             | PluginMutation::SetSelection { .. } => self.apply_cursor_mutation(mutation),
             PluginMutation::MoveWindow { .. }
             | PluginMutation::SwapWindows
-            | PluginMutation::FocusPreviousWindow => self.apply_window_mutation(&mutation),
+            | PluginMutation::FocusPreviousWindow
+            | PluginMutation::FocusWindow { .. }
+            | PluginMutation::CloseWindow { .. }
+            | PluginMutation::SetWindowBuffer { .. } => self.apply_window_mutation(&mutation),
             PluginMutation::SaveBuffer { .. }
             | PluginMutation::SwitchToBuffer(_)
             | PluginMutation::OpenFile { .. }
@@ -706,6 +709,30 @@ impl<T: TerminalBackend> Editor<T> {
                 self.swap_windows();
             }
             PluginMutation::FocusPreviousWindow => self.focus_previous_window(),
+            PluginMutation::FocusWindow { win } => {
+                self.focus_window(crate::split::window::WindowId::new(win));
+            }
+            PluginMutation::CloseWindow { win } => {
+                if !self.close_window(crate::split::window::WindowId::new(win)) {
+                    self.notify(
+                        crate::notification::NotificationType::Warning,
+                        format!("window {win} could not be closed"),
+                    );
+                }
+            }
+            PluginMutation::SetWindowBuffer { win, buf } => {
+                let id = crate::split::window::WindowId::new(win);
+                if !self.window_accepts_buffer(id, buf) {
+                    self.notify(
+                        crate::notification::NotificationType::Warning,
+                        format!("window {win} cannot show buffer {}", buf.get()),
+                    );
+                } else if id == self.split_tree.focused_window_id() {
+                    self.focus_window_showing(id, buf);
+                } else {
+                    self.show_in_window(id, buf);
+                }
+            }
             _ => self.report_misrouted(),
         }
     }
