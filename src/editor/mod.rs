@@ -191,6 +191,8 @@ pub struct Editor<T: TerminalBackend> {
     hovered_annotation: Option<crate::annotations::AnnotationId>,
     #[cfg(feature = "plugins")]
     plugin_mutation_rounds: Option<usize>,
+    #[cfg(feature = "plugins")]
+    plugin_undo_groups: Vec<crate::document::DocumentId>,
     git_gutter_seen_revision: std::collections::HashMap<crate::document::DocumentId, u64>,
     git_gutter_repo_cache:
         std::collections::HashMap<crate::document::DocumentId, Option<std::path::PathBuf>>,

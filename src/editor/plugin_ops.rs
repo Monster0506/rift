@@ -504,6 +504,7 @@ impl<T: TerminalBackend> Editor<T> {
                 }
                 self.apply_plugin_mutation(envelope.mutation, origin);
             }
+            self.close_plugin_undo_groups();
         }
         if outermost {
             if self.plugin_mutation_rounds.take() == Some(PLUGIN_MUTATION_ROUNDS)
@@ -527,12 +528,29 @@ impl<T: TerminalBackend> Editor<T> {
         }
     }
 
+    fn joins_undo_group(mutation: &PluginMutation) -> bool {
+        mutation.buffer_change().is_some()
+            || matches!(
+                mutation,
+                PluginMutation::UndoBreak { .. }
+                    | PluginMutation::Notify { .. }
+                    | PluginMutation::SetScroll(..)
+                    | PluginMutation::SetWindowScroll { .. }
+                    | PluginMutation::SetWindowCursor { .. }
+                    | PluginMutation::SetBufferVar { .. }
+                    | PluginMutation::SetSelection { .. }
+            )
+    }
+
     // Exhaustive on purpose: a new PluginMutation variant must be routed here.
     fn apply_plugin_mutation(
         &mut self,
         mutation: PluginMutation,
         origin: Option<PluginGeneration>,
     ) {
+        if !Self::joins_undo_group(&mutation) {
+            self.close_plugin_undo_groups();
+        }
         match mutation {
             PluginMutation::Notify { .. }
             | PluginMutation::OpenFloat(_)
@@ -563,6 +581,9 @@ impl<T: TerminalBackend> Editor<T> {
             | PluginMutation::CloseWindow { .. }
             | PluginMutation::SetWindowBuffer { .. }
             | PluginMutation::SplitWindow { .. } => self.apply_window_mutation(&mutation),
+            PluginMutation::UndoBuffer { .. }
+            | PluginMutation::UndoBreak { .. }
+            | PluginMutation::UndoGoto { .. } => self.apply_history_mutation(&mutation),
             PluginMutation::SaveBuffer { .. }
             | PluginMutation::SwitchToBuffer(_)
             | PluginMutation::OpenFile { .. }
@@ -655,11 +676,47 @@ impl<T: TerminalBackend> Editor<T> {
         }
     }
 
+    fn open_plugin_undo_group(&mut self, buf: DocumentId) {
+        if self.plugin_undo_groups.contains(&buf) {
+            return;
+        }
+        if let Some(doc) = self.document_manager.get_document_mut(buf) {
+            doc.begin_transaction("Plugin edit");
+            self.plugin_undo_groups.push(buf);
+        }
+    }
+
+    fn close_plugin_undo_groups(&mut self) {
+        for buf in std::mem::take(&mut self.plugin_undo_groups) {
+            if let Some(doc) = self.document_manager.get_document_mut(buf) {
+                doc.commit_transaction();
+            }
+        }
+    }
+
+    fn apply_history_mutation(&mut self, mutation: &PluginMutation) {
+        match *mutation {
+            PluginMutation::UndoBuffer { buf, count, redo } => {
+                self.replay_history(buf, Some(count), !redo);
+            }
+            PluginMutation::UndoBreak { buf } => {
+                if let Some(doc) = self.document_manager.get_document_mut(buf) {
+                    doc.checkpoint_edit_session();
+                }
+            }
+            PluginMutation::UndoGoto { buf, seq } => self.undo_goto_document(buf, seq),
+            _ => self.report_misrouted(),
+        }
+    }
+
     fn apply_buffer_change(&mut self, mutation: &PluginMutation) {
         let Some((buf, operation, change)) = mutation.buffer_change() else {
             self.report_misrouted();
             return;
         };
+        if operation == "text edit" {
+            self.open_plugin_undo_group(buf);
+        }
         let active = self.active_document_id() == buf;
         let Some(doc) = self.document_manager.get_document_mut(buf) else {
             self.drop_plugin_write(buf, operation);

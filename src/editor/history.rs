@@ -7,22 +7,31 @@ use crate::term::TerminalBackend;
 impl<T: TerminalBackend> Editor<T> {
     pub(super) fn do_undo(&mut self, count: Option<u64>) -> bool {
         crate::perf_span!("history_undo", crate::perf::PerfFields::default());
-        self.replay_history(count, true, "Already at oldest change")
+        let doc_id = self.active_document_id();
+        self.replay_history(doc_id, count, true)
     }
 
     pub(super) fn do_redo(&mut self, count: Option<u64>) -> bool {
         crate::perf_span!("history_redo", crate::perf::PerfFields::default());
-        self.replay_history(count, false, "Already at newest change")
+        let doc_id = self.active_document_id();
+        self.replay_history(doc_id, count, false)
     }
 
-    fn replay_history(
+    pub(super) fn replay_history(
         &mut self,
+        doc_id: crate::document::DocumentId,
         count: Option<u64>,
         undo: bool,
-        limit_message: &'static str,
     ) -> bool {
-        let doc_id = self.active_document_id();
-        let Ok(mut writer) = self.active_document().write() else {
+        let limit_message = if undo {
+            "Already at oldest change"
+        } else {
+            "Already at newest change"
+        };
+        let Some(doc) = self.document_manager.get_document_mut(doc_id) else {
+            return false;
+        };
+        let Ok(mut writer) = doc.write() else {
             return false;
         };
         writer.clear_selection();
@@ -38,16 +47,19 @@ impl<T: TerminalBackend> Editor<T> {
             }
             changed = true;
         }
-        if self.current_mode.is_visual() {
+        let active = doc_id == self.active_document_id();
+        if active && self.current_mode.is_visual() {
             self.set_mode(Mode::Normal);
         }
         if changed {
             self.finish_history_syntax(doc_id);
-        } else {
+        } else if active {
             self.notify(crate::notification::NotificationType::Info, limit_message);
         }
-        self.state.clear_command_line();
-        self.schedule_search_refresh(SearchRefresh::Debounced);
+        if active {
+            self.state.clear_command_line();
+            self.schedule_search_refresh(SearchRefresh::Debounced);
+        }
         true
     }
 
@@ -66,23 +78,28 @@ impl<T: TerminalBackend> Editor<T> {
     }
 
     pub(super) fn do_undo_goto(&mut self, seq: u64) {
-        let doc = self
-            .document_manager
-            .get_document_mut(self.active_document_id())
-            .unwrap();
+        let doc_id = self.active_document_id();
+        self.undo_goto_document(doc_id, seq);
+    }
+
+    pub(super) fn undo_goto_document(&mut self, doc_id: crate::document::DocumentId, seq: u64) {
+        let Some(doc) = self.document_manager.get_document_mut(doc_id) else {
+            return;
+        };
         match doc.goto_seq(seq) {
             Ok(()) => {
                 self.notify(
                     crate::notification::NotificationType::Info,
                     format!("Jumped to edit #{seq}"),
                 );
-
-                self.finish_history_syntax(self.active_document_id());
+                self.finish_history_syntax(doc_id);
             }
             Err(error) => self.notify_error(error),
         }
-        self.state.clear_command_line();
-        self.schedule_search_refresh(SearchRefresh::Debounced);
+        if doc_id == self.active_document_id() {
+            self.state.clear_command_line();
+            self.schedule_search_refresh(SearchRefresh::Debounced);
+        }
     }
 
     /// Navigate to previous (older) history entry

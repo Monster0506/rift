@@ -245,6 +245,7 @@ struct LuaSharedState {
     /// ID of the previously focused window, if any.
     previous_win_id: Option<u64>,
     win_ids: Vec<u64>,
+    written: std::collections::HashSet<u64>,
     win_failures: std::collections::HashMap<u64, String>,
     /// Snapshot of LSP diagnostics: `normalized_uri` -> [(line, col, severity, message)].
     /// severity: 1=error, 2=warning, 3=info, 4=hint
@@ -396,8 +397,11 @@ impl LuaSharedState {
     }
 
     fn queue_buffer_change(&mut self, mutation: PluginMutation) {
-        if let Some((id, _, change)) = mutation.buffer_change() {
+        if let Some((id, operation, change)) = mutation.buffer_change() {
             let buf = id.get();
+            if operation == "text edit" {
+                self.written.insert(buf);
+            }
             if let Some(snap) = self.bufs.get_mut(&buf) {
                 let buffer = &mut snap.buffer;
                 let revision = buffer.revision();
@@ -524,6 +528,7 @@ impl LuaSharedState {
             focused_win_id: 0,
             previous_win_id: None,
             win_ids: Vec::new(),
+            written: std::collections::HashSet::new(),
             win_failures: std::collections::HashMap::new(),
             lsp_diagnostics: std::collections::HashMap::new(),
             current_plugin: None,
@@ -1382,6 +1387,7 @@ impl LuaHost {
         s.focused_win_id = update.focused_win_id;
         s.previous_win_id = update.previous_win_id;
         s.win_ids = update.win_ids;
+        s.written.clear();
         let keys = update.keys;
         let synced = &mut s.synced;
         replace(

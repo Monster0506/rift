@@ -32,6 +32,55 @@ impl mlua::UserData for BufHandle {
         methods.add_method("set_var", |lua, this, (key, value): (String, LuaValue)| {
             set_var(lua, this.id, key, &value)
         });
+        methods.add_method(
+            "undo",
+            |lua, this, (count, callback): (Option<i64>, Option<LuaFunction>)| {
+                step_history(lua, this.id, count, callback.as_ref(), false)
+            },
+        );
+        methods.add_method(
+            "redo",
+            |lua, this, (count, callback): (Option<i64>, Option<LuaFunction>)| {
+                step_history(lua, this.id, count, callback.as_ref(), true)
+            },
+        );
+        methods.add_method("undo_break", |lua, this, ()| {
+            queue_history(
+                lua,
+                this.id,
+                PluginMutation::UndoBreak {
+                    buf: DocumentId::new(this.id),
+                },
+                false,
+            )
+        });
+        methods.add_method(
+            "undo_goto",
+            |lua, this, (seq, callback): (i64, Option<LuaFunction>)| {
+                if callback.is_some() {
+                    return Err(LuaError::RuntimeError(
+                        "b:undo_goto callbacks are not supported yet".into(),
+                    ));
+                }
+                let seq = u64::try_from(seq)
+                    .map_err(|_| LuaError::RuntimeError("sequence out of range".into()))?;
+                queue_history(
+                    lua,
+                    this.id,
+                    PluginMutation::UndoGoto {
+                        buf: DocumentId::new(this.id),
+                        seq,
+                    },
+                    true,
+                )
+            },
+        );
+        methods.add_method("undo_join", |lua, this, ()| {
+            unsupported(lua, this.id, "b:undo_join")
+        });
+        methods.add_method("undo_tree", |lua, this, _callback: Option<LuaFunction>| {
+            unsupported(lua, this.id, "b:undo_tree")
+        });
         methods.add_method("text", |lua, this, range: Option<LuaTable>| {
             text(lua, this.id, range.as_ref())
         });
@@ -429,6 +478,72 @@ fn selection_text(lua: &Lua, id: u64) -> LuaResult<LuaTable> {
         }
         Ok(out)
     })
+}
+
+fn queue_history(
+    lua: &Lua,
+    id: u64,
+    mutation: PluginMutation,
+    after_write_guard: bool,
+) -> LuaResult<()> {
+    let shared = lua
+        .app_data_ref::<Rc<RefCell<LuaSharedState>>>()
+        .ok_or_else(|| LuaError::RuntimeError("plugin state unavailable".into()))?;
+    let mut state = shared.borrow_mut();
+    if state.snapshot(id).is_none() {
+        return Err(LuaError::RuntimeError(format!("buffer {id} is closed")));
+    }
+    if !state.is_active {
+        return Err(LuaError::RuntimeError(
+            "cannot change history: plugin generation is retired".into(),
+        ));
+    }
+    if after_write_guard && state.written.contains(&id) {
+        return Err(LuaError::RuntimeError(
+            "cannot undo, redo, or jump after a write in the same callback".into(),
+        ));
+    }
+    state.mutations.push(mutation);
+    Ok(())
+}
+
+fn step_history(
+    lua: &Lua,
+    id: u64,
+    count: Option<i64>,
+    callback: Option<&LuaFunction>,
+    redo: bool,
+) -> LuaResult<()> {
+    if callback.is_some() {
+        return Err(LuaError::RuntimeError(format!(
+            "b:{} callbacks are not supported yet",
+            if redo { "redo" } else { "undo" }
+        )));
+    }
+    let count = match count {
+        None => 1,
+        Some(count) => u64::try_from(count)
+            .ok()
+            .filter(|&count| count >= 1)
+            .ok_or_else(|| LuaError::RuntimeError("count out of range".into()))?,
+    };
+    queue_history(
+        lua,
+        id,
+        PluginMutation::UndoBuffer {
+            buf: DocumentId::new(id),
+            count,
+            redo,
+        },
+        true,
+    )
+}
+
+fn unsupported(lua: &Lua, id: u64, name: &str) -> LuaResult<()> {
+    is_open(lua, id)?;
+    Err(LuaError::RuntimeError(format!(
+        "{name} is not supported yet"
+    )))
 }
 
 pub(super) fn cursor_at(lua: &Lua, id: u64, chars: usize) -> LuaResult<LuaTable> {

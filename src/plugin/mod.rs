@@ -354,6 +354,18 @@ pub(crate) enum PluginMutation {
         size: Option<usize>,
         focus: bool,
     },
+    UndoBuffer {
+        buf: DocumentId,
+        count: u64,
+        redo: bool,
+    },
+    UndoBreak {
+        buf: DocumentId,
+    },
+    UndoGoto {
+        buf: DocumentId,
+        seq: u64,
+    },
     /// Register a file extension -> language name mapping.
     RegisterFiletype {
         ext: String,

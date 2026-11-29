@@ -2081,3 +2081,97 @@ fn window_split_rejects_bad_options_and_past_the_quota() {
          assert(not ok and tostring(err):find('creation quota exceeded'), tostring(err))",
     );
 }
+
+const INSERT_AT_START: &str = "local function at(col) return { start = { row = 1, col = col }, stop = { row = 1, col = col } } end";
+
+#[test]
+fn writes_from_one_callback_form_one_undo_step() {
+    let mut editor = lua_editor("one\n");
+    lua_ok(
+        &editor,
+        &format!(
+            "{INSERT_AT_START} local b = rift.buf() b:set_text(at(0), 'A') b:set_text(at(1), 'B')"
+        ),
+    );
+    editor.apply_plugin_mutations();
+    assert_eq!(editor.active_document().buffer().to_string(), "ABone\n");
+
+    editor.do_undo(None);
+
+    assert_eq!(editor.active_document().buffer().to_string(), "one\n");
+}
+
+#[test]
+fn undo_break_starts_a_new_step_inside_one_callback() {
+    let mut editor = lua_editor("one\n");
+    lua_ok(
+        &editor,
+        &format!(
+            "{INSERT_AT_START} local b = rift.buf() b:set_text(at(0), 'A') b:undo_break() b:set_text(at(1), 'B')"
+        ),
+    );
+    editor.apply_plugin_mutations();
+    assert_eq!(editor.active_document().buffer().to_string(), "ABone\n");
+
+    editor.do_undo(None);
+
+    assert_eq!(editor.active_document().buffer().to_string(), "Aone\n");
+}
+
+#[test]
+fn buffer_undo_and_redo_replay_history_from_a_later_callback() {
+    let mut editor = lua_editor("one\n");
+    lua_ok(
+        &editor,
+        &format!("{INSERT_AT_START} rift.buf():set_text(at(0), 'A')"),
+    );
+    editor.apply_plugin_mutations();
+    editor.update_lua_state();
+
+    lua_ok(&editor, "rift.buf():undo()");
+    editor.apply_plugin_mutations();
+    assert_eq!(editor.active_document().buffer().to_string(), "one\n");
+    editor.update_lua_state();
+
+    lua_ok(&editor, "rift.buf():redo()");
+    editor.apply_plugin_mutations();
+    assert_eq!(editor.active_document().buffer().to_string(), "Aone\n");
+}
+
+#[test]
+fn undo_after_a_write_in_the_same_callback_raises() {
+    let editor = lua_editor("one\n");
+    lua_ok(
+        &editor,
+        &format!(
+            "{INSERT_AT_START} local b = rift.buf() b:set_text(at(0), 'A') \
+             for _, call in ipairs({{ b.undo, b.redo }}) do \
+               local ok, err = pcall(call, b) \
+               assert(not ok and tostring(err):find('after a write'), tostring(err)) \
+             end \
+             local ok, err = pcall(b.undo_goto, b, 0) \
+             assert(not ok and tostring(err):find('after a write'), tostring(err))"
+        ),
+    );
+}
+
+#[test]
+fn buffer_history_methods_reject_bad_arguments_and_unbuilt_features() {
+    let editor = lua_editor("one\n");
+    lua_ok(
+        &editor,
+        "local b = rift.buf() \
+         for _, bad in ipairs({ 0, -1 }) do \
+           local ok, err = pcall(b.undo, b, bad) \
+           assert(not ok and tostring(err):find('count out of range'), tostring(err)) \
+         end \
+         local ok, err = pcall(b.undo, b, 1, function() end) \
+         assert(not ok and tostring(err):find('not supported yet'), tostring(err)) \
+         ok, err = pcall(b.undo_goto, b, -3) \
+         assert(not ok and tostring(err):find('sequence out of range'), tostring(err)) \
+         ok, err = pcall(b.undo_join, b) \
+         assert(not ok and tostring(err):find('not supported yet'), tostring(err)) \
+         ok, err = pcall(b.undo_tree, b, function() end) \
+         assert(not ok and tostring(err):find('not supported yet'), tostring(err))",
+    );
+}

@@ -75,7 +75,7 @@ impl Document {
         self.transaction_depth = depth;
     }
 
-    pub(in crate::document) fn begin_transaction(&mut self, description: impl Into<String>) {
+    pub(crate) fn begin_transaction(&mut self, description: impl Into<String>) {
         if self.transaction_depth == 0 {
             self.commit_pending_ghost();
         }
@@ -88,7 +88,7 @@ impl Document {
         }
     }
 
-    pub(in crate::document) fn commit_transaction(&mut self) {
+    pub(crate) fn commit_transaction(&mut self) {
         if self.transaction_depth == 0 {
             return;
         }

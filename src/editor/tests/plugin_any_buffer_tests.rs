@@ -913,3 +913,21 @@ fn buf_open_rejects_an_unknown_window() {
         "{err:?}"
     );
 }
+
+#[test]
+fn buffer_undo_works_on_a_background_buffer() {
+    let (_dir, mut editor, first, _second) = background_file();
+    lua_ok(
+        &editor,
+        &format!(
+            "rift.buf({first}):set_text({{ start = {{ row = 1, col = 0 }}, stop = {{ row = 1, col = 0 }} }}, 'X')"
+        ),
+    );
+    sync(&mut editor);
+    assert_eq!(text(&editor, first), "Xalpha\nbeta");
+
+    lua_ok(&editor, &format!("rift.buf({first}):undo()"));
+    sync(&mut editor);
+
+    assert_eq!(text(&editor, first), "alpha\nbeta");
+}
