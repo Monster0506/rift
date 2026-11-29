@@ -37,6 +37,8 @@ pub(crate) struct SplitTree {
     pub(super) focused_window: WindowId,
     previous_window: Option<WindowId>,
     next_window_id: WindowId,
+    plugin_ids: std::cell::RefCell<Vec<WindowId>>,
+    forced_id: Option<WindowId>,
 }
 
 impl SplitTree {
@@ -53,7 +55,52 @@ impl SplitTree {
             focused_window: window_id,
             previous_window: None,
             next_window_id: WindowId::new(2),
+            plugin_ids: std::cell::RefCell::new(Vec::new()),
+            forced_id: None,
         }
+    }
+
+    #[cfg(feature = "plugins")]
+    pub(crate) fn refill_plugin_ids(&self, unused: &[u64]) -> Vec<u64> {
+        let mut reserved = self.plugin_ids.borrow_mut();
+        reserved.retain(|id| !unused.contains(&id.get()));
+        let mut ids = Vec::with_capacity(32);
+        let mut id = self.next_window_id;
+        while ids.len() < 32 {
+            if !reserved.contains(&id) {
+                reserved.push(id);
+                ids.push(id.get());
+            }
+            id = id.next();
+        }
+        ids.reverse();
+        ids
+    }
+
+    #[cfg(feature = "plugins")]
+    pub(crate) fn claim_plugin_id(&mut self, id: WindowId) -> bool {
+        let mut reserved = self.plugin_ids.borrow_mut();
+        let Some(index) = reserved.iter().position(|&held| held == id) else {
+            return false;
+        };
+        reserved.swap_remove(index);
+        drop(reserved);
+        self.forced_id = Some(id);
+        true
+    }
+
+    #[cfg(feature = "plugins")]
+    pub(crate) const fn abandon_plugin_id(&mut self) {
+        self.forced_id = None;
+    }
+
+    fn allocate_id(&self) -> WindowId {
+        let reserved = self.plugin_ids.borrow();
+        let mut id = self.next_window_id;
+        while reserved.contains(&id) {
+            id = id.next();
+        }
+        id
     }
 
     pub(super) fn split(
@@ -112,8 +159,8 @@ impl SplitTree {
             return None;
         }
 
-        let new_id = self.next_window_id;
-        self.next_window_id = self.next_window_id.next();
+        let new_id = self.forced_id.take().unwrap_or_else(|| self.allocate_id());
+        self.next_window_id = self.next_window_id.max(new_id.next());
 
         self.windows.insert(
             new_id,

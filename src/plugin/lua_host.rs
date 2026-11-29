@@ -244,6 +244,8 @@ struct LuaSharedState {
     focused_win_id: u64,
     /// ID of the previously focused window, if any.
     previous_win_id: Option<u64>,
+    win_ids: Vec<u64>,
+    win_failures: std::collections::HashMap<u64, String>,
     /// Snapshot of LSP diagnostics: `normalized_uri` -> [(line, col, severity, message)].
     /// severity: 1=error, 2=warning, 3=info, 4=hint
     lsp_diagnostics: LspDiagnosticsSnapshot,
@@ -521,6 +523,8 @@ impl LuaSharedState {
             win_list: Vec::new(),
             focused_win_id: 0,
             previous_win_id: None,
+            win_ids: Vec::new(),
+            win_failures: std::collections::HashMap::new(),
             lsp_diagnostics: std::collections::HashMap::new(),
             current_plugin: None,
             plugin_health: std::collections::HashMap::new(),
@@ -1295,6 +1299,18 @@ impl LuaHost {
         std::mem::take(&mut self.shared.borrow_mut().creation_ids)
     }
 
+    pub(super) fn take_window_ids(&self) -> Vec<u64> {
+        std::mem::take(&mut self.shared.borrow_mut().win_ids)
+    }
+
+    pub(super) fn note_window_failure(&self, id: u64, reason: String) {
+        let mut guard = self.shared.borrow_mut();
+        let s = &mut *guard;
+        s.win_list.retain(|win| win.id != id);
+        s.win_failures.insert(id, reason);
+        s.synced.win_list = None;
+    }
+
     pub(super) fn note_creation_failure(&self, id: u64, reason: String) {
         let mut guard = self.shared.borrow_mut();
         let s = &mut *guard;
@@ -1351,6 +1367,7 @@ impl LuaHost {
         s.scroll = update.scroll;
         s.focused_win_id = update.focused_win_id;
         s.previous_win_id = update.previous_win_id;
+        s.win_ids = update.win_ids;
         let keys = update.keys;
         let synced = &mut s.synced;
         replace(

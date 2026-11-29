@@ -115,6 +115,7 @@ pub(crate) struct StateUpdate<'a> {
     pub(crate) window_size: (u16, u16),
     pub(crate) scroll: (usize, usize),
     pub(crate) focused_win_id: u64,
+    pub(crate) win_ids: Vec<u64>,
     pub(crate) previous_win_id: Option<u64>,
     pub(crate) keys: SyncKeys,
     pub(crate) buf_list: Option<Vec<BufEntry>>,

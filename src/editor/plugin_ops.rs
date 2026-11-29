@@ -184,6 +184,8 @@ impl<T: TerminalBackend> Editor<T> {
         let scroll = self.focused_viewport().scroll_position();
         let scroll = (scroll.top_line, scroll.left_col);
         let focused_win_id = self.split_tree.focused_window_id().get();
+        let taken_window_ids = self.plugin_host.lua_take_window_ids();
+        let win_ids = self.split_tree.refill_plugin_ids(&taken_window_ids);
         let previous_win_id = self
             .split_tree
             .previous_window()
@@ -211,6 +213,7 @@ impl<T: TerminalBackend> Editor<T> {
                 window_size,
                 scroll,
                 focused_win_id,
+                win_ids,
                 previous_win_id,
                 keys,
                 buf_list,
@@ -558,7 +561,8 @@ impl<T: TerminalBackend> Editor<T> {
             | PluginMutation::FocusPreviousWindow
             | PluginMutation::FocusWindow { .. }
             | PluginMutation::CloseWindow { .. }
-            | PluginMutation::SetWindowBuffer { .. } => self.apply_window_mutation(&mutation),
+            | PluginMutation::SetWindowBuffer { .. }
+            | PluginMutation::SplitWindow { .. } => self.apply_window_mutation(&mutation),
             PluginMutation::SaveBuffer { .. }
             | PluginMutation::SwitchToBuffer(_)
             | PluginMutation::OpenFile { .. }
@@ -752,6 +756,31 @@ impl<T: TerminalBackend> Editor<T> {
                     self.focus_window_showing(id, buf);
                 } else {
                     self.show_in_window(id, buf);
+                }
+            }
+            PluginMutation::SplitWindow {
+                win,
+                target,
+                direction,
+                buf,
+                size,
+                focus,
+            } => {
+                let request = super::ops::windows::PluginSplit {
+                    new: crate::split::window::WindowId::new(win),
+                    target: crate::split::window::WindowId::new(target),
+                    direction,
+                    buf,
+                    size,
+                    focus,
+                };
+                if let Err(reason) = self.split_window_for_plugin(&request) {
+                    self.plugin_host
+                        .lua_note_window_failure(win, reason.clone());
+                    self.notify(
+                        crate::notification::NotificationType::Warning,
+                        format!("window {win} could not be created: {reason}"),
+                    );
                 }
             }
             _ => self.report_misrouted(),

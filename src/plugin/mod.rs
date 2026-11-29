@@ -346,6 +346,14 @@ pub(crate) enum PluginMutation {
         win: u64,
         buf: DocumentId,
     },
+    SplitWindow {
+        win: u64,
+        target: u64,
+        direction: crate::split::navigation::Direction,
+        buf: Option<DocumentId>,
+        size: Option<usize>,
+        focus: bool,
+    },
     /// Register a file extension -> language name mapping.
     RegisterFiletype {
         ext: String,
@@ -1015,6 +1023,18 @@ impl PluginHost {
     pub(crate) fn lua_note_creation_failure(&self, id: u64, reason: String) {
         if let Some(lua) = self.lua.as_ref() {
             lua.note_creation_failure(id, reason);
+        }
+    }
+
+    pub(crate) fn lua_take_window_ids(&self) -> Vec<u64> {
+        self.lua
+            .as_ref()
+            .map_or_else(Vec::new, lua_host::LuaHost::take_window_ids)
+    }
+
+    pub(crate) fn lua_note_window_failure(&self, id: u64, reason: String) {
+        if let Some(lua) = self.lua.as_ref() {
+            lua.note_window_failure(id, reason);
         }
     }
 

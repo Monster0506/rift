@@ -22,6 +22,15 @@ pub(in crate::editor) enum PanelSplit {
     Below,
 }
 
+#[cfg(feature = "plugins")]
+pub(in crate::editor) struct PluginSplit {
+    pub(in crate::editor) new: WindowId,
+    pub(in crate::editor) target: WindowId,
+    pub(in crate::editor) direction: Direction,
+    pub(in crate::editor) buf: Option<DocumentId>,
+    pub(in crate::editor) size: Option<usize>,
+    pub(in crate::editor) focus: bool,
+}
 impl<T: TerminalBackend> Editor<T> {
     fn window_layouts(&self) -> Vec<crate::split::layout::WindowLayout> {
         let size = self
@@ -348,6 +357,54 @@ impl<T: TerminalBackend> Editor<T> {
         self.split_tree
             .resize(id, direction, f64::from(delta), &layouts);
         self.request_full_redraw();
+    }
+
+    #[cfg(feature = "plugins")]
+    pub(in crate::editor) fn split_window_for_plugin(
+        &mut self,
+        request: &PluginSplit,
+    ) -> Result<(), String> {
+        let target_buf = self
+            .split_tree
+            .get_window(request.target)
+            .map(|window| window.document_id)
+            .ok_or_else(|| format!("window {} is closed", request.target))?;
+        let buf = request.buf.unwrap_or(target_buf);
+        if self.document_manager.get_document(buf).is_none() {
+            return Err(format!("no open buffer {}", buf.get()));
+        }
+        if !self.split_tree.claim_plugin_id(request.new) {
+            return Err("window id was not reserved".to_string());
+        }
+        let (axis, before) = match request.direction {
+            Direction::Right => (SplitDirection::Vertical, false),
+            Direction::Left => (SplitDirection::Vertical, true),
+            Direction::Down => (SplitDirection::Horizontal, false),
+            Direction::Up => (SplitDirection::Horizontal, true),
+        };
+        let attempt = if before {
+            self.split_window_before(request.target, axis, buf, 0.5)
+        } else {
+            self.split_window_beside(request.target, axis, buf)
+        };
+        self.split_tree.abandon_plugin_id();
+        let opened = attempt.ok_or_else(|| "window cannot be split".to_string())?;
+        if let Some(size) = request.size {
+            let layouts = self.window_layouts();
+            if let Some(layout) = layouts.iter().find(|layout| layout.window_id == opened) {
+                let current = match axis {
+                    SplitDirection::Vertical => layout.cols,
+                    SplitDirection::Horizontal => layout.rows,
+                };
+                let delta = i32::try_from(size).unwrap_or(i32::MAX)
+                    - i32::try_from(current).unwrap_or(i32::MAX);
+                self.resize_window(opened, axis, delta);
+            }
+        }
+        if request.focus {
+            self.focus_window(opened);
+        }
+        Ok(())
     }
 
     pub(crate) fn equalize_windows(&mut self) {

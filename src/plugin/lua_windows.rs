@@ -89,6 +89,10 @@ impl mlua::UserData for WinHandle {
 }
 
 fn add_layout_methods<M: mlua::UserDataMethods<WinHandle>>(methods: &mut M) {
+    methods.add_method("split", |lua, this, opts: LuaTable| {
+        let id = split(lua, this.id, &opts)?;
+        win_value(lua, id)
+    });
     methods.add_method("focus", |lua, this, callback: Option<LuaFunction>| {
         reject_callback(callback.as_ref(), "w:focus")?;
         queue(lua, this.id, PluginMutation::FocusWindow { win: this.id })
@@ -300,6 +304,67 @@ fn resize(lua: &Lua, id: u64, opts: &LuaTable) -> LuaResult<()> {
     Ok(())
 }
 
+fn split(lua: &Lua, id: u64, opts: &LuaTable) -> LuaResult<u64> {
+    for pair in opts.pairs::<String, LuaValue>() {
+        let (key, _) = pair?;
+        if !matches!(key.as_str(), "dir" | "buf" | "size" | "focus") {
+            return Err(LuaError::RuntimeError(format!(
+                "unknown split option \"{key}\""
+            )));
+        }
+    }
+    let dir: String = opts
+        .get::<Option<String>>("dir")?
+        .ok_or_else(|| LuaError::RuntimeError("w:split needs dir".into()))?;
+    let direction = parse_direction(&dir)?;
+    let buf = opts
+        .get::<Option<handles_api::BufArg>>("buf")?
+        .map(|buf| buf.0);
+    let size = match opts.get::<Option<i64>>("size")? {
+        Some(size) => Some(
+            usize::try_from(size)
+                .ok()
+                .filter(|&size| size >= 1)
+                .ok_or_else(|| LuaError::RuntimeError("size out of range".into()))?,
+        ),
+        None => None,
+    };
+    let focus = opts.get::<Option<bool>>("focus")?.unwrap_or(false);
+    let entry = open(lua, id)?;
+    let shared = state_rc(lua)?;
+    let mut state = shared.borrow_mut();
+    if let Some(buf) = buf {
+        if state.snapshot(buf).is_none() {
+            return Err(LuaError::RuntimeError(format!("no open buffer {buf}")));
+        }
+    }
+    if !state.is_active {
+        return Err(LuaError::RuntimeError(
+            "cannot change window: plugin generation is retired".into(),
+        ));
+    }
+    let new = state.win_ids.pop().ok_or_else(|| {
+        LuaError::RuntimeError("creation quota exceeded; continue from rift.schedule".into())
+    })?;
+    let mut provisional = entry.clone();
+    provisional.id = new;
+    if let Some(buf) = buf {
+        provisional.buf = usize::try_from(buf).map_err(LuaError::external)?;
+    }
+    provisional.top = 0;
+    provisional.left = 0;
+    state.win_list.push(provisional);
+    state.synced.win_list = None;
+    state.mutations.push(PluginMutation::SplitWindow {
+        win: new,
+        target: id,
+        direction,
+        buf: buf.map(crate::document::DocumentId::new),
+        size,
+        focus,
+    });
+    Ok(new)
+}
 fn find(lua: &Lua, id: u64) -> LuaResult<Option<WinEntry>> {
     let state = state_rc(lua)?;
     let state = state.borrow();
@@ -307,7 +372,14 @@ fn find(lua: &Lua, id: u64) -> LuaResult<Option<WinEntry>> {
 }
 
 fn open(lua: &Lua, id: u64) -> LuaResult<WinEntry> {
-    find(lua, id)?.ok_or_else(|| LuaError::RuntimeError(format!("window {id} is closed")))
+    if let Some(entry) = find(lua, id)? {
+        return Ok(entry);
+    }
+    let failure = state_rc(lua)?.borrow().win_failures.get(&id).cloned();
+    Err(LuaError::RuntimeError(match failure {
+        Some(reason) => format!("creation failed: {reason}"),
+        None => format!("window {id} is closed"),
+    }))
 }
 
 fn buf_id(entry: &WinEntry) -> LuaResult<u64> {

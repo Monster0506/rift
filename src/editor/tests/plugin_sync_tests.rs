@@ -1950,3 +1950,121 @@ fn window_resize_rejects_bad_options() {
          assert(not ok and tostring(err):find('not supported yet'), tostring(err))",
     );
 }
+
+#[test]
+fn window_split_returns_a_handle_that_works_before_and_after_apply() {
+    let mut editor = lua_editor("one\n");
+    editor.update_lua_state();
+    lua_ok(
+        &editor,
+        "local n = rift.win():split({ dir = 'right' }) _G.n = n \
+         assert(n:is_valid()) assert(n ~= rift.win()) \
+         assert(#rift.win.list() == 2)",
+    );
+    editor.apply_plugin_mutations();
+    editor.update_and_render().unwrap();
+    editor.update_lua_state();
+    lua_ok(
+        &editor,
+        "assert(#rift.win.list() == 2) assert(_G.n:is_valid()) \
+         assert(rift.win() ~= _G.n) assert(_G.n:buf() == rift.buf())",
+    );
+}
+
+#[test]
+fn window_split_can_focus_the_new_window_and_show_another_buffer() {
+    let mut editor = lua_editor("one\n");
+    editor.update_lua_state();
+    lua_ok(
+        &editor,
+        "_G.b = rift.buf.create({ lines = { 'two' } }) \
+         _G.n = rift.win():split({ dir = 'down', buf = _G.b, focus = true })",
+    );
+    editor.apply_plugin_mutations();
+    editor.update_and_render().unwrap();
+    editor.update_lua_state();
+    lua_ok(
+        &editor,
+        "assert(rift.win() == _G.n) assert(_G.n:buf() == _G.b)",
+    );
+}
+
+#[test]
+fn window_split_size_sets_the_new_window_width() {
+    let mut editor = lua_editor("one\n");
+    editor.update_lua_state();
+    lua_ok(
+        &editor,
+        "_G.n = rift.win():split({ dir = 'left', size = 20 })",
+    );
+    editor.apply_plugin_mutations();
+    editor.update_and_render().unwrap();
+    editor.update_lua_state();
+    lua_ok(
+        &editor,
+        "local width = _G.n:info().width assert(math.abs(width - 20) <= 2, width)",
+    );
+}
+
+#[test]
+fn window_split_fails_on_first_use_when_the_target_closes_before_apply() {
+    let mut editor = lua_editor("one\n");
+    do_vsplit(&mut editor);
+    editor.update_lua_state();
+    let focused = editor.split_tree.focused_window_id();
+    let target = editor
+        .split_tree
+        .windows()
+        .map(|(id, _)| *id)
+        .find(|id| *id != focused)
+        .unwrap();
+    lua_ok(
+        &editor,
+        &format!(
+            "_G.reserved = rift.win({}):split({{ dir = 'right' }})",
+            target.get()
+        ),
+    );
+    assert!(editor.close_window(target));
+    editor.apply_plugin_mutations();
+    editor.update_lua_state();
+    lua_ok(
+        &editor,
+        "assert(not _G.reserved:is_valid()) \
+         local ok, err = pcall(_G.reserved.info, _G.reserved) \
+         assert(not ok and tostring(err):find('creation failed'), tostring(err)) \
+         assert(#rift.win.list() == 1, #rift.win.list())",
+    );
+}
+
+#[test]
+fn window_split_reservation_survives_a_user_split_before_apply() {
+    let mut editor = lua_editor("one\n");
+    editor.update_lua_state();
+    lua_ok(&editor, "_G.reserved = rift.win():split({ dir = 'right' })");
+    do_vsplit(&mut editor);
+    editor.apply_plugin_mutations();
+    editor.update_lua_state();
+    lua_ok(
+        &editor,
+        "assert(_G.reserved:is_valid()) assert(#rift.win.list() == 3) \
+         assert(_G.reserved ~= rift.win())",
+    );
+}
+
+#[test]
+fn window_split_rejects_bad_options_and_past_the_quota() {
+    let editor = lua_editor("one\n");
+    editor.update_lua_state();
+    lua_ok(
+        &editor,
+        "local w = rift.win() \
+         for _, bad in ipairs({ {}, { dir = 'sideways' }, { dir = 'left', size = 0 }, \
+             { dir = 'left', depth = 1 }, { dir = 'left', buf = 99999 } }) do \
+           assert(not pcall(w.split, w, bad)) \
+         end \
+         for _ = 1, 32 do w:split({ dir = 'right' }) end \
+         local ok, err = pcall(w.split, w, { dir = 'right' }) \
+         assert(not ok and tostring(err):find('creation quota exceeded'), tostring(err))",
+    );
+}
