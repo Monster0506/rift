@@ -1,8 +1,14 @@
-use super::{lua_to_json, LuaHost, LuaSharedState};
+use super::LuaHost;
+#[cfg(feature = "lsp")]
+use super::{lua_to_json, LuaSharedState};
+#[cfg(feature = "lsp")]
 use crate::action::{Action, EditorAction};
+#[cfg(feature = "lsp")]
 use crate::plugin::PluginMutation;
 use mlua::prelude::*;
+#[cfg(feature = "lsp")]
 use std::cell::RefCell;
+#[cfg(feature = "lsp")]
 use std::rc::Rc;
 
 impl LuaHost {
@@ -155,32 +161,17 @@ impl LuaHost {
         Ok(())
     }
 
-    // Stand-in rift.lsp when `lsp` is off: entry points stay callable
-    // (as no-ops) so a plugin referencing rift.lsp.* doesn't hard-error.
     #[cfg(not(feature = "lsp"))]
     pub(super) fn register_lsp_stub(lua: &Lua, api: &LuaTable) -> LuaResult<()> {
         let lsp = lua.create_table()?;
-        let noop = lua.create_function(|_, _: LuaMultiValue| -> LuaResult<()> { Ok(()) })?;
-        for name in [
-            "register",
-            "goto_definition",
-            "references",
-            "hover",
-            "rename",
-            "rename_dialog",
-            "diagnostics_panel",
-            "format",
-            "code_action",
-            "diagnostic_next",
-            "diagnostic_prev",
-        ] {
-            lsp.set(name, noop.clone())?;
+        let unavailable = lua.create_function(|_, _: LuaMultiValue| -> LuaResult<()> {
+            Err(LuaError::RuntimeError("lsp feature not compiled in".into()))
+        })?;
+        for (name, _) in crate::plugin::api_decl::API {
+            if let Some(name) = name.strip_prefix("lsp.") {
+                lsp.set(name, unavailable.clone())?;
+            }
         }
-        let empty_diagnostics =
-            lua.create_function(|lua, _: LuaMultiValue| -> LuaResult<LuaTable> {
-                lua.create_table()
-            })?;
-        lsp.set("get_diagnostics", empty_diagnostics)?;
         api.set("lsp", lsp)?;
         Ok(())
     }

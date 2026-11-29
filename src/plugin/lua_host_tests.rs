@@ -2220,34 +2220,21 @@ fn test_lsp_register_queues_mutation() {
     }
 }
 
-/// Without the `lsp` feature, `rift.lsp` is a table of no-ops rather than
-/// missing entirely, so a plugin written for a full build doesn't hard-error.
 #[cfg(not(feature = "lsp"))]
 #[test]
-fn test_lsp_stub_functions_are_callable_and_no_op() {
+fn test_lsp_stub_functions_raise_not_compiled_in() {
     let host = make_host();
-    let err = host.exec(
-        r#"
-        rift.lsp.register({ language = "rust", command = "rust-analyzer" })
-        rift.lsp.goto_definition()
-        rift.lsp.references()
-        rift.lsp.hover()
-        rift.lsp.rename("new_name")
-        rift.lsp.rename_dialog()
-        rift.lsp.diagnostics_panel()
-        rift.lsp.format()
-        rift.lsp.code_action()
-        rift.lsp.diagnostic_next()
-        rift.lsp.diagnostic_prev()
-        local diags = rift.lsp.get_diagnostics()
-        assert(type(diags) == "table" and #diags == 0)
-    "#,
-    );
-    assert!(err.is_none(), "{err:?}");
-    assert!(
-        host.drain_mutations().is_empty(),
-        "stub rift.lsp functions must not queue any mutation"
-    );
+    for call in [
+        r#"rift.lsp.register({ language = "rust", command = "rust-analyzer" })"#,
+        "rift.lsp.goto_definition()",
+        "rift.lsp.hover()",
+        r#"rift.lsp.rename("new_name")"#,
+        "rift.lsp.get_diagnostics()",
+    ] {
+        let err = host.exec(call).unwrap_or_default();
+        assert!(err.contains("lsp feature not compiled in"), "{call}: {err}");
+    }
+    assert!(host.drain_mutations().is_empty());
 }
 
 /// Regression: a plugin handler that loops forever (e.g. a full-document
