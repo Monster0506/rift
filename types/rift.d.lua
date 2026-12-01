@@ -105,8 +105,12 @@ function rift.insert(...) end -- Rust
 function rift.inspect(...) end -- Lua
 function rift.is_dirty(...) end -- Rust
 function rift.job.close_stdin(...) end -- Rust
+function rift.job.exec(...) end -- Rust
+function rift.job.list(...) end -- Rust
+function rift.job.run(...) end -- Lua
 function rift.job.send(...) end -- Rust
 function rift.job.shell(...) end -- Rust
+function rift.job.spawn(...) end -- Rust
 function rift.job.start(...) end -- Rust
 function rift.job.stop(...) end -- Rust
 function rift.json.decode(...) end -- Lua
@@ -144,7 +148,10 @@ function rift.register_grammar(...) end -- Rust
 function rift.reload_buf(...) end -- Rust
 function rift.replace_lines(...) end -- Rust
 function rift.save(...) end -- Rust
+function rift.schedule(...) end -- Lua
 function rift.search(...) end -- Rust
+function rift.search.pattern(...) end -- Rust
+function rift.search.set_pattern(...) end -- Rust
 function rift.set_buffer_var(...) end -- Rust
 function rift.set_current_line(...) end -- Lua
 function rift.set_cursor(...) end -- Rust
@@ -156,7 +163,10 @@ function rift.switch_buf(...) end -- Rust
 function rift.sys.info(...) end -- Rust
 function rift.sys.now(...) end -- Rust
 function rift.sys.open(...) end -- Rust
+function rift.throttle(...) end -- Lua
 function rift.timer(...) end -- Rust
+function rift.timer.list(...) end -- Rust
+function rift.timer.start(...) end -- Rust
 function rift.timer_stop(...) end -- Rust
 function rift.treesitter.captures_at(...) end -- Rust
 function rift.treesitter.get_language(...) end -- Rust
@@ -174,6 +184,9 @@ function rift.treesitter.start(...) end -- Rust
 function rift.treesitter.stop(...) end -- Rust
 function rift.ui.float(...) end -- Rust
 function rift.ui.floats(...) end -- Rust
+function rift.ui.messages(...) end -- Rust
+function rift.ui.redraw(...) end -- Rust
+function rift.ui.size(...) end -- Rust
 function rift.unmap(...) end -- Rust
 function rift.unmap_buffer_kind(...) end -- Rust
 function rift.win(...) end -- Rust

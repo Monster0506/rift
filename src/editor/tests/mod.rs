@@ -32,15 +32,21 @@ mod plugin_highlight_tests;
 #[cfg(feature = "plugins")]
 mod plugin_identity_tests;
 #[cfg(feature = "plugins")]
+mod plugin_job_handle_tests;
+#[cfg(feature = "plugins")]
 mod plugin_job_tests;
 #[cfg(feature = "plugins")]
 mod plugin_keymap_tests;
 #[cfg(feature = "plugins")]
 mod plugin_loading_tests;
 #[cfg(feature = "plugins")]
+mod plugin_search_tests;
+#[cfg(feature = "plugins")]
 mod plugin_settings_tests;
 #[cfg(feature = "plugins")]
 mod plugin_sync_tests;
+#[cfg(feature = "plugins")]
+mod plugin_timer_tests;
 #[cfg(all(feature = "treesitter", feature = "plugins"))]
 mod plugin_treesitter_tests;
 mod region_bank_ops_tests;

@@ -268,6 +268,7 @@ struct LuaSharedState {
     closing: std::collections::HashSet<u64>,
     timers: timer_api::Timers,
     plugin_options: plugin_options_api::PluginOptions,
+    search_pattern: Option<String>,
     #[cfg(feature = "treesitter")]
     language_loader: Arc<crate::syntax::loader::LanguageLoader>,
     #[cfg(feature = "treesitter")]
@@ -563,6 +564,7 @@ impl LuaSharedState {
             closing: std::collections::HashSet::new(),
             timers: timer_api::Timers::default(),
             plugin_options: plugin_options_api::PluginOptions::default(),
+            search_pattern: None,
             #[cfg(feature = "treesitter")]
             language_loader,
             #[cfg(feature = "treesitter")]
@@ -793,6 +795,33 @@ function rift.debounce(fn, ms)
     end
 end
 
+function rift.throttle(fn, ms)
+    local waiting, pending
+    local function open_window()
+        waiting = rift.timer(ms, function()
+            waiting = nil
+            if pending then
+                local args = pending
+                pending = nil
+                open_window()
+                fn(table.unpack(args, 1, args.n))
+            end
+        end)
+    end
+    return function(...)
+        if waiting then
+            pending = table.pack(...)
+            return
+        end
+        open_window()
+        fn(...)
+    end
+end
+
+function rift.schedule(fn)
+    rift.defer(fn)
+end
+
 -- rift.plugins - plugin ownership and lifecycle management
 rift.plugins = {}
 rift.plugins.enable = _rift_enable_plugin
@@ -893,6 +922,42 @@ function rift.plugins.unload(name)
     end
     _rift_unload_owned(name)
     _rift_load_errors[name] = nil
+end
+
+function rift.job.run(cmd, opts, cb)
+    if type(opts) == "function" then
+        cb, opts = opts, nil
+    end
+    if type(cb) ~= "function" then
+        error("rift.job.run: a callback is required", 2)
+    end
+    local spec = {}
+    for key, value in pairs(opts or {}) do spec[key] = value end
+    local out, err = {}, {}
+    spec.on_stdout = function(lines)
+        for _, line in ipairs(lines) do out[#out + 1] = line end
+    end
+    spec.on_stderr = function(lines)
+        for _, line in ipairs(lines) do err[#err + 1] = line end
+    end
+    spec.on_exit = function(code)
+        local result = {
+            code = code,
+            stdout = table.concat(out, "\n"),
+            stderr = table.concat(err, "\n"),
+        }
+        if code == -1 then
+            cb("job failed to run", result)
+        else
+            cb(nil, result)
+        end
+    end
+    if type(cmd) == "table" then
+        spec.cmd = cmd[1]
+        spec.args = { table.unpack(cmd, 2) }
+        return rift.job.spawn(spec)
+    end
+    return rift.job.exec(cmd, spec)
 end
 "#;
 
@@ -1031,6 +1096,8 @@ impl LuaHost {
         highlight_api::register(&lua, &api, &shared)?;
         treesitter_api::register(&lua, &api, &shared)?;
         timer_api::register(&lua, &api, &shared)?;
+        search_api::register(&lua, &api, &shared)?;
+        ui_api::register(&lua, &api, &shared)?;
         Self::finish(lua, api, shared, hook_deadline, generation)
     }
 
@@ -1387,6 +1454,7 @@ impl LuaHost {
         }
         s.mode = update.mode.to_string();
         s.window_size = update.window_size;
+        s.search_pattern = update.search_pattern;
         s.scroll = update.scroll;
         s.focused_win_id = update.focused_win_id;
         s.previous_win_id = update.previous_win_id;
@@ -2232,6 +2300,10 @@ mod floats_api;
 #[path = "lua_jobs.rs"]
 mod jobs_api;
 
+#[cfg(test)]
+#[path = "lua_jobs_tests.rs"]
+mod jobs_tests;
+
 #[path = "lua_lsp.rs"]
 mod lsp_api;
 
@@ -2240,6 +2312,16 @@ mod highlight_api;
 
 #[path = "lua_timers.rs"]
 mod timer_api;
+
+#[path = "lua_search.rs"]
+mod search_api;
+
+#[path = "lua_ui.rs"]
+mod ui_api;
+
+#[cfg(test)]
+#[path = "lua_search_tests.rs"]
+mod search_tests;
 
 #[cfg(feature = "treesitter")]
 #[path = "lua_treesitter.rs"]
@@ -2282,3 +2364,7 @@ mod files_tests;
 #[cfg(test)]
 #[path = "lua_plugin_tests.rs"]
 mod plugin_tests;
+
+#[cfg(test)]
+#[path = "lua_services_tests.rs"]
+mod services_tests;

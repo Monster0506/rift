@@ -211,6 +211,7 @@ impl<T: TerminalBackend> Editor<T> {
                 creation_ids,
                 mode,
                 window_size,
+                search_pattern: self.state.last_search_query.clone(),
                 scroll,
                 focused_win_id,
                 win_ids,
@@ -564,7 +565,9 @@ impl<T: TerminalBackend> Editor<T> {
             | PluginMutation::CloseFloat
             | PluginMutation::SetCursorHoldDelay(_)
             | PluginMutation::ExecAction(_)
-            | PluginMutation::SetOption { .. } => self.apply_ui_mutation(mutation),
+            | PluginMutation::SetOption { .. }
+            | PluginMutation::SetSearchPattern(_)
+            | PluginMutation::RequestRedraw => self.apply_ui_mutation(mutation),
             PluginMutation::AppendLines { .. }
             | PluginMutation::InsertAtCursor { .. }
             | PluginMutation::DeleteBefore { .. }
@@ -680,6 +683,10 @@ impl<T: TerminalBackend> Editor<T> {
             PluginMutation::SetOption { buf, name, value } => {
                 self.plugin_set_option(buf, &name, &value);
             }
+            PluginMutation::SetSearchPattern(pattern) => {
+                self.set_search_pattern(pattern.as_deref());
+            }
+            PluginMutation::RequestRedraw => self.request_full_redraw(),
             _ => self.report_misrouted(),
         }
     }

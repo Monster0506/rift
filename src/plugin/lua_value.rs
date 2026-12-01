@@ -12,6 +12,31 @@ pub(super) fn lua_index(value: i64) -> usize {
     usize::try_from(value.max(0)).unwrap_or(usize::MAX)
 }
 
+pub(super) fn interned<T: mlua::UserData + 'static>(
+    lua: &mlua::Lua,
+    key: &str,
+    id: u64,
+    make: impl FnOnce() -> T,
+) -> mlua::Result<mlua::AnyUserData> {
+    let cache = if let mlua::Value::Table(table) = lua.named_registry_value::<mlua::Value>(key)? {
+        table
+    } else {
+        let table = lua.create_table()?;
+        let meta = lua.create_table()?;
+        meta.set("__mode", "v")?;
+        table.set_metatable(Some(meta))?;
+        lua.set_named_registry_value(key, table.clone())?;
+        table
+    };
+    let slot = lua_int(id);
+    if let mlua::Value::UserData(ud) = cache.raw_get::<mlua::Value>(slot)? {
+        return Ok(ud);
+    }
+    let ud = lua.create_userdata(make())?;
+    cache.raw_set(slot, ud.clone())?;
+    Ok(ud)
+}
+
 /// Convert an arbitrary Lua value into a `Value`; `nil` becomes `Null`.
 pub(super) fn value_from_lua(value: &mlua::Value) -> mlua::Result<Value> {
     Ok(match value {

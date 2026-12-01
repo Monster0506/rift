@@ -1,4 +1,5 @@
 use super::{LuaHost, LuaSharedState};
+use crate::plugin::lua_value::{interned, lua_int};
 use crate::time::Instant;
 use mlua::prelude::*;
 use std::cell::RefCell;
@@ -9,6 +10,8 @@ use std::time::Duration;
 type Shared = Rc<RefCell<LuaSharedState>>;
 
 const MIN_INTERVAL: Duration = Duration::from_millis(1);
+const TIMER_QUOTA: usize = 64;
+const REGISTRY_KEY: &str = "rift.timer_handles";
 
 struct Timer {
     interval: Option<Duration>,
@@ -92,6 +95,23 @@ impl Timers {
         }
         owners
     }
+
+    fn contains(&self, id: u64) -> bool {
+        self.deadlines.contains_key(&id)
+    }
+
+    fn ids(&self) -> Vec<u64> {
+        let mut ids: Vec<u64> = self.deadlines.keys().copied().collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    fn owned_count(&self, plugin: Option<&str>) -> usize {
+        self.queue
+            .values()
+            .filter(|timer| timer.plugin.as_deref() == plugin)
+            .count()
+    }
 }
 
 fn schedule(
@@ -115,6 +135,90 @@ fn schedule(
     ))
 }
 
+struct TimerHandle {
+    id: u64,
+}
+
+impl mlua::UserData for TimerHandle {
+    fn add_fields<F: mlua::UserDataFields<Self>>(fields: &mut F) {
+        fields.add_field_method_get("id", |_, this| Ok(lua_int(this.id)));
+    }
+
+    fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method("stop", |lua, this, ()| {
+            Ok(shared_state(lua)?
+                .borrow_mut()
+                .timers
+                .remove(this.id)
+                .is_some())
+        });
+        methods.add_method("is_valid", |lua, this, ()| {
+            Ok(shared_state(lua)?.borrow().timers.contains(this.id))
+        });
+        methods.add_meta_method(LuaMetaMethod::ToString, |_, this, ()| {
+            Ok(format!("timer:{}", this.id))
+        });
+    }
+}
+
+pub(super) fn shared_state(lua: &Lua) -> LuaResult<Shared> {
+    lua.app_data_ref::<Shared>()
+        .map(|shared| Rc::clone(&shared))
+        .ok_or_else(|| LuaError::RuntimeError("plugin state unavailable".into()))
+}
+
+fn timer_value(lua: &Lua, id: u64) -> LuaResult<LuaAnyUserData> {
+    interned(lua, REGISTRY_KEY, id, || TimerHandle { id })
+}
+
+fn start_timer(
+    shared: &RefCell<LuaSharedState>,
+    ms: u64,
+    repeat: bool,
+    callback: LuaFunction,
+) -> LuaResult<u64> {
+    let delay = Duration::from_millis(ms);
+    if repeat {
+        let interval = delay.max(MIN_INTERVAL);
+        schedule(shared, interval, Some(interval), callback)
+    } else {
+        schedule(shared, delay, None, callback)
+    }
+}
+
+fn repeat_opt(opts: Option<&LuaTable>) -> LuaResult<bool> {
+    match opts {
+        Some(opts) => Ok(opts.get::<Option<bool>>("repeat")?.unwrap_or(false)),
+        None => Ok(false),
+    }
+}
+
+fn create_handle(
+    lua: &Lua,
+    shared: &RefCell<LuaSharedState>,
+    ms: u64,
+    callback: LuaFunction,
+    opts: Option<&LuaTable>,
+) -> LuaResult<LuaAnyUserData> {
+    if let Some(opts) = opts {
+        if opts.get::<Option<bool>>("no_undo_group")?.unwrap_or(false) {
+            return Err(LuaError::RuntimeError(
+                "timer option no_undo_group is not supported yet".into(),
+            ));
+        }
+    }
+    let repeat = repeat_opt(opts)?;
+    {
+        let state = shared.borrow();
+        if state.timers.owned_count(state.current_plugin.as_deref()) >= TIMER_QUOTA {
+            return Err(LuaError::RuntimeError(format!(
+                "timer quota exceeded ({TIMER_QUOTA} per plugin)"
+            )));
+        }
+    }
+    timer_value(lua, start_timer(shared, ms, repeat, callback)?)
+}
+
 pub(super) fn register(lua: &Lua, api: &LuaTable, shared: &Shared) -> LuaResult<()> {
     let sh = Rc::clone(shared);
     api.set(
@@ -125,24 +229,41 @@ pub(super) fn register(lua: &Lua, api: &LuaTable, shared: &Shared) -> LuaResult<
     )?;
 
     let sh = Rc::clone(shared);
-    api.set(
-        "timer",
+    let flat = lua.create_function(
+        move |_, (ms, callback, opts): (u64, LuaFunction, Option<LuaTable>)| {
+            let repeat = repeat_opt(opts.as_ref())?;
+            start_timer(&sh, ms, repeat, callback)
+        },
+    )?;
+    let timer = lua.create_table()?;
+    let sh = Rc::clone(shared);
+    timer.set(
+        "start",
         lua.create_function(
-            move |_, (ms, callback, opts): (u64, LuaFunction, Option<LuaTable>)| {
-                let repeat = match opts {
-                    Some(opts) => opts.get::<Option<bool>>("repeat")?.unwrap_or(false),
-                    None => false,
-                };
-                let delay = Duration::from_millis(ms);
-                if repeat {
-                    let interval = delay.max(MIN_INTERVAL);
-                    schedule(&sh, interval, Some(interval), callback)
-                } else {
-                    schedule(&sh, delay, None, callback)
-                }
+            move |lua, (ms, callback, opts): (u64, LuaFunction, Option<LuaTable>)| {
+                create_handle(lua, &sh, ms, callback, opts.as_ref())
             },
         )?,
     )?;
+    let sh = Rc::clone(shared);
+    timer.set(
+        "list",
+        lua.create_function(move |lua, ()| {
+            let ids = sh.borrow().timers.ids();
+            let handles = lua.create_table()?;
+            for id in ids {
+                handles.push(timer_value(lua, id)?)?;
+            }
+            Ok(handles)
+        })?,
+    )?;
+    let meta = lua.create_table()?;
+    meta.set(
+        "__call",
+        lua.create_function(move |_, (_, args): (LuaValue, LuaMultiValue)| flat.call::<u64>(args))?,
+    )?;
+    timer.set_metatable(Some(meta))?;
+    api.set("timer", timer)?;
 
     let sh = Rc::clone(shared);
     api.set(

@@ -517,6 +517,8 @@ pub(crate) enum PluginMutation {
     },
     JobCloseStdin(u64),
     StopJob(u64),
+    SetSearchPattern(Option<String>),
+    RequestRedraw,
 }
 
 impl PluginMutation {

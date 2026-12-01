@@ -114,6 +114,7 @@ pub(crate) struct StateUpdate<'a> {
     pub(crate) creation_ids: Vec<u64>,
     pub(crate) mode: &'a str,
     pub(crate) window_size: (u16, u16),
+    pub(crate) search_pattern: Option<String>,
     pub(crate) scroll: (usize, usize),
     pub(crate) focused_win_id: u64,
     pub(crate) win_ids: Vec<u64>,
