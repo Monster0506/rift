@@ -1080,10 +1080,6 @@ impl LuaHost {
         options_api::register(&lua, &api, &shared)?;
         events_api::register(&lua, &api, &shared)?;
         actions_api::register(&lua, &api, &shared)?;
-        files_api::register(&lua, &api, &shared)?;
-        let ui = lua.create_table()?;
-        floats_api::register(&lua, &ui, &shared)?;
-        api.set("ui", ui)?;
         Self::register_filetypes(&lua, &api, &shared)?;
         #[cfg(feature = "lsp")]
         Self::register_lsp(&lua, &api, &shared)?;
@@ -1095,10 +1091,22 @@ impl LuaHost {
         Self::register_buffer_vars(&lua, &api, &shared)?;
         highlight_api::register(&lua, &api, &shared)?;
         treesitter_api::register(&lua, &api, &shared)?;
-        timer_api::register(&lua, &api, &shared)?;
-        search_api::register(&lua, &api, &shared)?;
-        ui_api::register(&lua, &api, &shared)?;
+        Self::register_services(&lua, &api, &shared)?;
         Self::finish(lua, api, shared, hook_deadline, generation)
+    }
+
+    fn register_services(
+        lua: &Lua,
+        api: &LuaTable,
+        shared: &Rc<RefCell<LuaSharedState>>,
+    ) -> LuaResult<()> {
+        files_api::register(lua, api, shared)?;
+        let ui = lua.create_table()?;
+        floats_api::register(lua, &ui, shared)?;
+        api.set("ui", ui)?;
+        timer_api::register(lua, api, shared)?;
+        search_api::register(lua, api, shared)?;
+        ui_api::register(lua, api, shared)
     }
 
     fn add_handler(
