@@ -895,11 +895,10 @@ fn mode_entry_action(name: &str) -> LuaResult<EditorAction> {
         "visual_block" => EditorAction::EnterVisualBlock,
         "command" => EditorAction::EnterCommandMode,
         "search" => EditorAction::EnterSearchMode,
-        "rename" => EditorAction::LspRename,
-        "operator_pending" => {
-            return Err(LuaError::RuntimeError(
-                "rift.mode.set: operator_pending cannot be entered directly".into(),
-            ))
+        "rename" | "operator_pending" => {
+            return Err(LuaError::RuntimeError(format!(
+                "rift.mode.set: {name} cannot be entered directly"
+            )))
         }
         other => {
             return Err(LuaError::RuntimeError(format!(

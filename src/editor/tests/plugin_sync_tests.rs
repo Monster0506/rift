@@ -1504,12 +1504,14 @@ fn mode_set_visual_keeps_the_cursor_as_the_anchor() {
 }
 
 #[test]
-fn mode_set_rejects_operator_pending_unknown_names_and_callbacks() {
+fn mode_set_rejects_unenterable_unknown_names_and_callbacks() {
     let editor = lua_editor("one\n");
     lua_ok(
         &editor,
         "local ok, err = pcall(rift.mode.set, 'operator_pending') \
          assert(not ok and tostring(err):find('operator_pending'), tostring(err)) \
+         ok, err = pcall(rift.mode.set, 'rename') \
+         assert(not ok and tostring(err):find('rename cannot be entered'), tostring(err)) \
          ok, err = pcall(rift.mode.set, 'bogus') \
          assert(not ok and tostring(err):find('unknown mode'), tostring(err)) \
          ok, err = pcall(rift.mode.set, 'normal', function() end) \
