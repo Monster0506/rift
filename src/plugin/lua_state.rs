@@ -33,6 +33,8 @@ pub(crate) struct AnnotationView {
     /// Owner tag, always one of a fixed literal set (`AnnotationOwner::as_str`),
     /// so no allocation is needed to carry it here.
     pub(crate) owner: &'static str,
+    pub(crate) plugin: Option<std::sync::Arc<str>>,
+    pub(crate) namespace: Option<std::sync::Arc<str>>,
     /// "point", "range", or "line".
     pub(crate) anchor: &'static str,
     /// Byte offset (point/range start) or line number (line anchor).

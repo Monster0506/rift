@@ -398,6 +398,8 @@ fn test_annotations_query_reads_snapshot() {
                 id: 1,
                 kind: "ui.checkbox".into(),
                 owner: "plugin",
+                plugin: None,
+                namespace: None,
                 anchor: "range",
                 start: 2,
                 end: 5,
@@ -409,6 +411,8 @@ fn test_annotations_query_reads_snapshot() {
                 id: 2,
                 kind: "md.link".into(),
                 owner: "plugin",
+                plugin: None,
+                namespace: None,
                 anchor: "point",
                 start: 10,
                 end: 10,
@@ -473,6 +477,627 @@ fn test_annotations_clear_queues_mutation() {
         PluginMutation::ClearAnnotations { kind_prefix, .. } => assert_eq!(kind_prefix, "md."),
         _ => panic!("expected ClearAnnotations"),
     }
+}
+
+fn annotation_view(
+    id: u64,
+    kind: &str,
+    plugin: Option<&str>,
+    ns: Option<&str>,
+    anchor: (&'static str, usize, usize),
+) -> AnnotationView {
+    AnnotationView {
+        id,
+        kind: kind.into(),
+        owner: if plugin.is_some() { "plugin" } else { "lsp" },
+        plugin: plugin.map(Into::into),
+        namespace: ns.map(Into::into),
+        anchor: anchor.0,
+        start: anchor.1,
+        end: anchor.2,
+        payload: crate::annotations::value::Value::Null,
+        visible: true,
+        interactive: false,
+    }
+}
+
+fn annotated_host(lines: &[&str], views: Vec<AnnotationView>) -> LuaHost {
+    let host = make_host();
+    host.update_state(StateUpdate {
+        buf_id: 1,
+        bufs: buf_1(BufUpdate {
+            annotations: Some(BufAnnotations { views, next_id: 10 }),
+            ..text_update(lines)
+        }),
+        ..Default::default()
+    });
+    host
+}
+
+const RAISES: &str = r"
+local function raises(fn, needle)
+    local ok, err = pcall(fn)
+    assert(not ok, 'expected an error containing: ' .. needle)
+    assert(tostring(err):find(needle, 1, true), tostring(err))
+end
+";
+
+#[test]
+fn test_flat_annotations_add_records_the_calling_plugin() {
+    let host = annotated_host(&["text"], vec![]);
+    load_plugin(
+        &host,
+        "alpha.lua",
+        "rift.annotations.add{ kind = 'md.a', point = 0 }",
+    );
+    assert!(host
+        .exec("rift.annotations.add{ kind = 'md.b', point = 0 }")
+        .is_none());
+    let owners: Vec<_> = host
+        .drain_mutations()
+        .into_iter()
+        .filter_map(|m| match m {
+            PluginMutation::AddAnnotation {
+                owner, namespace, ..
+            } => Some((owner, namespace)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        owners,
+        [
+            (
+                crate::annotations::AnnotationOwner::Plugin("alpha".into()),
+                None
+            ),
+            (crate::annotations::AnnotationOwner::User, None),
+        ]
+    );
+}
+
+#[test]
+fn test_buf_annotate_claims_ids_and_converts_byte_positions() {
+    use crate::annotations::AnnotationOwner;
+    use crate::plugin::AnnotationAnchorSpec;
+    let host = annotated_host(&["h\u{e9}llo world", "second"], vec![]);
+    load_plugin(
+        &host,
+        "alpha.lua",
+        r"
+        local b = rift.buf()
+        local first = b:annotate{ ns = 'marks', kind = 'md.range', payload = { n = 1 },
+            range = { start = { row = 1, col = 7 }, stop = { row = 1, col = 12 } } }
+        local second = b:annotate{ kind = 'md.point', pos = { row = 2, col = 3 } }
+        local third = b:annotate{ kind = 'md.line', row = 2, stickiness = 'persist' }
+        assert(first == 10 and second == 11 and third == 12, first .. second .. third)
+        ",
+    );
+    let added: Vec<_> = host
+        .drain_mutations()
+        .into_iter()
+        .filter_map(|m| match m {
+            PluginMutation::AddAnnotation {
+                id,
+                anchor,
+                owner,
+                namespace,
+                ..
+            } => Some((id, anchor, owner, namespace)),
+            _ => None,
+        })
+        .collect();
+    let alpha = || AnnotationOwner::Plugin("alpha".into());
+    assert_eq!(
+        added,
+        [
+            (
+                10,
+                AnnotationAnchorSpec::Range(7, 12),
+                alpha(),
+                Some("marks".into())
+            ),
+            (11, AnnotationAnchorSpec::Point(16), alpha(), None),
+            (12, AnnotationAnchorSpec::Line(1), alpha(), None),
+        ]
+    );
+}
+
+#[test]
+fn test_buf_annotate_rejects_misuse_without_queueing() {
+    let host = annotated_host(&["one", "two"], vec![]);
+    let code = format!(
+        "{RAISES}
+        local b = rift.buf()
+        for _, prefix in ipairs{{ 'lsp.', 'git.', 'ui.', 'fs.', 'buffer.', 'plugin.' }} do
+            raises(function() b:annotate{{ kind = prefix .. 'x', row = 1 }} end, 'reserved prefix')
+        end
+        raises(function() b:annotate{{ kind = 'md.x', row = 1, owner = 'lsp' }} end, 'unknown field \"owner\"')
+        raises(function() b:annotate{{ kind = 'md.x', row = 1, adornment = {{ text = 'x', placement = 'gutter' }} }} end, 'not supported yet')
+        raises(function() b:annotate{{ kind = 'md.x', row = 1, adornment = {{ text = 'x', placement = 'sideways' }} }} end, 'unknown adornment placement')
+        raises(function() b:annotate{{ kind = 'md.x' }} end, 'exactly one of')
+        raises(function() b:annotate{{ kind = 'md.x', row = 1, pos = {{ row = 1, col = 0 }} }} end, 'exactly one of')
+        raises(function() b:annotate{{ kind = 'md.x', row = 3 }} end, 'out of range')
+        raises(function() b:annotate{{ kind = 'md.x', pos = {{ row = 1, col = 9 }} }} end, 'out of range')
+        raises(function() b:annotate{{ kind = 'md.x', row = 1, ns = 'a/b' }} end, 'must not contain')
+        raises(function() b:annotate{{ kind = 'md.x', row = 1, stickiness = 'sticky' }} end, 'unknown stickiness')
+        raises(function() b:annotate{{ row = 1 }} end, 'needs a kind')
+        "
+    );
+    let err = host.exec(&code);
+    assert!(err.is_none(), "{err:?}");
+    assert!(host.drain_mutations().is_empty());
+}
+
+#[test]
+fn test_buf_annotations_reads_any_owner_with_filters() {
+    let host = annotated_host(
+        &["h\u{e9}llo world", "second"],
+        vec![
+            annotation_view(1, "md.a", Some("alpha"), Some("marks"), ("range", 0, 5)),
+            annotation_view(2, "md.b", Some("beta"), Some("marks"), ("range", 7, 12)),
+            annotation_view(3, "lsp.diagnostic", None, None, ("point", 14, 14)),
+            annotation_view(4, "md.c", Some("alpha"), None, ("line", 1, 1)),
+        ],
+    );
+    load_plugin(
+        &host,
+        "alpha.lua",
+        &format!(
+            "{RAISES}
+        local b = rift.buf()
+        assert(#b:annotations() == 4 and #b:annotations{{}} == 4)
+        assert(#b:annotations{{ kind = 'md.' }} == 3)
+        assert(#b:annotations{{ ns = 'marks' }} == 1, 'plain ns is the caller own')
+        local theirs = b:annotations{{ ns = 'beta/marks' }}
+        assert(#theirs == 1 and theirs[1].id == 2 and theirs[1].plugin == 'beta' and theirs[1].ns == 'marks')
+        assert(theirs[1].range.start.row == 1 and theirs[1].range.start.col == 7)
+        assert(theirs[1].range.stop.col == 12)
+        local lsp = b:annotations{{ id = 3 }}
+        assert(#lsp == 1 and lsp[1].owner == 'lsp' and lsp[1].plugin == nil and lsp[1].pos.row == 2 and lsp[1].pos.col == 1)
+        local line = b:annotations{{ pos = {{ row = 2, col = 1 }} }}
+        local ids = {{}}
+        for _, a in ipairs(line) do ids[#ids + 1] = a.id end
+        table.sort(ids)
+        assert(table.concat(ids, ',') == '3,4', table.concat(ids, ','))
+        local over = b:annotations{{ range = {{ start = {{ row = 1, col = 3 }}, stop = {{ row = 1, col = 8 }} }} }}
+        assert(#over == 2 and over[1].id == 1 and over[2].id == 2)
+        assert(b:annotations{{ id = 4 }}[1].row == 2)
+        raises(function() b:annotations{{ owner = 'lsp' }} end, 'unknown field')
+        raises(function() b:annotations{{ range = {{ start = {{ row = 1, col = 0 }}, stop = {{ row = 1, col = 1 }} }}, pos = {{ row = 1, col = 0 }} }} end, 'not both')
+        "
+        ),
+    );
+}
+
+#[test]
+fn test_buf_unannotate_requires_a_filter_and_removes_only_own() {
+    use crate::plugin::AnnotationScope;
+    let host = annotated_host(
+        &["one two"],
+        vec![
+            annotation_view(1, "md.a", Some("alpha"), Some("marks"), ("range", 0, 3)),
+            annotation_view(2, "md.b", Some("beta"), Some("marks"), ("range", 4, 7)),
+        ],
+    );
+    load_plugin(
+        &host,
+        "alpha.lua",
+        &format!(
+            "{RAISES}
+        local b = rift.buf()
+        raises(function() b:unannotate() end, 'at least one of')
+        raises(function() b:unannotate{{}} end, 'at least one of')
+        raises(function() b:unannotate{{ ns = 'beta/marks' }} end, 'must not contain')
+        raises(function() b:unannotate{{ pos = {{ row = 1, col = 0 }} }} end, 'unknown field')
+        assert(b:unannotate{{ ns = 'marks' }} == 1, 'only alpha own view in marks')
+        assert(#b:annotations() == 1 and b:annotations()[1].plugin == 'beta')
+        assert(b:unannotate{{ kind = 'md.' }} == 0, 'beta view is not removable by alpha')
+        "
+        ),
+    );
+    let scopes: Vec<_> = host
+        .drain_mutations()
+        .into_iter()
+        .filter_map(|m| match m {
+            PluginMutation::Unannotate {
+                scope,
+                namespace,
+                kind_prefix,
+                ..
+            } => Some((scope, namespace, kind_prefix)),
+            _ => None,
+        })
+        .collect();
+    let alpha = || AnnotationScope::Plugin("alpha".into());
+    assert_eq!(
+        scopes,
+        [
+            (alpha(), Some("marks".to_string()), None),
+            (alpha(), None, Some("md.".to_string())),
+        ]
+    );
+    assert!(host
+        .exec("assert(rift.buf():unannotate{ id = 2 } == 1) assert(#rift.buf():annotations() == 0)")
+        .is_none());
+    assert!(matches!(
+        host.drain_mutations().as_slice(),
+        [PluginMutation::Unannotate {
+            scope: AnnotationScope::Unrestricted,
+            id: Some(2),
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn test_buf_update_annotation_checks_the_owner() {
+    use crate::plugin::AnnotationScope;
+    let host = annotated_host(
+        &["one two"],
+        vec![
+            annotation_view(1, "md.a", Some("alpha"), None, ("range", 0, 3)),
+            annotation_view(2, "md.b", Some("beta"), None, ("range", 4, 7)),
+        ],
+    );
+    load_plugin(
+        &host,
+        "alpha.lua",
+        &format!(
+            "{RAISES}
+        local b = rift.buf()
+        b:update_annotation(1, {{ visible = false, payload = {{ n = 2 }}, face = 'error' }})
+        local mine = b:annotations{{ id = 1 }}[1]
+        assert(mine.visible == false and mine.payload.n == 2)
+        raises(function() b:update_annotation(2, {{ visible = false }}) end, 'another owner')
+        raises(function() b:update_annotation(99, {{ visible = false }}) end, 'no annotation 99')
+        raises(function() b:update_annotation(1, {{ kind = 'md.z' }}) end, 'unknown field')
+        raises(function() b:update_annotation(1, {{ payload = 3 }}) end, 'payload must be a table')
+        "
+        ),
+    );
+    let updates: Vec<_> = host
+        .drain_mutations()
+        .into_iter()
+        .filter_map(|m| match m {
+            PluginMutation::UpdateAnnotation {
+                id,
+                visible,
+                presentation,
+                scope,
+                ..
+            } => Some((id, visible, presentation.is_some(), scope)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        updates,
+        [(
+            1,
+            Some(false),
+            true,
+            AnnotationScope::Plugin("alpha".into())
+        )]
+    );
+}
+
+#[test]
+fn test_buf_set_annotations_replaces_the_callers_namespace_atomically() {
+    use crate::annotations::AnnotationOwner;
+    let host = annotated_host(
+        &["one two"],
+        vec![
+            annotation_view(1, "md.a", Some("alpha"), Some("a"), ("range", 0, 3)),
+            annotation_view(2, "md.a", Some("alpha"), Some("a"), ("range", 4, 7)),
+            annotation_view(3, "md.b", Some("alpha"), Some("b"), ("range", 0, 3)),
+            annotation_view(4, "md.c", Some("beta"), Some("a"), ("range", 0, 3)),
+        ],
+    );
+    load_plugin(
+        &host,
+        "alpha.lua",
+        &format!(
+            "{RAISES}
+        local b = rift.buf()
+        raises(function()
+            b:set_annotations('a', {{ {{ kind = 'md.x', row = 1 }}, {{ kind = 'lsp.x', row = 1 }} }})
+        end, 'reserved prefix')
+        raises(function() b:set_annotations('a', {{ {{ ns = 'a', kind = 'md.x', row = 1 }} }}) end, 'unknown field')
+        raises(function() b:set_annotations('', {{}}) end, 'must not be empty')
+        assert(#b:annotations{{ ns = 'a' }} == 2, 'a failed replace changes nothing')
+        b:set_annotations('a', {{ {{ kind = 'md.x', row = 1 }}, {{ kind = 'md.y', pos = {{ row = 1, col = 0 }} }} }})
+        local own = b:annotations{{ ns = 'a' }}
+        assert(#own == 2 and own[1].kind == 'md.x' and own[2].kind == 'md.y')
+        assert(#b:annotations{{ ns = 'b' }} == 1, 'other namespace of the caller survives')
+        assert(#b:annotations{{ ns = 'beta/a' }} == 1, 'same namespace of another plugin survives')
+        "
+        ),
+    );
+    let sets: Vec<_> = host
+        .drain_mutations()
+        .into_iter()
+        .filter_map(|m| match m {
+            PluginMutation::SetAnnotations {
+                owner,
+                namespace,
+                items,
+                ..
+            } => Some((owner, namespace, items.len())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        sets,
+        [(AnnotationOwner::Plugin("alpha".into()), "a".to_string(), 2)]
+    );
+}
+
+#[test]
+fn test_buf_decorate_annotates_with_a_group_or_a_style() {
+    let host = annotated_host(&["one two"], vec![]);
+    load_plugin(
+        &host,
+        "alpha.lua",
+        &format!(
+            "{RAISES}
+        local b = rift.buf()
+        local range = {{ start = {{ row = 1, col = 0 }}, stop = {{ row = 1, col = 3 }} }}
+        assert(b:decorate('hl', range, '@comment', {{ priority = 5 }}) == 10)
+        assert(b:decorate('hl', range, {{ fg = 'red', bold = true }}) == 11)
+        raises(function() b:decorate('hl', range, 42) end, 'group name or a style table')
+        raises(function() b:decorate('hl', 'nope', 'comment') end, 'range')
+        raises(function() b:decorate('hl', range, 'comment', {{ bogus = 1 }}) end, 'unknown field')
+        raises(function() b:decorate('', range, 'comment') end, 'must not be empty')
+        assert(#b:annotations{{ ns = 'hl' }} == 2)
+        "
+        ),
+    );
+    let decorations: Vec<_> = host
+        .drain_mutations()
+        .into_iter()
+        .filter_map(|m| match m {
+            PluginMutation::AddAnnotation {
+                kind,
+                presentation,
+                namespace,
+                ..
+            } => presentation.map(|p| {
+                (
+                    kind,
+                    namespace,
+                    p.face.map(|face| face.0),
+                    p.style.is_some(),
+                    p.priority,
+                )
+            }),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        decorations,
+        [
+            (
+                "highlight".to_string(),
+                Some("hl".into()),
+                Some("comment".to_string()),
+                false,
+                5
+            ),
+            ("highlight".to_string(), Some("hl".into()), None, true, 0),
+        ]
+    );
+}
+
+#[test]
+fn test_buf_sign_is_not_supported_yet() {
+    let host = annotated_host(&["one"], vec![]);
+    let err = host
+        .exec("rift.buf():sign{ row = 1, text = '>' }")
+        .expect("b:sign must raise");
+    assert!(err.contains("not supported yet"), "{err}");
+    assert!(host.drain_mutations().is_empty());
+}
+
+#[test]
+fn test_annotation_on_action_binds_functions_action_ids_and_commands() {
+    use crate::action::{Action, EditorAction};
+    let host = make_host();
+    assert!(host
+        .exec(
+            r"
+        rift.annotation.on_action('k.fn', 'go', function() end)
+        rift.annotation.on_action('k.act', 'go', 'lsp:hover')
+        rift.annotation.on_action('k.cmd', 'go', 'SomeExCommand now')
+        local ok, err = pcall(rift.annotation.on_action, 'k.bad', 'go', 7)
+        assert(not ok and tostring(err):find('handler must be'), tostring(err))
+        "
+        )
+        .is_none());
+    let bindings: Vec<_> = host
+        .drain_mutations()
+        .into_iter()
+        .filter_map(|m| match m {
+            PluginMutation::RegisterAnnotationAction { kind, command, .. } => Some((kind, command)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        bindings,
+        [
+            ("k.fn".to_string(), None),
+            ("k.act".to_string(), None),
+            ("k.cmd".to_string(), Some("SomeExCommand now".to_string())),
+        ]
+    );
+    let ctx = crate::plugin::AnnotationActionCtx {
+        annotation_id: 1,
+        kind: "k.act".into(),
+        verb: "go".into(),
+        payload: crate::annotations::value::Value::Null,
+        params: crate::annotations::value::Value::Null,
+        position: 0,
+        buffer: 1,
+    };
+    assert!(host.invoke_annotation_action(&ctx));
+    assert!(host.drain_mutations().iter().any(|m| matches!(
+        m,
+        PluginMutation::ExecAction(action) if *action == Action::Editor(EditorAction::LspHover)
+    )));
+}
+
+#[test]
+fn test_annotation_namespace_registers_kinds_and_cursor_hooks() {
+    let host = make_host();
+    assert!(host
+        .exec(
+            r"
+        rift.annotation.register_kind('vcs.hunk', { face = 'diff.added', description = 'a hunk' })
+        rift.annotation.on_enter('vcs.hunk', function() end)
+        rift.annotation.on_leave('vcs.leave', function() end)
+        "
+        )
+        .is_none());
+    assert!(host.drain_mutations().iter().any(|m| matches!(
+        m,
+        PluginMutation::RegisterKindDefaults { kind, description, .. }
+            if kind == "vcs.hunk" && description.as_deref() == Some("a hunk")
+    )));
+    assert!(host.has_annotation_hook(true, "vcs.hunk"));
+    assert!(!host.has_annotation_hook(false, "vcs.hunk"));
+    assert!(host.has_annotation_hook(false, "vcs.leave"));
+}
+
+#[test]
+fn test_diagnostic_set_get_count_and_clear_round_trip() {
+    use crate::annotations::value::Value;
+    use crate::plugin::AnnotationAnchorSpec;
+    let host = annotated_host(&["let x = 1;", "let y = 2;"], vec![]);
+    load_plugin(
+        &host,
+        "lint.lua",
+        &format!(
+            "{RAISES}
+        rift.diagnostic.set('style', {{
+            {{ range = {{ start = {{ row = 2, col = 4 }}, stop = {{ row = 2, col = 5 }} }},
+               severity = 'warning', message = 'unused y', source = 'lint', code = 7,
+               related = {{ {{ message = 'declared here' }} }} }},
+            {{ range = {{ start = {{ row = 1, col = 0 }}, stop = {{ row = 1, col = 3 }} }},
+               severity = 1, message = 'bad let' }},
+        }})
+        local all = rift.diagnostic.get()
+        assert(#all == 2 and all[1].message == 'bad let' and all[2].message == 'unused y', 'sorted by position')
+        local warn = rift.diagnostic.get{{ severity = 'warning' }}[1]
+        assert(warn.ns == 'lint/style' and warn.severity == 2 and warn.source == 'lint' and warn.code == 7)
+        assert(warn.range.start.row == 2 and warn.range.start.col == 4 and warn.range.stop.col == 5)
+        assert(warn.related[1].message == 'declared here' and warn.buf == 1)
+        assert(rift.diagnostic.count() == 2 and rift.diagnostic.count{{ severity = 1 }} == 1)
+        assert(rift.diagnostic.count{{ ns = 'style' }} == 2 and rift.diagnostic.count{{ ns = 'other' }} == 0)
+        assert(rift.diagnostic.count{{ ns = 'lint/style' }} == 2)
+        rift.diagnostic.clear('style')
+        assert(rift.diagnostic.count() == 0)
+        "
+        ),
+    );
+    let mut sets = host.drain_mutations().into_iter().filter_map(|m| match m {
+        PluginMutation::SetAnnotations {
+            namespace, items, ..
+        } => Some((namespace, items)),
+        _ => None,
+    });
+    let (namespace, items) = sets.next().expect("diagnostic.set queues a replace");
+    assert_eq!(namespace, "style");
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].kind, "diagnostic");
+    assert_eq!(items[0].anchor, AnnotationAnchorSpec::Range(15, 16));
+    assert_eq!(items[0].payload.get("severity"), Some(&Value::Int(2)));
+    assert_eq!(items[0].payload.get("code"), Some(&Value::Int(7)));
+    assert_eq!(
+        items[0].payload.get("tooltip"),
+        Some(&Value::Str("[warning] unused y".to_string()))
+    );
+    assert!(items[0].presentation.is_some());
+    let (cleared, none) = sets.next().expect("diagnostic.clear queues a replace");
+    assert_eq!((cleared.as_str(), none.len()), ("style", 0));
+}
+
+#[test]
+fn test_diagnostic_get_includes_published_lsp_diagnostics() {
+    let host = make_host();
+    host.update_state(StateUpdate {
+        buf_id: 1,
+        bufs: buf_1(BufUpdate {
+            meta: Some(BufMeta {
+                file_path: Some("/tmp/main.rs".to_string()),
+                ..Default::default()
+            }),
+            ..text_update(&["fn main() {}", "oops"])
+        }),
+        lsp_diagnostics: Some(std::collections::HashMap::from([(
+            "file:///tmp/main.rs".to_string(),
+            vec![(1, 2, 1, "boom".to_string()), (0, 3, 2, "meh".to_string())],
+        )])),
+        ..Default::default()
+    });
+    assert!(host
+        .exec(
+            r"
+        local all = rift.diagnostic.get()
+        assert(#all == 2 and all[1].message == 'meh' and all[2].message == 'boom')
+        assert(all[2].ns == 'lsp' and all[2].severity == 1 and all[2].id == nil)
+        assert(all[2].range.start.row == 2 and all[2].range.start.col == 2)
+        assert(rift.diagnostic.count{ ns = 'lsp' } == 2 and rift.diagnostic.count{ severity = 'error' } == 1)
+        assert(rift.diagnostic.count{ ns = 'nobody/x' } == 0)
+        "
+        )
+        .is_none());
+}
+
+#[test]
+fn test_diagnostic_rejects_misuse() {
+    let host = annotated_host(&["one"], vec![]);
+    open_bufs(&host, &[1, 2]);
+    let code = format!(
+        "{RAISES}
+        local range = {{ start = {{ row = 1, col = 0 }}, stop = {{ row = 1, col = 1 }} }}
+        raises(function() rift.diagnostic.set('x', {{ {{ range = range, severity = 'loud', message = 'm' }} }}) end, 'unknown severity')
+        raises(function() rift.diagnostic.set('x', {{ {{ range = range, severity = 5, message = 'm' }} }}) end, 'severity must be')
+        raises(function() rift.diagnostic.set('x', {{ {{ range = range, severity = 1 }} }}) end, 'needs a message')
+        raises(function() rift.diagnostic.set('x', {{ {{ severity = 1, message = 'm' }} }}) end, 'needs a range')
+        raises(function() rift.diagnostic.set('x', {{ {{ range = range, severity = 1, message = 'm', kind = 'x' }} }}) end, 'unknown field')
+        raises(function() rift.diagnostic.set('x', {{ {{ range = range, severity = 1, message = 'm', code = true }} }}) end, 'code must be')
+        raises(function() rift.diagnostic.set('lsp', {{}}) end, 'reserved for language servers')
+        raises(function() rift.diagnostic.clear('lsp:rust') end, 'reserved for language servers')
+        raises(function() rift.diagnostic.get{{ bogus = 1 }} end, 'unknown field')
+        raises(function() rift.diagnostic.get{{ severity = 'loud' }} end, 'unknown severity')
+        raises(function() rift.diagnostic.next{{ buf = 2 }} end, 'not supported yet')
+        "
+    );
+    let err = host.exec(&code);
+    assert!(err.is_none(), "{err:?}");
+    assert!(host.drain_mutations().is_empty());
+}
+
+#[test]
+fn test_diagnostic_next_and_prev_queue_the_lsp_actions() {
+    use crate::action::{Action, EditorAction};
+    let host = annotated_host(&["one"], vec![]);
+    assert!(host
+        .exec("rift.diagnostic.next() rift.diagnostic.prev{ buf = 1 }")
+        .is_none());
+    let actions: Vec<_> = host
+        .drain_mutations()
+        .into_iter()
+        .filter_map(|m| match m {
+            PluginMutation::ExecAction(action) => Some(action),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            Action::Editor(EditorAction::LspDiagnosticNext),
+            Action::Editor(EditorAction::LspDiagnosticPrev),
+        ]
+    );
 }
 
 #[test]

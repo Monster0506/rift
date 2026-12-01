@@ -63,7 +63,7 @@ fn registered_action(lua: &Lua, id: &str) -> LuaResult<Option<LuaTable>> {
     actions.get::<Option<LuaTable>>(id)
 }
 
-fn resolve_action(lua: &Lua, api: &str, id: &str) -> LuaResult<String> {
+pub(super) fn resolve_action(lua: &Lua, api: &str, id: &str) -> LuaResult<String> {
     if registered_action(lua, id)?.is_some() {
         return Ok(format!("plugin:{id}"));
     }

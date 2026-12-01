@@ -421,15 +421,29 @@ pub(crate) enum PluginMutation {
         actions: Vec<(String, bool)>,
         visible: bool,
         stickiness: Option<String>,
-        owner: Option<String>,
+        owner: crate::annotations::AnnotationOwner,
+        namespace: Option<std::sync::Arc<str>>,
     },
-    /// Mutate an existing annotation in place; `None` fields are left unchanged.
     UpdateAnnotation {
         buf: DocumentId,
         id: u64,
         payload: Option<crate::annotations::value::Value>,
         visible: Option<bool>,
         presentation: Option<crate::annotations::presentation::Presentation>,
+        scope: AnnotationScope,
+    },
+    SetAnnotations {
+        buf: DocumentId,
+        owner: crate::annotations::AnnotationOwner,
+        namespace: String,
+        items: Vec<AnnotationSpec>,
+    },
+    Unannotate {
+        buf: DocumentId,
+        scope: AnnotationScope,
+        id: Option<u64>,
+        namespace: Option<String>,
+        kind_prefix: Option<String>,
     },
     RemoveAnnotation {
         buf: DocumentId,
@@ -612,13 +626,48 @@ pub(crate) enum AnnotationAnchorSpec {
     Range(usize, usize),
 }
 
-pub(crate) fn annotation_owner(owner: Option<&str>) -> crate::annotations::AnnotationOwner {
+#[derive(Debug, Clone)]
+pub(crate) struct AnnotationSpec {
+    pub(crate) kind: String,
+    pub(crate) anchor: AnnotationAnchorSpec,
+    pub(crate) payload: crate::annotations::value::Value,
+    pub(crate) presentation: Option<crate::annotations::presentation::Presentation>,
+    pub(crate) actions: Vec<(String, bool)>,
+    pub(crate) visible: bool,
+    pub(crate) stickiness: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AnnotationScope {
+    Unrestricted,
+    Plugin(std::sync::Arc<str>),
+}
+
+impl AnnotationScope {
+    pub(crate) fn of_caller(plugin: Option<&str>) -> Self {
+        plugin.map_or(Self::Unrestricted, |name| Self::Plugin(name.into()))
+    }
+
+    pub(crate) fn allows(&self, owner: &crate::annotations::AnnotationOwner) -> bool {
+        match self {
+            Self::Unrestricted => true,
+            Self::Plugin(name) => {
+                matches!(owner, crate::annotations::AnnotationOwner::Plugin(own) if own == name)
+            }
+        }
+    }
+}
+
+pub(crate) fn annotation_owner(
+    owner: Option<&str>,
+    plugin: Option<&str>,
+) -> crate::annotations::AnnotationOwner {
     use crate::annotations::AnnotationOwner;
-    match owner {
-        Some("system") => AnnotationOwner::System,
-        Some("lsp") => AnnotationOwner::Lsp,
-        Some("user") => AnnotationOwner::User,
-        _ => AnnotationOwner::Plugin(String::new()),
+    match (owner, plugin) {
+        (Some("system"), _) => AnnotationOwner::System,
+        (Some("lsp"), _) => AnnotationOwner::Lsp,
+        (Some("user"), _) | (_, None) => AnnotationOwner::User,
+        (_, Some(name)) => AnnotationOwner::Plugin(name.into()),
     }
 }
 

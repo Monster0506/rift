@@ -2267,6 +2267,12 @@ impl std::fmt::Debug for LuaHost {
 #[path = "lua_annotations.rs"]
 mod annotations_api;
 
+#[path = "lua_annotate.rs"]
+mod annotate_api;
+
+#[path = "lua_diagnostic.rs"]
+mod diagnostic_api;
+
 #[path = "lua_buffers.rs"]
 mod buffers_api;
 

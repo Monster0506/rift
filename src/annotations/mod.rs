@@ -76,7 +76,7 @@ impl std::fmt::Display for AnnotationId {
 pub enum AnnotationOwner {
     System,
     Lsp,
-    Plugin(String),
+    Plugin(std::sync::Arc<str>),
     User,
     Remote(String),
 }
@@ -146,6 +146,8 @@ pub struct Annotation {
     stickiness: Stickiness,
     pub(crate) visible: bool,
     read_only: bool,
+    #[serde(default)]
+    pub(crate) namespace: Option<std::sync::Arc<str>>,
 }
 
 impl Annotation {
@@ -162,6 +164,7 @@ impl Annotation {
             stickiness: Stickiness::Delete,
             visible: true,
             read_only: false,
+            namespace: None,
         }
     }
 
@@ -195,6 +198,7 @@ impl Annotation {
             stickiness,
             visible,
             read_only,
+            namespace,
         } = self;
         *anchor == other.anchor
             && *kind == other.kind
@@ -205,11 +209,19 @@ impl Annotation {
             && *stickiness == other.stickiness
             && *visible == other.visible
             && *read_only == other.read_only
+            && *namespace == other.namespace
     }
 
     #[must_use]
     pub(crate) fn with_payload(mut self, payload: Value) -> Self {
         self.payload = payload;
+        self
+    }
+
+    #[must_use]
+    #[cfg(feature = "plugins")]
+    pub(crate) fn with_namespace(mut self, namespace: Option<std::sync::Arc<str>>) -> Self {
+        self.namespace = namespace;
         self
     }
 
@@ -463,6 +475,17 @@ impl AnnotationStore {
         self.invalidate_index();
     }
 
+    #[cfg(feature = "plugins")]
+    pub(crate) fn remove_where(&mut self, matches: impl Fn(&Annotation) -> bool) -> usize {
+        let before = self.annotations.len();
+        self.annotations.retain(|a| !matches(a));
+        let removed = before - self.annotations.len();
+        if removed > 0 {
+            self.invalidate_index();
+        }
+        removed
+    }
+
     pub(crate) fn replace_namespace(
         &mut self,
         namespace: &str,
@@ -470,10 +493,24 @@ impl AnnotationStore {
     ) {
         let fresh: Vec<Annotation> = annotations.into_iter().collect();
         debug_assert!(fresh.iter().all(|a| a.kind.matches_prefix(namespace)));
-        let mut current = self
-            .annotations
-            .iter()
-            .filter(|a| a.kind.matches_prefix(namespace));
+        self.replace_matching(|a| a.kind.matches_prefix(namespace), fresh);
+    }
+
+    #[cfg(feature = "plugins")]
+    pub(crate) fn replace_owned_namespace(
+        &mut self,
+        owner: &AnnotationOwner,
+        namespace: &str,
+        annotations: impl IntoIterator<Item = Annotation>,
+    ) {
+        self.replace_matching(
+            |a| a.owner == *owner && a.namespace.as_deref() == Some(namespace),
+            annotations.into_iter().collect(),
+        );
+    }
+
+    fn replace_matching(&mut self, matches: impl Fn(&Annotation) -> bool, fresh: Vec<Annotation>) {
+        let mut current = self.annotations.iter().filter(|a| matches(a));
         let unchanged = fresh
             .iter()
             .all(|f| current.next().is_some_and(|c| c.same_except_id(f)))
@@ -481,8 +518,7 @@ impl AnnotationStore {
         if unchanged {
             return;
         }
-        self.annotations
-            .retain(|a| !a.kind.matches_prefix(namespace));
+        self.annotations.retain(|a| !matches(a));
         self.annotations.reserve(fresh.len());
         for mut annotation in fresh {
             annotation.id = self.next_id;
@@ -879,7 +915,7 @@ impl AnnotationStore {
         )
     }
 
-    fn adornment_summary(message: &str) -> String {
+    pub(crate) fn adornment_summary(message: &str) -> String {
         let line = message.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
         let mut out = String::with_capacity(line.len());
         let mut pending_space = false;
@@ -993,7 +1029,7 @@ impl AnnotationStore {
 
     #[cfg(feature = "plugins")]
     fn ns_owner(ns: &str) -> AnnotationOwner {
-        AnnotationOwner::Plugin(format!("hl:{ns}"))
+        AnnotationOwner::Plugin(format!("hl:{ns}").into())
     }
 
     #[cfg(test)]

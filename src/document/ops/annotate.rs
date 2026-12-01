@@ -30,6 +30,22 @@ impl Document {
         self.annotations.remove(id)
     }
 
+    #[cfg(feature = "plugins")]
+    pub(crate) fn unannotate_where(&mut self, matches: impl Fn(&Annotation) -> bool) -> usize {
+        self.annotations.remove_where(matches)
+    }
+
+    #[cfg(feature = "plugins")]
+    pub(crate) fn set_owned_annotations(
+        &mut self,
+        owner: &crate::annotations::AnnotationOwner,
+        namespace: &str,
+        annotations: impl IntoIterator<Item = Annotation>,
+    ) {
+        self.annotations
+            .replace_owned_namespace(owner, namespace, annotations);
+    }
+
     pub(crate) fn set_annotations(
         &mut self,
         namespace: &str,

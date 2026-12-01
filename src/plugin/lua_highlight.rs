@@ -162,7 +162,7 @@ fn register_namespaces(lua: &Lua, hl: &LuaTable, shared: &Shared) -> LuaResult<(
     Ok(())
 }
 
-fn group_name(group: &str) -> LuaResult<String> {
+pub(super) fn group_name(group: &str) -> LuaResult<String> {
     let trimmed = group.trim().trim_start_matches('@');
     if trimmed.is_empty() {
         return Err(LuaError::RuntimeError(

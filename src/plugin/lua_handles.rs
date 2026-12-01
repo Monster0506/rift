@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use mlua::prelude::*;
 
-use super::{BufSnapshot, LuaSharedState, PluginMutation};
+use super::{annotate_api, BufSnapshot, LuaSharedState, PluginMutation};
 use crate::buffer::TextBuffer;
 use crate::character::Character;
 use crate::document::ops::TextEdit;
@@ -31,6 +31,7 @@ impl mlua::UserData for BufHandle {
         add_line_methods(methods);
         add_file_methods(methods);
         add_search_methods(methods);
+        add_annotation_methods(methods);
         methods.add_meta_method(LuaMetaMethod::ToString, |_, this, ()| {
             Ok(format!("buf:{}", this.id))
         });
@@ -197,6 +198,39 @@ fn add_file_methods<M: mlua::UserDataMethods<BufHandle>>(methods: &mut M) {
     );
 }
 
+fn add_annotation_methods<M: mlua::UserDataMethods<BufHandle>>(methods: &mut M) {
+    methods.add_method("annotate", |lua, this, opts: LuaTable| {
+        annotate_api::annotate(lua, this.id, &opts)
+    });
+    methods.add_method("annotations", |lua, this, filter: Option<LuaTable>| {
+        annotate_api::annotations(lua, this.id, filter.as_ref())
+    });
+    methods.add_method("unannotate", |lua, this, filter: Option<LuaTable>| {
+        annotate_api::unannotate(lua, this.id, filter.as_ref())
+    });
+    methods.add_method(
+        "update_annotation",
+        |lua, this, (id, patch): (u64, LuaTable)| {
+            annotate_api::update_annotation(lua, this.id, id, &patch)
+        },
+    );
+    methods.add_method(
+        "set_annotations",
+        |lua, this, (ns, list): (String, LuaTable)| {
+            annotate_api::set_annotations(lua, this.id, ns, &list)
+        },
+    );
+    methods.add_method(
+        "decorate",
+        |lua, this, (ns, range, how, opts): (String, LuaValue, LuaValue, Option<LuaTable>)| {
+            annotate_api::decorate(lua, this.id, &ns, &range, &how, opts.as_ref())
+        },
+    );
+    methods.add_method("sign", |lua, this, _opts: LuaMultiValue| {
+        unsupported(lua, this.id, "b:sign")
+    });
+}
+
 pub(super) fn is_open(lua: &Lua, id: u64) -> LuaResult<bool> {
     let shared = lua
         .app_data_ref::<Rc<RefCell<LuaSharedState>>>()
@@ -205,7 +239,7 @@ pub(super) fn is_open(lua: &Lua, id: u64) -> LuaResult<bool> {
     Ok(open)
 }
 
-fn read_open<T>(
+pub(super) fn read_open<T>(
     lua: &Lua,
     id: u64,
     read: impl FnOnce(&LuaSharedState, &BufSnapshot) -> LuaResult<T>,
@@ -302,7 +336,7 @@ fn lines(lua: &Lua, id: u64, first: Option<i64>, last: Option<i64>) -> LuaResult
     })
 }
 
-fn pos_of(table: &LuaTable) -> LuaResult<(i64, i64)> {
+pub(super) fn pos_of(table: &LuaTable) -> LuaResult<(i64, i64)> {
     let row: Option<i64> = table.get("row")?;
     let col: Option<i64> = table.get("col")?;
     row.zip(col)
@@ -313,7 +347,7 @@ fn out_of_range() -> LuaError {
     LuaError::RuntimeError("position out of range".into())
 }
 
-fn char_offset(buffer: &TextBuffer, (row, col): (i64, i64)) -> LuaResult<usize> {
+pub(super) fn char_offset(buffer: &TextBuffer, (row, col): (i64, i64)) -> LuaResult<usize> {
     let row0 = row
         .checked_sub(1)
         .and_then(|r| usize::try_from(r).ok())
@@ -474,7 +508,7 @@ fn queue_edits(lua: &Lua, id: u64, edits: &[(LuaTable, String)]) -> LuaResult<Ve
     Ok(ends)
 }
 
-fn pos_table(lua: &Lua, (row, col): (i64, i64)) -> LuaResult<LuaTable> {
+pub(super) fn pos_table(lua: &Lua, (row, col): (i64, i64)) -> LuaResult<LuaTable> {
     let t = lua.create_table()?;
     t.set("row", row)?;
     t.set("col", col)?;
@@ -764,7 +798,7 @@ fn close(
     Ok(())
 }
 
-fn shared_state(lua: &Lua) -> LuaResult<Rc<RefCell<LuaSharedState>>> {
+pub(super) fn shared_state(lua: &Lua) -> LuaResult<Rc<RefCell<LuaSharedState>>> {
     lua.app_data_ref::<Rc<RefCell<LuaSharedState>>>()
         .map(|shared| Rc::clone(&shared))
         .ok_or_else(|| LuaError::RuntimeError("plugin state unavailable".into()))

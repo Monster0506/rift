@@ -5,7 +5,9 @@ use crate::document::DocumentId;
 use crate::plugin::lua_host::{
     BufAnnotations, BufEntry, BufMeta, BufUpdate, HistoryAvailability, SyncKeys,
 };
-use crate::plugin::{BufSyncKey, HighlightRange, HighlightSpec, PluginGeneration, PluginMutation};
+use crate::plugin::{
+    AnnotationSpec, BufSyncKey, HighlightRange, HighlightSpec, PluginGeneration, PluginMutation,
+};
 use crate::term::TerminalBackend;
 use std::hash::{Hash, Hasher};
 
@@ -89,7 +91,7 @@ fn lua_buf_meta(doc: &crate::document::Document) -> BufMeta {
 }
 
 fn lua_annotations(doc: &crate::document::Document) -> BufAnnotations {
-    use crate::annotations::Anchor;
+    use crate::annotations::{Anchor, AnnotationOwner};
     use crate::plugin::lua_host::AnnotationView;
     let views = doc
         .annotations
@@ -104,6 +106,13 @@ fn lua_annotations(doc: &crate::document::Document) -> BufAnnotations {
                 id: a.id.get(),
                 kind: a.kind.as_arc(),
                 owner: a.owner.as_str(),
+                plugin: match &a.owner {
+                    AnnotationOwner::Plugin(name) if !name.starts_with("hl:") => {
+                        Some(std::sync::Arc::clone(name))
+                    }
+                    _ => None,
+                },
+                namespace: a.namespace.clone(),
                 anchor,
                 start,
                 end,
@@ -628,6 +637,8 @@ impl<T: TerminalBackend> Editor<T> {
             }
             PluginMutation::AddAnnotation { .. }
             | PluginMutation::UpdateAnnotation { .. }
+            | PluginMutation::SetAnnotations { .. }
+            | PluginMutation::Unannotate { .. }
             | PluginMutation::RemoveAnnotation { .. }
             | PluginMutation::ClearAnnotations { .. } => {
                 self.apply_annotation_mutation(mutation);
@@ -1203,6 +1214,8 @@ impl<T: TerminalBackend> Editor<T> {
         let buf = match &mutation {
             PluginMutation::AddAnnotation { buf, .. }
             | PluginMutation::UpdateAnnotation { buf, .. }
+            | PluginMutation::SetAnnotations { buf, .. }
+            | PluginMutation::Unannotate { buf, .. }
             | PluginMutation::RemoveAnnotation { buf, .. }
             | PluginMutation::ClearAnnotations { buf, .. } => *buf,
             _ => {
@@ -1225,56 +1238,57 @@ impl<T: TerminalBackend> Editor<T> {
                 visible,
                 stickiness,
                 owner,
+                namespace,
                 ..
             } => {
-                use crate::annotations::{action::Action, kind::Kind, Annotation, Stickiness};
-                let mut ann = Annotation::new(
-                    Kind::new(kind),
-                    annotation_anchor(&anchor),
-                    crate::plugin::annotation_owner(owner.as_deref()),
-                )
-                .with_payload(payload)
-                .with_visible(visible)
-                .with_actions(
-                    actions
-                        .into_iter()
-                        .map(|(verb, default)| {
-                            let a = Action::new(verb);
-                            if default {
-                                a.with_default()
-                            } else {
-                                a
-                            }
-                        })
-                        .collect(),
+                let spec = AnnotationSpec {
+                    kind,
+                    anchor,
+                    payload,
+                    presentation,
+                    actions,
+                    visible,
+                    stickiness,
+                };
+                doc.annotate_with_id(
+                    crate::annotations::AnnotationId::new(id),
+                    build_annotation(spec, owner, namespace),
                 );
-                if matches!(stickiness.as_deref(), Some("persist")) {
-                    ann = ann.with_stickiness(Stickiness::Persist);
-                }
-                if let Some(pres) = presentation {
-                    ann = ann.with_presentation(pres);
-                }
-                doc.annotate_with_id(crate::annotations::AnnotationId::new(id), ann);
             }
             PluginMutation::UpdateAnnotation {
                 id,
                 payload,
                 visible,
                 presentation,
+                scope,
+                ..
+            } => update_scoped(doc, id, &scope, payload, visible, presentation),
+            PluginMutation::SetAnnotations {
+                owner,
+                namespace,
+                items,
                 ..
             } => {
-                doc.update_annotation(crate::annotations::AnnotationId::new(id), |a| {
-                    if let Some(p) = payload {
-                        a.payload = p;
-                    }
-                    if let Some(v) = visible {
-                        a.visible = v;
-                    }
-                    if let Some(pres) = presentation {
-                        a.presentation = Some(pres);
-                    }
-                });
+                let scoped: std::sync::Arc<str> = namespace.as_str().into();
+                let fresh: Vec<_> = items
+                    .into_iter()
+                    .map(|spec| build_annotation(spec, owner.clone(), Some(scoped.clone())))
+                    .collect();
+                doc.set_owned_annotations(&owner, &namespace, fresh);
             }
+            PluginMutation::Unannotate {
+                scope,
+                id,
+                namespace,
+                kind_prefix,
+                ..
+            } => unannotate_scoped(
+                doc,
+                &scope,
+                id,
+                namespace.as_deref(),
+                kind_prefix.as_deref(),
+            ),
             PluginMutation::RemoveAnnotation { id, .. } => {
                 doc.unannotate(crate::annotations::AnnotationId::new(id));
             }
@@ -1495,6 +1509,18 @@ impl<T: TerminalBackend> Editor<T> {
     fn plugin_unload_plugin(&mut self, owner: &str) {
         self.dispatch_registry.remove_owner(owner);
         self.kind_registry.remove_owner(owner);
+        let ids: Vec<DocumentId> = self
+            .document_manager
+            .documents_iter()
+            .map(|d| d.id)
+            .collect();
+        for id in ids {
+            if let Some(doc) = self.document_manager.get_document_mut(id) {
+                doc.unannotate_where(|a| {
+                    matches!(&a.owner, crate::annotations::AnnotationOwner::Plugin(name) if &**name == owner)
+                });
+            }
+        }
     }
 
     fn plugin_add_ns_highlight(
@@ -1588,6 +1614,82 @@ const fn annotation_anchor(
         AnnotationAnchorSpec::Point(p) => Anchor::point(p),
         AnnotationAnchorSpec::Range(s, e) => Anchor::range(s, e),
     }
+}
+
+fn update_scoped(
+    doc: &mut crate::document::Document,
+    id: u64,
+    scope: &crate::plugin::AnnotationScope,
+    payload: Option<crate::annotations::value::Value>,
+    visible: Option<bool>,
+    presentation: Option<crate::annotations::presentation::Presentation>,
+) {
+    let id = crate::annotations::AnnotationId::new(id);
+    if !doc
+        .annotations
+        .get(id)
+        .is_some_and(|a| scope.allows(&a.owner))
+    {
+        return;
+    }
+    doc.update_annotation(id, |a| {
+        if let Some(p) = payload {
+            a.payload = p;
+        }
+        if let Some(v) = visible {
+            a.visible = v;
+        }
+        if let Some(pres) = presentation {
+            a.presentation = Some(pres);
+        }
+    });
+}
+
+fn unannotate_scoped(
+    doc: &mut crate::document::Document,
+    scope: &crate::plugin::AnnotationScope,
+    id: Option<u64>,
+    namespace: Option<&str>,
+    kind_prefix: Option<&str>,
+) {
+    doc.unannotate_where(|a| {
+        scope.allows(&a.owner)
+            && id.is_none_or(|id| a.id.get() == id)
+            && namespace.is_none_or(|ns| a.namespace.as_deref() == Some(ns))
+            && kind_prefix.is_none_or(|prefix| a.kind.as_str().starts_with(prefix))
+    });
+}
+
+fn build_annotation(
+    spec: AnnotationSpec,
+    owner: crate::annotations::AnnotationOwner,
+    namespace: Option<std::sync::Arc<str>>,
+) -> crate::annotations::Annotation {
+    use crate::annotations::{action::Action, kind::Kind, Annotation, Stickiness};
+    let mut ann = Annotation::new(Kind::new(spec.kind), annotation_anchor(&spec.anchor), owner)
+        .with_payload(spec.payload)
+        .with_visible(spec.visible)
+        .with_namespace(namespace)
+        .with_actions(
+            spec.actions
+                .into_iter()
+                .map(|(verb, default)| {
+                    let a = Action::new(verb);
+                    if default {
+                        a.with_default()
+                    } else {
+                        a
+                    }
+                })
+                .collect(),
+        );
+    if matches!(spec.stickiness.as_deref(), Some("persist")) {
+        ann = ann.with_stickiness(Stickiness::Persist);
+    }
+    if let Some(pres) = spec.presentation {
+        ann = ann.with_presentation(pres);
+    }
+    ann
 }
 
 fn parse_close_policy(value: Option<&str>) -> Result<crate::document::runtime::ClosePolicy, &str> {

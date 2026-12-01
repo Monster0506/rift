@@ -6,6 +6,10 @@ function rift.action.list(...) end -- Rust
 function rift.action.register(...) end -- Rust
 function rift.action.run(...) end -- Rust
 function rift.add_package_path(...) end -- Rust
+function rift.annotation.on_action(...) end -- Rust
+function rift.annotation.on_enter(...) end -- Rust
+function rift.annotation.on_leave(...) end -- Rust
+function rift.annotation.register_kind(...) end -- Rust
 function rift.annotations.add(...) end -- Rust
 function rift.annotations.at(...) end -- Rust
 function rift.annotations.bind_command(...) end -- Rust
@@ -41,6 +45,12 @@ function rift.defer(...) end -- Rust
 function rift.delete_before(...) end -- Rust
 function rift.delete_current_line(...) end -- Lua
 function rift.delete_forward(...) end -- Rust
+function rift.diagnostic.clear(...) end -- Rust
+function rift.diagnostic.count(...) end -- Rust
+function rift.diagnostic.get(...) end -- Rust
+function rift.diagnostic.next(...) end -- Rust
+function rift.diagnostic.prev(...) end -- Rust
+function rift.diagnostic.set(...) end -- Rust
 function rift.emit(...) end -- Rust
 function rift.env.all(...) end -- Rust
 function rift.env.get(...) end -- Rust
