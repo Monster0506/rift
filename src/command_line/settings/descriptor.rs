@@ -132,3 +132,28 @@ pub(crate) struct SettingDescriptor<T> {
     pub(crate) get: SettingGetter<T>,
     pub(crate) effect: SettingEffect,
 }
+
+#[cfg(any(feature = "plugins", test))]
+#[derive(Debug, Clone)]
+pub(crate) struct SettingInfo {
+    pub(crate) name: &'static str,
+    pub(crate) description: &'static str,
+    pub(crate) type_name: &'static str,
+    pub(crate) choices: &'static [&'static str],
+    pub(crate) default: SettingValue,
+}
+
+#[cfg(any(feature = "plugins", test))]
+impl SettingType {
+    pub(crate) const fn type_name(&self) -> &'static str {
+        match self {
+            Self::Boolean => "boolean",
+            Self::Integer { .. } => "integer",
+            Self::Float { .. } => "number",
+            Self::Enum { .. } => "enum",
+            Self::IntegerOrKeyword { .. } | Self::Text => "string",
+            Self::Color => "color",
+            Self::Path => "path",
+        }
+    }
+}

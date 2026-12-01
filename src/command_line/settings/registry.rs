@@ -1,3 +1,5 @@
+#[cfg(any(feature = "plugins", test))]
+use super::descriptor::SettingInfo;
 use super::descriptor::{SettingDescriptor, SettingError, SettingType, SettingValue};
 use crate::command_line::commands::registry::{CommandDef, CommandRegistry, MatchResult};
 use crate::error::{ErrorSeverity, ErrorType, RiftError};
@@ -78,6 +80,24 @@ impl<T> SettingsRegistry<T> {
     pub(super) fn get_setting(&self, name: &str, target: &T) -> Option<SettingValue> {
         let desc = self.find_descriptor(name)?;
         Some((desc.get)(target))
+    }
+
+    #[cfg(any(feature = "plugins", test))]
+    #[must_use]
+    pub(super) fn describe(&self, defaults: &T) -> Vec<SettingInfo> {
+        self.settings
+            .iter()
+            .map(|desc| SettingInfo {
+                name: desc.name,
+                description: desc.description,
+                type_name: desc.ty.type_name(),
+                choices: match desc.ty {
+                    SettingType::Enum { variants } => variants,
+                    _ => &[],
+                },
+                default: (desc.get)(defaults),
+            })
+            .collect()
     }
 
     pub(super) fn parse_value(ty: &SettingType, value: &str) -> Result<SettingValue, SettingError> {

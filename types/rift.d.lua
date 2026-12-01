@@ -85,7 +85,11 @@ function rift.get_mode(...) end -- Rust
 function rift.mode.get(...) end -- Rust
 function rift.mode.set(...) end -- Rust
 function rift.get_option(...) end -- Rust
+function rift.opt.define(...) end -- Rust
 function rift.opt.get(...) end -- Rust
+function rift.opt.list(...) end -- Rust
+function rift.opt.on_change(...) end -- Rust
+function rift.opt.reset(...) end -- Rust
 function rift.opt.set(...) end -- Rust
 function rift.get_scroll(...) end -- Rust
 function rift.get_tab_width(...) end -- Rust

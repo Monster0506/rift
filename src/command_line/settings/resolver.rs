@@ -1,5 +1,5 @@
 #[cfg(any(feature = "plugins", test))]
-use super::descriptor::SettingValue;
+use super::descriptor::{SettingInfo, SettingValue};
 use super::registry::SettingsRegistry;
 use crate::command_line::commands::registry::MatchResult;
 #[cfg(any(feature = "plugins", test))]
@@ -76,6 +76,35 @@ impl<L, G> SettingsResolver<L, G> {
             self.local.get_setting(name, local_target)
         } else {
             self.global.get_setting(name, global_target)
+        }
+    }
+
+    #[cfg(any(feature = "plugins", test))]
+    #[must_use]
+    pub(crate) fn describe(
+        &self,
+        local_defaults: &L,
+        global_defaults: &G,
+    ) -> Vec<(SettingInfo, bool)> {
+        let local = self
+            .local
+            .describe(local_defaults)
+            .into_iter()
+            .map(|info| (info, true));
+        let global = self
+            .global
+            .describe(global_defaults)
+            .into_iter()
+            .map(|info| (info, false));
+        local.chain(global).collect()
+    }
+
+    #[cfg(any(feature = "plugins", test))]
+    #[must_use]
+    pub(crate) fn canonical_name(&self, name: &str) -> Option<String> {
+        match self.match_name(name, false).0 {
+            MatchResult::Exact(name) | MatchResult::Prefix(name) => Some(name),
+            MatchResult::Ambiguous { .. } | MatchResult::Unknown(_) => None,
         }
     }
 }

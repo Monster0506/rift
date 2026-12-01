@@ -267,6 +267,7 @@ struct LuaSharedState {
     diverged: std::collections::HashSet<u64>,
     closing: std::collections::HashSet<u64>,
     timers: timer_api::Timers,
+    plugin_options: plugin_options_api::PluginOptions,
     #[cfg(feature = "treesitter")]
     language_loader: Arc<crate::syntax::loader::LanguageLoader>,
     #[cfg(feature = "treesitter")]
@@ -561,6 +562,7 @@ impl LuaSharedState {
             diverged: std::collections::HashSet::new(),
             closing: std::collections::HashSet::new(),
             timers: timer_api::Timers::default(),
+            plugin_options: plugin_options_api::PluginOptions::default(),
             #[cfg(feature = "treesitter")]
             language_loader,
             #[cfg(feature = "treesitter")]
@@ -1179,6 +1181,7 @@ impl LuaHost {
                     namespaces.set(owner.as_str(), LuaNil)?;
                 }
                 Self::stop_plugin_jobs(lua, &sh, &owner)?;
+                plugin_options_api::remove_owner(&sh, &owner);
                 let mut s = sh.borrow_mut();
                 s.plugin_health.remove(&owner);
                 s.timers.remove_owned(&owner);
@@ -2211,6 +2214,9 @@ mod windows_api;
 #[path = "lua_options.rs"]
 mod options_api;
 
+#[path = "lua_plugin_options.rs"]
+mod plugin_options_api;
+
 #[path = "lua_events.rs"]
 mod events_api;
 
@@ -2272,3 +2278,7 @@ mod tests;
 #[cfg(test)]
 #[path = "lua_files_tests.rs"]
 mod files_tests;
+
+#[cfg(test)]
+#[path = "lua_plugin_tests.rs"]
+mod plugin_tests;

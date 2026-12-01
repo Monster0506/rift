@@ -189,7 +189,7 @@ pub(super) fn take_once(lua: &Lua, entry: &LuaTable) {
     }
 }
 
-fn on(
+pub(super) fn on(
     lua: &Lua,
     shared: &Rc<RefCell<LuaSharedState>>,
     (name, callback, opts): (String, LuaFunction, Option<LuaTable>),
@@ -236,10 +236,6 @@ fn emit(
             "rift.event.emit: only User:<name> events can be emitted".into(),
         ));
     }
-    let handlers: LuaTable = lua.globals().get("_rift_handlers")?;
-    let Some(list) = handlers.get::<Option<LuaTable>>(name.as_str())? else {
-        return Ok(());
-    };
     let ev = lua.create_table()?;
     if let Some(payload) = payload {
         for pair in payload.pairs::<LuaValue, LuaValue>() {
@@ -248,7 +244,20 @@ fn emit(
         }
     }
     ev.set("name", name.as_str())?;
-    for entry in ordered_entries(lua, shared, &list, &ev) {
+    deliver(lua, shared, &name, &ev)
+}
+
+pub(super) fn deliver(
+    lua: &Lua,
+    shared: &RefCell<LuaSharedState>,
+    name: &str,
+    ev: &LuaTable,
+) -> LuaResult<()> {
+    let handlers: LuaTable = lua.globals().get("_rift_handlers")?;
+    let Some(list) = handlers.get::<Option<LuaTable>>(name)? else {
+        return Ok(());
+    };
+    for entry in ordered_entries(lua, shared, &list, ev) {
         let Ok(entry) = entry else {
             continue;
         };
@@ -265,7 +274,7 @@ fn emit(
         shared.borrow_mut().current_plugin = previous;
         if let Err(error) = result {
             shared.borrow_mut().mutations.push(PluginMutation::Notify {
-                message: LuaHost::plugin_error(plugin.as_deref(), &name, &error),
+                message: LuaHost::plugin_error(plugin.as_deref(), name, &error),
                 level: crate::notification::NotificationType::Error,
             });
         }
