@@ -809,6 +809,8 @@ function rift.reg.get(name) end
 ---@param text string
 ---@param kind? RangeKind
 function rift.reg.set(name, text, kind) end
+---@return string[]
+function rift.reg.list() end
 
 ---@return string?
 function rift.search.pattern() end

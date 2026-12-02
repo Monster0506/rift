@@ -246,6 +246,7 @@ struct LuaSharedState {
     plugin_options: plugin_options_api::PluginOptions,
     search_pattern: Option<String>,
     clipboard_ring: Vec<RingEntry>,
+    registers: std::collections::HashMap<String, RingEntry>,
     system_clipboard: crate::clipboard::SystemClipboardCache,
     #[cfg(feature = "treesitter")]
     language_loader: Arc<crate::syntax::loader::LanguageLoader>,
@@ -573,6 +574,7 @@ impl LuaSharedState {
             plugin_options: plugin_options_api::PluginOptions::default(),
             search_pattern: None,
             clipboard_ring: Vec::new(),
+            registers: std::collections::HashMap::new(),
             system_clipboard: crate::clipboard::SystemClipboardCache::new(),
             #[cfg(feature = "treesitter")]
             language_loader,

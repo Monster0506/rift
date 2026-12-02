@@ -31,12 +31,15 @@ fn parse_kind(kind: Option<&str>, text: &str) -> LuaResult<RangeKind> {
     }
 }
 
-fn require_unnamed(api: &str, name: Option<&str>) -> LuaResult<()> {
-    match name {
-        None | Some("" | "\"") => Ok(()),
-        Some(name) => Err(error(format!(
-            "{api}: named registers are not supported yet (got \"{name}\")"
-        ))),
+fn is_unnamed(name: Option<&str>) -> bool {
+    matches!(name, None | Some("" | "\""))
+}
+
+const fn kind_label(kind: RangeKind) -> &'static str {
+    match kind {
+        RangeKind::Charwise => "char",
+        RangeKind::Linewise => "line",
+        RangeKind::Blockwise => "block",
     }
 }
 
@@ -115,11 +118,18 @@ fn register_reg(lua: &Lua, shared: &Shared) -> LuaResult<LuaTable> {
     reg.set(
         "get",
         lua.create_function(move |lua, name: Option<String>| {
-            require_unnamed("rift.reg.get", name.as_deref())?;
             let state = sh.borrow();
+            if is_unnamed(name.as_deref()) {
+                return state
+                    .clipboard_ring
+                    .first()
+                    .map(|(text, kind)| entry_table(lua, text, kind))
+                    .transpose();
+            }
+            let name = name.unwrap_or_default();
             state
-                .clipboard_ring
-                .first()
+                .registers
+                .get(&name)
                 .map(|(text, kind)| entry_table(lua, text, kind))
                 .transpose()
         })?,
@@ -129,17 +139,35 @@ fn register_reg(lua: &Lua, shared: &Shared) -> LuaResult<LuaTable> {
         "set",
         lua.create_function(
             move |_, (name, text, kind): (Option<String>, String, Option<String>)| {
-                require_unnamed("rift.reg.set", name.as_deref())?;
                 let kind = parse_kind(kind.as_deref(), &text)?;
-                if text.is_empty() {
+                if is_unnamed(name.as_deref()) {
+                    if !text.is_empty() {
+                        sh.borrow_mut()
+                            .mutations
+                            .push(PluginMutation::Yank { text, kind });
+                    }
                     return Ok(());
                 }
-                sh.borrow_mut()
-                    .mutations
-                    .push(PluginMutation::Yank { text, kind });
+                let name = name.unwrap_or_default();
+                let mut state = sh.borrow_mut();
+                if text.is_empty() {
+                    state.registers.remove(&name);
+                } else {
+                    state.registers.insert(name, (text, kind_label(kind)));
+                }
                 Ok(())
             },
         )?,
+    )?;
+    let sh = Rc::clone(shared);
+    reg.set(
+        "list",
+        lua.create_function(move |lua, ()| {
+            let state = sh.borrow();
+            let mut names: Vec<String> = state.registers.keys().cloned().collect();
+            names.sort();
+            lua.create_sequence_from(names)
+        })?,
     )?;
     Ok(reg)
 }
