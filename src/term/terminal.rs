@@ -1,15 +1,45 @@
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
-use alacritty_terminal::event_loop::{EventLoop, Notifier};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::{Config, Term};
 use alacritty_terminal::tty::{self, Options, Shell};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
+#[cfg(feature = "plugins")]
+use std::sync::{Mutex, PoisonError};
+
+mod pty_loop;
+#[cfg(feature = "plugins")]
+mod reads;
+
+#[cfg(feature = "plugins")]
+pub(crate) use reads::{TermInfo, TermRow};
+
+pub(crate) const DEFAULT_HISTORY_LIMIT: usize = 10_000;
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TerminalSpec {
+    pub(crate) program: Option<String>,
+    pub(crate) args: Vec<String>,
+    pub(crate) cwd: Option<PathBuf>,
+    pub(crate) env: Vec<(String, String)>,
+    pub(crate) history: Option<usize>,
+}
+
+impl TerminalSpec {
+    pub(crate) fn shell(program: Option<String>) -> Self {
+        Self {
+            program,
+            ..Self::default()
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub(crate) enum TerminalEvent {
     Title,
     Wakeup,
-    ChildExit(i32),
+    ChildExit(Option<i32>),
 }
 
 #[derive(Clone)]
@@ -17,19 +47,8 @@ struct TerminalListener(mpsc::Sender<TerminalEvent>);
 
 impl EventListener for TerminalListener {
     fn send_event(&self, event: Event) {
-        match event {
-            Event::Wakeup => {
-                let _ = self.0.send(TerminalEvent::Wakeup);
-            }
-            Event::Title(_) => {
-                let _ = self.0.send(TerminalEvent::Title);
-            }
-            Event::ChildExit(status) => {
-                let _ = self
-                    .0
-                    .send(TerminalEvent::ChildExit(status.code().unwrap_or(-1)));
-            }
-            _ => {}
+        if matches!(event, Event::Title(_)) {
+            let _ = self.0.send(TerminalEvent::Title);
         }
     }
 }
@@ -85,10 +104,61 @@ impl ScrollPosition {
     }
 }
 
-pub(crate) struct Terminal {
+#[cfg(feature = "plugins")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Process {
+    Running,
+    Exited(Option<i32>),
+}
+
+#[derive(Debug)]
+struct Meter {
+    scrolled: AtomicU64,
+    epoch: AtomicU64,
+    #[cfg(feature = "plugins")]
+    process: Mutex<Process>,
+}
+
+impl Meter {
+    fn new() -> Self {
+        Self {
+            scrolled: AtomicU64::new(0),
+            epoch: AtomicU64::new(0),
+            #[cfg(feature = "plugins")]
+            process: Mutex::new(Process::Running),
+        }
+    }
+
+    fn scrolled(&self, lines: usize) {
+        self.scrolled
+            .fetch_add(u64::try_from(lines).unwrap_or(u64::MAX), Ordering::Relaxed);
+    }
+
+    fn invalidate(&self) {
+        self.epoch.fetch_add(1, Ordering::Relaxed);
+    }
+
+    #[cfg(feature = "plugins")]
+    fn exited(&self, code: Option<i32>) {
+        *self.process.lock().unwrap_or_else(PoisonError::into_inner) = Process::Exited(code);
+    }
+
+    #[cfg(feature = "plugins")]
+    fn process(&self) -> Process {
+        *self.process.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct TerminalLive {
     term: Arc<FairMutex<Term<TerminalListener>>>,
-    notifier: Notifier,
+    meter: Arc<Meter>,
     history_limit: usize,
+}
+
+pub(crate) struct Terminal {
+    live: TerminalLive,
+    pump: pty_loop::LoopHandle,
     pub(crate) size: (u16, u16),
     pub(crate) name: String,
 }
@@ -102,6 +172,29 @@ impl std::fmt::Debug for Terminal {
     }
 }
 
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        self.pump.send(pty_loop::Msg::Shutdown);
+    }
+}
+
+fn default_shell() -> String {
+    if cfg!(target_os = "windows") {
+        std::env::var("SHELL").unwrap_or_else(|_| "powershell.exe".to_string())
+    } else {
+        std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_string())
+    }
+}
+
+fn window_size(rows: u16, cols: u16) -> WindowSize {
+    WindowSize {
+        num_lines: rows,
+        num_cols: cols,
+        cell_width: 10,
+        cell_height: 20,
+    }
+}
+
 impl Terminal {
     /// Spawn a shell in a PTY of the given size.
     ///
@@ -110,65 +203,58 @@ impl Terminal {
     pub(crate) fn new(
         rows: u16,
         cols: u16,
-        shell_cmd: Option<String>,
+        spec: TerminalSpec,
     ) -> anyhow::Result<(Self, mpsc::Receiver<TerminalEvent>)> {
-        let shell_name = shell_cmd.unwrap_or_else(|| {
-            if cfg!(target_os = "windows") {
-                std::env::var("SHELL").unwrap_or_else(|_| "powershell.exe".to_string())
-            } else {
-                std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_string())
-            }
-        });
-
-        let name = std::path::Path::new(&shell_name)
+        let program = spec.program.unwrap_or_else(default_shell);
+        let name = std::path::Path::new(&program)
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("terminal")
             .to_string();
-
-        let shell = Shell::new(shell_name, vec![]);
         let options = Options {
-            shell: Some(shell),
-            working_directory: None,
-            drain_on_exit: false,
-            env: std::collections::HashMap::new(),
+            shell: Some(Shell::new(program, spec.args)),
+            working_directory: spec.cwd,
+            drain_on_exit: true,
+            env: spec.env.into_iter().collect(),
             #[cfg(windows)]
             escape_args: true,
         };
+        let pty = tty::new(&options, window_size(rows, cols), 0)
+            .map_err(|e| anyhow::anyhow!("Failed to spawn PTY: {e}"))?;
 
-        let size = WindowSize {
-            num_lines: rows,
-            num_cols: cols,
-            cell_width: 10,
-            cell_height: 20,
-        };
-
-        let pty =
-            tty::new(&options, size, 0).map_err(|e| anyhow::anyhow!("Failed to spawn PTY: {e}"))?;
-
+        let history_limit = spec.history.unwrap_or(DEFAULT_HISTORY_LIMIT);
         let (tx, rx) = mpsc::channel();
-        let listener = TerminalListener(tx);
-        let config = Config::default();
-        let history_limit = config.scrolling_history;
+        let config = Config {
+            scrolling_history: history_limit + pty_loop::HISTORY_HEADROOM,
+            ..Config::default()
+        };
         let dims = TermDims {
             rows: rows as usize,
             cols: cols as usize,
         };
-
-        let term = Term::new(config, &dims, listener.clone());
-        let term = Arc::new(FairMutex::new(term));
-
-        let event_loop = EventLoop::new(term.clone(), listener, pty, false, false)
-            .map_err(|e| anyhow::anyhow!("Failed to create EventLoop: {e}"))?;
-
-        let notifier = Notifier(event_loop.channel());
-        let _ = event_loop.spawn();
+        let term = Arc::new(FairMutex::new(Term::new(
+            config,
+            &dims,
+            TerminalListener(tx.clone()),
+        )));
+        let meter = Arc::new(Meter::new());
+        let pump = pty_loop::spawn(
+            pty,
+            Arc::clone(&term),
+            tx,
+            Arc::clone(&meter),
+            history_limit,
+        )
+        .map_err(|e| anyhow::anyhow!("Failed to start terminal I/O: {e}"))?;
 
         Ok((
             Self {
-                term,
-                notifier,
-                history_limit,
+                live: TerminalLive {
+                    term,
+                    meter,
+                    history_limit,
+                },
+                pump,
                 size: (rows, cols),
                 name,
             },
@@ -176,37 +262,43 @@ impl Terminal {
         ))
     }
 
+    #[cfg(feature = "plugins")]
+    #[must_use]
+    pub(crate) fn live(&self) -> TerminalLive {
+        self.live.clone()
+    }
+
     /// Resize the PTY and the terminal grid.
     pub(crate) fn resize(&mut self, rows: u16, cols: u16) {
-        use alacritty_terminal::event::OnResize;
+        let changed = self.size != (rows, cols);
         self.size = (rows, cols);
         let new_dims = TermDims {
             rows: rows as usize,
             cols: cols as usize,
         };
-        // Resize the alacritty Term grid synchronously so read_screen() called immediately after
-        // sees the new dimensions rather than stale content (the EventLoop resize is async).
-        self.term.lock().resize(new_dims);
-        // Also notify the EventLoop so the OS PTY gets TIOCSWINSZ / ConPTY
-        // resize and the shell receives SIGWINCH and redraws.
-        let size = WindowSize {
-            num_lines: rows,
-            num_cols: cols,
-            cell_width: 10,
-            cell_height: 20,
-        };
-        self.notifier.on_resize(size);
+        {
+            let mut term = self.live.term.lock();
+            term.resize(new_dims);
+            pty_loop::trim_history(&mut term, self.live.history_limit);
+            if changed {
+                self.live.meter.invalidate();
+            }
+        }
+        self.pump
+            .send(pty_loop::Msg::Resize(window_size(rows, cols)));
     }
 
     /// Write raw bytes to the PTY.
     pub(crate) fn write(&mut self, data: &[u8]) {
-        use alacritty_terminal::event::Notify;
-        self.notifier.notify(data.to_vec());
+        if !data.is_empty() {
+            self.pump.send(pty_loop::Msg::Input(data.to_vec()));
+        }
     }
 
     pub(crate) fn scroll_display(&self, delta: i32) {
         use alacritty_terminal::grid::Scroll;
-        self.term
+        self.live
+            .term
             .lock()
             .grid_mut()
             .scroll_display(Scroll::Delta(delta));
@@ -214,7 +306,11 @@ impl Terminal {
 
     pub(crate) fn scroll_to_bottom(&self) {
         use alacritty_terminal::grid::Scroll;
-        self.term.lock().grid_mut().scroll_display(Scroll::Bottom);
+        self.live
+            .term
+            .lock()
+            .grid_mut()
+            .scroll_display(Scroll::Bottom);
     }
 
     #[must_use]
@@ -227,7 +323,7 @@ impl Terminal {
         crate::color::CellColorSpans,
         ScrollPosition,
     ) {
-        read_term_screen(&self.term, self.history_limit)
+        read_term_screen(&self.live.term, self.live.history_limit)
     }
 }
 

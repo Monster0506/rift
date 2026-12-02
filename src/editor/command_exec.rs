@@ -92,6 +92,28 @@ impl<T: TerminalBackend> Editor<T> {
             self.resolve_display_map_cached(doc_id, content_width, cursor_after, viewport_height);
     }
 
+    #[cfg(feature = "plugins")]
+    fn raise_modified_set(&mut self, buf: crate::document::DocumentId) {
+        use crate::plugin::events::EventPayload;
+        if !self.wants_event("BufModifiedSet") {
+            return;
+        }
+        let Some(modified) = self
+            .document_manager
+            .get_document(buf)
+            .map(crate::document::Document::is_dirty)
+        else {
+            return;
+        };
+        let previous = self
+            .modified_reported
+            .insert(buf, modified)
+            .unwrap_or(false);
+        if previous != modified {
+            self.raise(EventPayload::BufModifiedSet { buf, modified });
+        }
+    }
+
     pub(crate) fn deliver_frame_events(&mut self) {
         #[cfg(any(feature = "plugins", feature = "lsp"))]
         self.deliver_document_changes();
@@ -102,6 +124,8 @@ impl<T: TerminalBackend> Editor<T> {
 
     #[cfg(any(feature = "plugins", feature = "lsp"))]
     pub(super) fn deliver_document_changes(&mut self) {
+        #[cfg(feature = "plugins")]
+        crate::document::ops::set_recording_text_changes(self.wants_event("TextChanged"));
         let drained = self.document_manager.drain_changes();
         if drained.is_empty() {
             return;
@@ -121,8 +145,15 @@ impl<T: TerminalBackend> Editor<T> {
                     .document_manager
                     .get_document(buf)
                     .map_or(0, |doc| doc.buffer().revision());
-                self.raise(EventPayload::TextChanged { buf, changedtick });
+                self.raise(EventPayload::TextChanged {
+                    buf,
+                    changedtick,
+                    source: changes.edits.source.clone(),
+                    changes: changes.edits.changes.clone(),
+                    truncated: changes.edits.truncated,
+                });
             }
+            self.raise_modified_set(buf);
             if let (Some((row, col)), true) = (changes.cursor, self.wants_event("CursorMoved")) {
                 let col = self
                     .document_manager

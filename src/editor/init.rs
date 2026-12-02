@@ -103,6 +103,12 @@ impl<T: TerminalBackend> Editor<T> {
             keymap: KeyMap::new(),
             #[cfg(feature = "plugins")]
             buffer_keymaps: std::collections::HashMap::new(),
+            #[cfg(feature = "plugins")]
+            modified_reported: std::collections::HashMap::new(),
+            #[cfg(feature = "plugins")]
+            cmdline_reported: None,
+            #[cfg(all(feature = "plugins", feature = "lsp"))]
+            lsp_attached: std::collections::HashMap::new(),
             split_tree,
             input: super::pending_grammar::InputState::default(),
             replace_originals: Vec::new(),
@@ -116,6 +122,8 @@ impl<T: TerminalBackend> Editor<T> {
             plugin_host: crate::plugin::PluginHost::new(std::time::Duration::from_millis(400)),
             #[cfg(feature = "plugins")]
             plugin_jobs: std::collections::HashMap::new(),
+            #[cfg(feature = "plugins")]
+            plugin_ui: super::plugin_ui::PluginUi::default(),
             #[cfg(any(feature = "plugins", feature = "lsp"))]
             popup: crate::floating_window::popup::Popup::default(),
             clipboard_ring: crate::clipboard::ClipboardRing::new(),

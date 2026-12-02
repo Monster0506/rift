@@ -115,4 +115,4 @@ pub(crate) mod terminal;
 #[cfg(not(feature = "terminal_emulation"))]
 #[path = "terminal_stub.rs"]
 pub(crate) mod terminal;
-pub(crate) use terminal::TerminalEvent;
+pub(crate) use terminal::{TerminalEvent, TerminalSpec};

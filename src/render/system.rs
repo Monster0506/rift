@@ -352,6 +352,8 @@ impl RenderSystem {
                 .syntax_colors()
                 .and_then(|c| c.get_color("ui.lsp.warn")),
             is_remote: ctx.state.is_remote,
+            #[cfg(feature = "plugins")]
+            plugin_items: crate::perf_clone!(ctx.state.plugin_status.clone()),
         }
     }
 

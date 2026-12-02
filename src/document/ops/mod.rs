@@ -16,6 +16,8 @@ mod text;
 pub(crate) use cursor::compute_motion_range;
 pub(crate) use cursor::CursorCause;
 pub(crate) use history::EditSession;
+#[cfg(feature = "plugins")]
+pub(crate) use journal::{set_recording_text_changes, with_text_change_source, TextChange};
 #[cfg(any(feature = "plugins", feature = "lsp"))]
 pub(crate) use journal::{ChangeJournal, Changes};
 #[cfg(feature = "plugins")]

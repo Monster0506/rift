@@ -263,7 +263,10 @@ impl<T: TerminalBackend> Editor<T> {
         #[cfg(feature = "lsp")]
         self.lsp_notify_close(id);
         #[cfg(feature = "plugins")]
-        self.buffer_keymaps.remove(&id);
+        {
+            self.buffer_keymaps.remove(&id);
+            self.modified_reported.remove(&id);
+        }
 
         self.file_load_jobs
             .retain(|_, load| load.token.handle != handle);

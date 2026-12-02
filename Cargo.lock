@@ -862,6 +862,7 @@ dependencies = [
  "mlua",
  "monster-regex",
  "parking_lot",
+ "polling",
  "proptest",
  "serde",
  "serde_json",

@@ -235,6 +235,17 @@ impl<T: TerminalBackend> Editor<T> {
                 self.handle_terminal_resize(rows, cols);
                 return Ok(true);
             }
+            InputEvent::Focus(gained) => {
+                #[cfg(feature = "plugins")]
+                self.raise(if gained {
+                    crate::plugin::events::EventPayload::FocusGained
+                } else {
+                    crate::plugin::events::EventPayload::FocusLost
+                });
+                #[cfg(not(feature = "plugins"))]
+                let _ = gained;
+                return Ok(true);
+            }
             InputEvent::Key(key) => key,
         };
         if self.is_git_status_refreshing() || !self.scheduler.deferred_keys.is_empty() {
@@ -268,6 +279,11 @@ impl<T: TerminalBackend> Editor<T> {
         // Update debug info
         self.state.update_keypress(key_press);
 
+        #[cfg(feature = "plugins")]
+        if self.handle_plugin_ui_key(key_press)? {
+            return Ok(true);
+        }
+
         #[cfg(any(feature = "plugins", feature = "lsp"))]
         if self.capture_popup_key(key_press)? {
             return Ok(true);
@@ -288,6 +304,10 @@ impl<T: TerminalBackend> Editor<T> {
 
     #[cfg(any(feature = "plugins", feature = "lsp"))]
     fn capture_popup_key(&mut self, key_press: Key) -> Result<bool, RiftError> {
+        #[cfg(feature = "plugins")]
+        if self.plugin_ui_owns_popup() {
+            return Ok(false);
+        }
         if !self.popup.is_open() {
             return Ok(false);
         }

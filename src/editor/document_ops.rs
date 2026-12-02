@@ -154,39 +154,60 @@ impl<T: TerminalBackend> Editor<T> {
         Ok(doc_id)
     }
 
-    /// # Errors
-    /// Returns `Err` when the terminal size cannot be read or the terminal document
-    /// cannot be created.
-    /// # Panics
-    /// Panics if the new terminal document has no handle (`terminal_emulation` builds).
-    pub(super) fn open_terminal(&mut self, shell_cmd: Option<String>) -> Result<(), RiftError> {
+    pub(super) fn terminal_dims(
+        &self,
+        window: Option<crate::split::window::WindowId>,
+    ) -> Result<(u16, u16), RiftError> {
         let size = self
             .term
             .get_size()
             .map_err(|e| RiftError::new(ErrorType::Internal, "TERM_SIZE", e.to_string()))?;
-
-        let id = self.document_manager.next_id();
         let terminal_rows = (size.rows as usize).saturating_sub(1).max(1);
         let content_rows = (size.rows as usize).saturating_sub(1);
         let layouts = self
             .split_tree
             .compute_layout(content_rows, size.cols as usize);
-        let focused_id = self.split_tree.focused_window_id();
+        let target = window.unwrap_or_else(|| self.split_tree.focused_window_id());
         let terminal_cols = layouts
             .iter()
-            .find(|l| l.window_id == focused_id)
+            .find(|l| l.window_id == target)
             .map_or(size.cols as usize, |l| l.cols);
-        let (doc, rx) = crate::document::Document::new_terminal(
-            id,
+        Ok((
             u16::try_from(terminal_rows).unwrap_or(u16::MAX),
             u16::try_from(terminal_cols).unwrap_or(u16::MAX),
-            shell_cmd,
+        ))
+    }
+
+    /// # Errors
+    /// Returns `Err` when the terminal size cannot be read or the terminal document
+    /// cannot be created.
+    pub(super) fn open_terminal(
+        &mut self,
+        shell_cmd: Option<String>,
+    ) -> Result<crate::document::DocumentId, RiftError> {
+        let (rows, cols) = self.terminal_dims(None)?;
+        let id = self.document_manager.next_id();
+        let (doc, rx) = crate::document::Document::new_terminal(
+            id,
+            rows,
+            cols,
+            crate::term::TerminalSpec::shell(shell_cmd),
         )?;
 
         self.open_buffer(doc, crate::document::manager::Placement::Background);
 
         self.focus_document(id)?;
+        self.start_terminal_job(id, rx);
+        Ok(id)
+    }
 
+    /// # Panics
+    /// Panics if the new terminal document has no handle (`terminal_emulation` builds).
+    pub(super) fn start_terminal_job(
+        &mut self,
+        id: crate::document::DocumentId,
+        rx: std::sync::mpsc::Receiver<crate::term::TerminalEvent>,
+    ) {
         #[cfg(feature = "terminal_emulation")]
         {
             let handle = self
@@ -200,11 +221,11 @@ impl<T: TerminalBackend> Editor<T> {
             );
             let job = crate::job_manager::jobs::terminal_job::TerminalInputJob::new(token, rx);
             self.job_manager.spawn(job);
+            #[cfg(feature = "plugins")]
+            self.raise(crate::plugin::events::EventPayload::TermOpen { buf: id });
         }
         #[cfg(not(feature = "terminal_emulation"))]
-        let _ = rx;
-
-        Ok(())
+        let _ = (id, rx);
     }
 
     pub fn goto_line(&mut self, line: usize) {

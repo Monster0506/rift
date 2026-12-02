@@ -588,6 +588,11 @@ impl Document {
             .and_then(|s| s.terminal.as_ref())
     }
 
+    #[cfg(all(feature = "terminal_emulation", feature = "plugins"))]
+    pub(crate) fn terminal_live(&self) -> Option<crate::term::terminal::TerminalLive> {
+        self.terminal().map(Terminal::live)
+    }
+
     pub(crate) fn terminal_mut(&mut self) -> Option<&mut Terminal> {
         self.state
             .try_get_mut(TERMINAL_STATE_KEY)

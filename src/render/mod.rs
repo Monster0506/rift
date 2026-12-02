@@ -215,6 +215,8 @@ pub(crate) struct StatusDrawState {
     pub(crate) lsp_error_color: Option<crate::color::Color>,
     pub(crate) lsp_warn_color: Option<crate::color::Color>,
     pub(crate) is_remote: bool,
+    #[cfg(feature = "plugins")]
+    pub(crate) plugin_items: Vec<crate::status::PluginStatusItem>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

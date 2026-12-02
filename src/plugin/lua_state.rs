@@ -96,6 +96,8 @@ pub(crate) struct SyncKeys {
     pub(crate) lsp_clients: Option<u64>,
     pub(crate) buffer_vars: Option<u64>,
     pub(crate) clipboard_ring: Option<u64>,
+    #[cfg(feature = "terminal_emulation")]
+    pub(crate) terminals: Option<u64>,
 }
 
 /// `normalized_uri` -> `(line, col, severity, message)`.
@@ -141,6 +143,8 @@ pub(crate) struct StateUpdate<'a> {
     >,
     pub(crate) user_settings: Option<crate::state::UserSettings>,
     pub(crate) clipboard_ring: Option<Vec<RingEntry>>,
+    #[cfg(feature = "terminal_emulation")]
+    pub(crate) terminals: Option<Vec<(u64, crate::term::terminal::TerminalLive)>>,
     #[cfg(feature = "treesitter")]
     pub(crate) syntax: Option<Vec<(u64, Option<crate::syntax::snapshot::BufferSyntax>)>>,
 }

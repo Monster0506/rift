@@ -28,6 +28,21 @@ fn char_safe_suffix(s: &str, max_chars: usize) -> &str {
         .unwrap_or(s)
 }
 
+#[cfg(feature = "plugins")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PluginStatusPlace {
+    Left,
+    Right,
+}
+
+#[cfg(feature = "plugins")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PluginStatusItem {
+    pub(crate) place: PluginStatusPlace,
+    pub(crate) text: String,
+    pub(crate) style: crate::layer::CellStyle,
+}
+
 /// Status bar renderer
 pub(crate) struct StatusBar;
 
@@ -129,16 +144,123 @@ impl StatusBar {
 
         col = Self::write_search_segment(frame, status_row, col, state, fg, bg);
         col = Self::write_lsp_segment(frame, status_row, col, state, fg, bg);
+        #[cfg(feature = "plugins")]
+        {
+            col = Self::write_plugin_left(frame, status_row, col, visible_cols, state, fg, bg);
+        }
 
-        col = Self::write_tail_segment(frame, status_row, col, visible_cols, state, fg, bg);
+        #[cfg(feature = "plugins")]
+        let body_end = Self::plugin_right_start(col, visible_cols, state);
+        #[cfg(not(feature = "plugins"))]
+        let body_end = visible_cols;
 
-        while col < visible_cols {
+        col = Self::write_tail_segment(frame, status_row, col, body_end, state, fg, bg);
+
+        while col < body_end {
             frame.set_cell(
                 status_row,
                 col,
                 crate::layer::Cell::new(Character::from(' ')).with_colors(fg, bg),
             );
             col += 1;
+        }
+        #[cfg(feature = "plugins")]
+        Self::write_plugin_right(frame, status_row, body_end, visible_cols, state, fg, bg);
+    }
+
+    #[cfg(feature = "plugins")]
+    fn write_plugin_text(
+        frame: &mut crate::paint::PaintFrame,
+        status_row: usize,
+        mut col: usize,
+        limit: usize,
+        item: &PluginStatusItem,
+        fg: Option<Color>,
+        bg: Option<Color>,
+    ) -> usize {
+        for ch in item.text.chars() {
+            if col >= limit {
+                break;
+            }
+            frame.set_cell(
+                status_row,
+                col,
+                Cell::from_char(ch)
+                    .with_colors(item.style.fg.or(fg), item.style.bg.or(bg))
+                    .with_attrs(item.style.attrs),
+            );
+            col += 1;
+        }
+        col
+    }
+
+    #[cfg(feature = "plugins")]
+    fn write_plugin_left(
+        frame: &mut crate::paint::PaintFrame,
+        status_row: usize,
+        mut col: usize,
+        limit: usize,
+        state: &StatusDrawState,
+        fg: Option<Color>,
+        bg: Option<Color>,
+    ) -> usize {
+        for item in state
+            .plugin_items
+            .iter()
+            .filter(|item| item.place == PluginStatusPlace::Left)
+        {
+            if col >= limit {
+                break;
+            }
+            frame.set_cell(
+                status_row,
+                col,
+                Cell::new(Character::from(' ')).with_colors(fg, bg),
+            );
+            col = Self::write_plugin_text(frame, status_row, col + 1, limit, item, fg, bg);
+        }
+        col
+    }
+
+    #[cfg(feature = "plugins")]
+    fn plugin_right_start(col: usize, visible_cols: usize, state: &StatusDrawState) -> usize {
+        let wanted: usize = state
+            .plugin_items
+            .iter()
+            .filter(|item| item.place == PluginStatusPlace::Right)
+            .map(|item| item.text.chars().count() + 1)
+            .sum();
+        visible_cols - wanted.min(visible_cols.saturating_sub(col))
+    }
+
+    #[cfg(feature = "plugins")]
+    fn write_plugin_right(
+        frame: &mut crate::paint::PaintFrame,
+        status_row: usize,
+        floor: usize,
+        visible_cols: usize,
+        state: &StatusDrawState,
+        fg: Option<Color>,
+        bg: Option<Color>,
+    ) {
+        let mut end = visible_cols;
+        for item in state
+            .plugin_items
+            .iter()
+            .filter(|item| item.place == PluginStatusPlace::Right)
+        {
+            let width = item.text.chars().count() + 1;
+            if end < floor + width {
+                break;
+            }
+            let start = end - width;
+            frame.set_cell(
+                status_row,
+                start,
+                Cell::new(Character::from(' ')).with_colors(fg, bg),
+            );
+            Self::write_plugin_text(frame, status_row, start + 1, end, item, fg, bg);
+            end = start;
         }
     }
 

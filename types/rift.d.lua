@@ -366,6 +366,71 @@ function Timer:stop() end
 ---@return boolean
 function Timer:is_valid() end
 
+---@class TermOpenOpts
+---@field cmd? string program to run; the default shell when omitted
+---@field args? string[] requires `cmd`
+---@field cwd? string
+---@field env? table<string, string>
+---@field win? Win|integer show the terminal in this window; without it the terminal is not shown
+
+---@class TermCursor
+---@field row integer absolute row, numbered like `Term:lines`
+---@field col integer byte column into that row's text
+
+---@class TermInfo
+---@field buf Buf
+---@field rows integer screen height
+---@field cols integer screen width
+---@field history integer lines in scrollback, 0 on the alternate screen
+---@field history_limit integer scrollback limit
+---@field lines integer `history + rows`, the valid range of `Term:lines` is `1..lines`
+---@field screen_top integer first screen line, `history + 1`
+---@field cursor TermCursor
+---@field alt_screen boolean
+---@field total_scrolled integer lines that entered history since the terminal started; keeps counting after the limit evicts old lines
+---@field epoch integer changes when history is invalidated: resize, reset, clear, alternate screen switch, or a burst that outran the grid; discard cached rows when it changes
+---@field exited boolean
+---@field exit_code? integer absent while running or when the process reported no code
+
+---@class TermSpan
+---@field start integer 0-based byte column into `TermLine.text`
+---@field stop integer exclusive byte column
+---@field fg? string `#rrggbb`, a color name, or `ansiN`; nil is the terminal default
+---@field bg? string
+---@field bold boolean
+---@field italic boolean
+---@field underline boolean
+---@field inverse boolean
+---@field strikethrough boolean
+
+---@class TermLine
+---@field text string trailing blank cells with the default background are trimmed; on the cursor row the cells before the cursor are kept
+---@field wrapped boolean the row soft-wraps into the next one
+---@field spans TermSpan[] only runs with a non-default color or attribute
+
+---@class TermLinesOpts
+---@field limit? integer rows allowed in this call, 1..5000 (default 5000); a longer range raises
+
+---@class Term
+local Term = {}
+---@return Buf
+function Term:buf() end
+---@return boolean
+function Term:is_valid() end
+---@param data string bytes written to the terminal as typed input
+function Term:send(data) end
+---Live read of the terminal state; never scrolls or renders.
+---Raises on a terminal created in this callback: use `rift.schedule`.
+---@return TermInfo
+function Term:info() end
+---Live read of grid rows, history included; never scrolls or renders.
+---Rows are 1-based from the oldest history line, `-1` is the last row.
+---@param first integer
+---@param last? integer defaults to the last row
+---@param opts? TermLinesOpts
+---@return TermLine[]
+function Term:lines(first, last, opts) end
+
 ---@class TSNode
 ---@class TSTree
 ---@class TSQuery
@@ -449,6 +514,56 @@ function Timer:is_valid() end
 ---@field rows integer
 ---@field cols integer
 
+---@class StatusContext
+---@field buf Buf
+---@field win Win
+---@field mode Mode
+---@field cursor? Pos
+---@field modified boolean
+---@field filetype? string
+---@field path? string
+---@field cols integer
+
+---@class StatusOpts
+---@field id string unique per plugin; registering the same id again replaces the item
+---@field place? "left"|"right" default "left"; "winbar" raises (no winbar exists)
+---@field priority? integer higher priority sits closer to its edge; default 0
+---@field render fun(ctx: StatusContext): string? runs when the item is dirty; nil or "" hides it
+---@field style? { fg?: string, bg?: string, bold?: boolean, italic?: boolean, underline?: boolean }
+
+---@class StatusItem
+---@field id string
+local StatusItem = {}
+---@return boolean removed
+function StatusItem:remove() end
+function StatusItem:refresh() end
+---@return boolean
+function StatusItem:is_valid() end
+
+---@class InputOpts
+---@field prompt? string
+---@field default? string
+---@field complete? string[]|fun(text: string): string[] candidates for Tab
+
+---@class SelectOpts
+---@field prompt? string
+---@field format? fun(item: any): string
+
+---@class MessagesOpts
+---@field limit? integer most recent N entries
+---@field level? "info"|"warn"|"error"|"success"
+---@field jobs? boolean include job events; default true
+
+---@class MessageEntry
+---@field time integer unix seconds
+---@field kind "notification"|"job"
+---@field level "info"|"warn"|"error"|"success"
+---@field message string
+---@field job? integer
+---@field event? "started"|"progress"|"finished"|"error"|"cancelled"
+---@field progress? integer
+---@field silent? boolean
+
 ---@class EventBase
 ---@field name string
 
@@ -493,9 +608,40 @@ function Timer:is_valid() end
 ---@class BufReloadEvent: EventBase
 ---@field buf Buf
 
+---@class TextChange
+---@field start Pos
+---@field old_stop Pos
+---@field new_stop Pos
+---@field old_text string
+---@field new_text string
+
 ---@class TextChangedEvent: EventBase
 ---@field buf Buf
 ---@field changedtick integer
+---@field source string "user" or "plugin:<name>"
+---@field changes TextChange[] ordered; each is expressed against the text after the previous one
+---@field truncated boolean true when the list is incomplete (over 1000 changes or 64 KiB, or edits that were not recorded)
+
+---@class BufModifiedSetEvent: EventBase
+---@field buf Buf
+---@field modified boolean
+
+---@class CmdlineEvent: EventBase
+---@field type "command"|"search"|"rename"
+---@field text string
+
+---@class CmdlineExecutePreEvent: EventBase
+---@field line string
+---@field cancel fun(reason?: string): boolean
+
+---@class DiagnosticsChangedEvent: EventBase
+---@field buf Buf
+---@field uri string
+---@field counts { error: integer, warn: integer, info: integer, hint: integer }
+
+---@class LspAttachEvent: EventBase
+---@field buf Buf
+---@field client integer
 
 ---@class UndoRedoEvent: EventBase
 ---@field buf Buf
@@ -564,6 +710,19 @@ function Timer:is_valid() end
 ---@field job Job
 ---@field code integer -1 when the job failed to run
 
+---@class TermOpenEvent: EventBase
+---@field buf Buf
+
+---@class TermOutputEvent: EventBase
+---@field buf Buf
+---@field history integer
+---@field total_scrolled integer
+---@field epoch integer
+
+---@class TermExitEvent: EventBase
+---@field buf Buf
+---@field code? integer absent when the process reported no exit code
+
 ---@class PasteEvent: EventBase
 ---@field text string
 ---@field cancel fun(): boolean
@@ -618,6 +777,9 @@ function Timer:is_valid() end
 ---| "PluginUnloaded"
 ---| "PluginDisabled"
 ---| "JobExit"
+---| "TermOpen"
+---| "TermOutput"
+---| "TermExit"
 ---| "Paste"
 ---| "BufRename"
 ---| "FileTypeSet"
@@ -625,6 +787,16 @@ function Timer:is_valid() end
 ---| "LspServerConnected"
 ---| "LspServerReady"
 ---| "LspProgress"
+---| "BufModifiedSet"
+---| "CmdlineEnter"
+---| "CmdlineChanged"
+---| "CmdlineLeave"
+---| "CmdlineExecutePre"
+---| "FocusGained"
+---| "FocusLost"
+---| "DiagnosticsChanged"
+---| "LspAttach"
+---| "LspDetach"
 ---| string
 
 ---@class rift
@@ -849,7 +1021,25 @@ function rift.ui.floats() end
 ---@return UiSize
 function rift.ui.size() end
 function rift.ui.redraw() end
-function rift.ui.messages(...) end
+---@param opts? MessagesOpts
+---@param cb fun(err: string?, entries: MessageEntry[])
+function rift.ui.messages(opts, cb) end
+---@param opts StatusOpts
+---@return StatusItem
+function rift.ui.status(opts) end
+---@param opts InputOpts
+---@param cb fun(text: string?) text is nil when cancelled
+function rift.ui.input(opts, cb) end
+---@param items any[]
+---@param opts? SelectOpts
+---@param cb fun(item: any?, index: integer?) both nil when cancelled
+function rift.ui.select(items, opts, cb) end
+---@param msg string
+---@param choices? string[] "&" marks the hotkey; default { "&Yes", "&No" }
+---@param cb fun(choice: integer?) nil when cancelled
+function rift.ui.confirm(msg, choices, cb) end
+---@param cb fun(err: string?, key: string) key in key notation, e.g. "a", "<C-x>", "<Esc>"
+function rift.input.getchar(cb) end
 
 ---@param opts JobOpts
 ---@return Job
@@ -866,6 +1056,16 @@ function rift.job.list() end
 ---@param cb? fun(err: string?, result: JobResult)
 ---@return Job
 function rift.job.run(cmd, opts, cb) end
+
+---Raises `not supported: terminal emulation is not compiled in` in builds without terminal emulation.
+---@param opts? TermOpenOpts
+---@return Term
+function rift.term.open(opts) end
+---@param buf Buf|integer
+---@return Term?
+function rift.term.of(buf) end
+---@return Term[]
+function rift.term.list() end
 
 ---@param ms integer
 ---@param fn fun()

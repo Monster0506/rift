@@ -4,6 +4,7 @@
 
 pub(crate) mod events;
 mod lua_state;
+pub(crate) mod ui;
 
 mod api_decl;
 pub(crate) mod lua_host;
@@ -491,6 +492,16 @@ pub(crate) enum PluginMutation {
         lines: Vec<String>,
         vars: Vec<(String, crate::annotations::value::Value)>,
     },
+    #[cfg(feature = "terminal_emulation")]
+    OpenTerminal {
+        id: DocumentId,
+        spec: crate::term::TerminalSpec,
+    },
+    #[cfg(feature = "terminal_emulation")]
+    TermInput {
+        buf: DocumentId,
+        data: Vec<u8>,
+    },
     /// Map a key binding scoped to a specific buffer kind.
     MapKeyKind {
         kind: String,
@@ -525,6 +536,21 @@ pub(crate) enum PluginMutation {
     StopJob(u64),
     SetSearchPattern(Option<String>),
     RequestRedraw,
+    UiPrompt {
+        id: u64,
+        owner: Option<String>,
+        spec: ui::PromptSpec,
+    },
+    UiCaptureKey {
+        id: u64,
+        owner: Option<String>,
+    },
+    UiMessages {
+        callback: mlua::RegistryKey,
+        owner: Option<String>,
+        query: ui::MessageQuery,
+    },
+    UiStatusRefresh,
 }
 
 impl PluginMutation {
@@ -1170,6 +1196,14 @@ impl PluginHost {
         }
     }
 
+    pub(crate) fn text_change_source(
+        &self,
+        origin: PluginGeneration,
+    ) -> Option<std::sync::Arc<str>> {
+        let name = self.lua.as_ref()?.plugin_name_for(origin)?;
+        Some(std::sync::Arc::from(format!("plugin:{name}")))
+    }
+
     pub(crate) fn deliver_plugin_git(
         &self,
         result: crate::job_manager::jobs::git::PluginGitResult,
@@ -1192,6 +1226,53 @@ impl PluginHost {
                 lua.complete_undo_tree(callback, owner, result);
             }
         }
+    }
+
+    pub(crate) fn deliver_ui_prompt(
+        &self,
+        id: u64,
+        origin: Option<PluginGeneration>,
+        outcome: ui::PromptOutcome,
+    ) {
+        if let Some(lua) = self.active_lua() {
+            lua.deliver_ui_prompt(id, origin, outcome);
+        }
+    }
+
+    pub(crate) fn deliver_ui_key(&self, id: u64, origin: Option<PluginGeneration>, key: &str) {
+        if let Some(lua) = self.active_lua() {
+            lua.deliver_ui_key(id, origin, key);
+        }
+    }
+
+    pub(crate) fn complete_ui_input(
+        &self,
+        id: u64,
+        origin: Option<PluginGeneration>,
+        text: &str,
+    ) -> Vec<String> {
+        self.active_lua()
+            .map_or_else(Vec::new, |lua| lua.complete_ui_input(id, origin, text))
+    }
+
+    pub(crate) fn complete_ui_messages(
+        &self,
+        callback: &mlua::RegistryKey,
+        owner: Option<&str>,
+        entries: &[crate::notification::MessageEntry],
+    ) {
+        if let Some(lua) = self.active_lua() {
+            lua.complete_messages(callback, owner, entries);
+        }
+    }
+
+    pub(crate) fn status_wanted(&self) -> bool {
+        self.active_lua()
+            .is_some_and(lua_host::LuaHost::status_wanted)
+    }
+
+    pub(crate) fn render_status(&self) -> Option<Vec<crate::status::PluginStatusItem>> {
+        self.active_lua().and_then(lua_host::LuaHost::render_status)
     }
 
     pub(crate) fn deliver_job_event(

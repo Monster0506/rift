@@ -484,6 +484,8 @@ pub struct State {
     pub(crate) completion_session: Option<CompletionSession>,
     pub(crate) lsp_status: Option<String>,
     pub(crate) is_remote: bool,
+    #[cfg(feature = "plugins")]
+    pub(crate) plugin_status: Vec<crate::status::PluginStatusItem>,
 }
 
 const GUTTER_PADDING: usize = 2;
@@ -524,6 +526,8 @@ impl State {
             completion_session: None,
             lsp_status: None,
             is_remote: false,
+            #[cfg(feature = "plugins")]
+            plugin_status: Vec::new(),
         }
     }
 
@@ -553,6 +557,8 @@ impl State {
             completion_session: None,
             lsp_status: None,
             is_remote: false,
+            #[cfg(feature = "plugins")]
+            plugin_status: Vec::new(),
         }
     }
 

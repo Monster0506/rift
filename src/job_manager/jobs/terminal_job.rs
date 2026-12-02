@@ -22,12 +22,14 @@ impl JobPayload for TerminalOutput {
 }
 
 #[derive(Debug)]
-pub(crate) struct TerminalExit;
+pub(crate) struct TerminalExit {
+    code: Option<i32>,
+}
 
 impl JobPayload for TerminalExit {
     fn apply(self: Box<Self>, editor: &mut dyn JobTarget, job: JobRef) {
         if let Some(token) = job.token {
-            editor.apply_terminal_exit(token);
+            editor.apply_terminal_exit(token, self.code);
         }
     }
 }
@@ -106,11 +108,11 @@ impl Job for TerminalInputJob {
                             break;
                         }
                     }
-                    TerminalEvent::ChildExit(_code) => {
+                    TerminalEvent::ChildExit(code) => {
                         let _ = tx.send(JobMessage::CustomToken(
                             id,
                             self.token,
-                            Box::new(TerminalExit),
+                            Box::new(TerminalExit { code }),
                         ));
                         break;
                     }
@@ -121,7 +123,7 @@ impl Job for TerminalInputJob {
                     let _ = tx.send(JobMessage::CustomToken(
                         id,
                         self.token,
-                        Box::new(TerminalExit),
+                        Box::new(TerminalExit { code: None }),
                     ));
                     break;
                 }

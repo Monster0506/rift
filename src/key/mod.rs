@@ -224,6 +224,7 @@ pub enum InputEvent {
     /// A terminal bracketed-paste block: the whole clipboard payload as one
     /// event, so it never gets decomposed into individual command keys.
     Paste(String),
+    Focus(bool),
 }
 
 impl From<Key> for InputEvent {

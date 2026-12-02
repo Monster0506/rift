@@ -561,11 +561,33 @@ impl Document {
         let old_end_byte = self.buffer.char_to_byte(end);
         let (start_position, history_start) = self.get_edit_points(start_byte);
         let (old_end_position, history_end) = self.get_edit_points(old_end_byte);
+        #[cfg(feature = "plugins")]
+        let old_text_bytes = super::journal::recording_text_changes().then(|| {
+            let mut bytes = Vec::new();
+            for character in &removed {
+                character.encode_utf8(&mut bytes);
+            }
+            bytes
+        });
 
         splice(&mut self.buffer, start, end, &text);
         let new_end = start + text.len();
         let new_end_byte = self.buffer.char_to_byte(new_end);
         let new_end_position = self.get_point(new_end_byte);
+        #[cfg(feature = "plugins")]
+        if let Some(old_text) = old_text_bytes {
+            let mut new_text = Vec::new();
+            for character in &text {
+                character.encode_utf8(&mut new_text);
+            }
+            self.record_text_edit(super::journal::TextChange {
+                start: start_position,
+                old_stop: old_end_position,
+                new_stop: new_end_position,
+                old_text,
+                new_text,
+            });
+        }
 
         let line_inserts: Vec<usize> = (0..inserted_newlines).map(|i| start_line + 1 + i).collect();
 

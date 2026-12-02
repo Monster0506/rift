@@ -179,6 +179,7 @@ impl<W: Write> TerminalBackend for CrosstermBackend<W> {
         // parse ESC[200~/[201~ - it delivers a real Escape keypress first, which exits Insert mode mid-paste.
         #[cfg(not(windows))]
         let _ = execute!(self.writer, event::EnableBracketedPaste);
+        let _ = execute!(self.writer, event::EnableFocusChange);
 
         // Hide cursor during rendering
         execute!(self.writer, cursor::Hide).map_err(|e| format!("Failed to hide cursor: {e}"))?;
@@ -195,6 +196,7 @@ impl<W: Write> TerminalBackend for CrosstermBackend<W> {
 
         #[cfg(not(windows))]
         let _ = execute!(self.writer, event::DisableBracketedPaste);
+        let _ = execute!(self.writer, event::DisableFocusChange);
 
         if self.raw_mode_enabled {
             let _ = terminal::disable_raw_mode();
@@ -224,6 +226,8 @@ impl<W: Write> TerminalBackend for CrosstermBackend<W> {
             }
             Event::Paste(text) => Ok(Some(InputEvent::Paste(text))),
             Event::Resize(cols, rows) => Ok(Some(InputEvent::Resize(cols, rows))),
+            Event::FocusGained => Ok(Some(InputEvent::Focus(true))),
+            Event::FocusLost => Ok(Some(InputEvent::Focus(false))),
             _ => Ok(None),
         }
     }

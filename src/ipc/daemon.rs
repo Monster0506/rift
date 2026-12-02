@@ -438,6 +438,14 @@ fn handle_client_msg(
                 Some(ServeResult::EditorExited)
             }
         }
+        "focus" => {
+            let gained = msg["params"]["gained"].as_bool()?;
+            if forward_input(input_tx, InputEvent::Focus(gained)) {
+                None
+            } else {
+                Some(ServeResult::EditorExited)
+            }
+        }
         "resize" => {
             let resize = parse_resize_params(&msg["params"]);
             if input_tx.try_send(resize).is_err() {

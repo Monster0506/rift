@@ -39,6 +39,10 @@ mod plugin_jobs;
 mod plugin_lsp;
 #[cfg(feature = "plugins")]
 mod plugin_ops;
+#[cfg(all(feature = "plugins", feature = "terminal_emulation"))]
+mod plugin_terminals;
+#[cfg(feature = "plugins")]
+mod plugin_ui;
 pub(crate) mod rendering;
 mod replace_mode;
 mod run_loop;
@@ -175,6 +179,12 @@ pub struct Editor<T: TerminalBackend> {
     keymap: KeyMap,
     #[cfg(feature = "plugins")]
     buffer_keymaps: std::collections::HashMap<DocumentId, KeyMap>,
+    #[cfg(feature = "plugins")]
+    modified_reported: std::collections::HashMap<DocumentId, bool>,
+    #[cfg(feature = "plugins")]
+    cmdline_reported: Option<String>,
+    #[cfg(all(feature = "plugins", feature = "lsp"))]
+    lsp_attached: std::collections::HashMap<DocumentId, u64>,
     split_tree: SplitTree,
     input: pending_grammar::InputState,
     replace_originals: Vec<replace_mode::ReplaceEntry>,
@@ -188,6 +198,8 @@ pub struct Editor<T: TerminalBackend> {
     plugin_host: crate::plugin::PluginHost,
     #[cfg(feature = "plugins")]
     plugin_jobs: std::collections::HashMap<u64, plugin_jobs::PluginJob>,
+    #[cfg(feature = "plugins")]
+    plugin_ui: plugin_ui::PluginUi,
     #[cfg(any(feature = "plugins", feature = "lsp"))]
     popup: crate::floating_window::popup::Popup,
     clipboard_ring: crate::clipboard::ClipboardRing,

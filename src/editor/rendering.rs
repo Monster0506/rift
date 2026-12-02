@@ -120,6 +120,8 @@ impl<T: TerminalBackend> Editor<T> {
         command: crate::command::Command,
     ) -> Result<(), RiftError> {
         self.handle_mode_management(command);
+        #[cfg(feature = "plugins")]
+        self.raise_cmdline_changed();
 
         self.state.update_keypress(keypress);
         self.state.update_command(command);
@@ -310,6 +312,8 @@ impl<T: TerminalBackend> Editor<T> {
             }
         }
         self.deliver_frame_events();
+        #[cfg(feature = "plugins")]
+        self.refresh_plugin_ui();
         #[cfg(feature = "plugins")]
         self.update_annotation_hover();
         self.update_selection_highlights();

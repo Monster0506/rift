@@ -190,6 +190,23 @@ impl<T: TerminalBackend> Editor<T> {
                 }
                 self.state.completion_session = None;
                 let command_line = self.state.command_line.clone();
+                #[cfg(feature = "plugins")]
+                if self.wants_event("CmdlineExecutePre") {
+                    let decision =
+                        self.raise(crate::plugin::events::EventPayload::CmdlineExecutePre {
+                            line: command_line.clone(),
+                        });
+                    if let crate::plugin::events::SaveDecision::Cancel(reason) = decision {
+                        if let Some(reason) = reason {
+                            self.notify_error(crate::error::RiftError::new(
+                                crate::error::ErrorType::Execution,
+                                "CMDLINE_CANCELLED",
+                                reason,
+                            ));
+                        }
+                        return;
+                    }
+                }
                 self.state.command_history.add(command_line.clone());
                 self.execute_command_line(&command_line);
             }
@@ -271,6 +288,50 @@ impl<T: TerminalBackend> Editor<T> {
             _ => {}
         }
     }
+    #[cfg(feature = "plugins")]
+    const fn cmdline_kind(mode: Mode) -> Option<&'static str> {
+        match mode {
+            Mode::Command => Some("command"),
+            Mode::Search => Some("search"),
+            Mode::Rename => Some("rename"),
+            _ => None,
+        }
+    }
+
+    #[cfg(feature = "plugins")]
+    fn raise_cmdline_transition(&mut self, old_mode: Mode, mode: Mode) {
+        use crate::plugin::events::EventPayload;
+        if let Some(kind) = Self::cmdline_kind(old_mode) {
+            self.cmdline_reported = None;
+            if self.wants_event("CmdlineLeave") {
+                let text = self.state.command_line.clone();
+                self.raise(EventPayload::CmdlineLeave { kind, text });
+            }
+        }
+        if let Some(kind) = Self::cmdline_kind(mode) {
+            self.cmdline_reported = Some(self.state.command_line.clone());
+            if self.wants_event("CmdlineEnter") {
+                let text = self.state.command_line.clone();
+                self.raise(EventPayload::CmdlineEnter { kind, text });
+            }
+        }
+    }
+
+    #[cfg(feature = "plugins")]
+    pub(super) fn raise_cmdline_changed(&mut self) {
+        let Some(kind) = Self::cmdline_kind(self.current_mode) else {
+            return;
+        };
+        if self.cmdline_reported.as_deref() == Some(self.state.command_line.as_str()) {
+            return;
+        }
+        self.cmdline_reported = Some(self.state.command_line.clone());
+        if self.wants_event("CmdlineChanged") {
+            let text = self.state.command_line.clone();
+            self.raise(crate::plugin::events::EventPayload::CmdlineChanged { kind, text });
+        }
+    }
+
     /// The editor's current mode.
     pub(crate) const fn mode(&self) -> Mode {
         self.current_mode
@@ -328,6 +389,7 @@ impl<T: TerminalBackend> Editor<T> {
                     mode: mode.as_str(),
                 });
             }
+            self.raise_cmdline_transition(old_mode, mode);
         }
     }
 }

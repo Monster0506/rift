@@ -21,15 +21,16 @@ fn same_subject(a: &EventPayload, b: &EventPayload) -> bool {
     match (a, b) {
         (E::BufOpen { buf: x, .. }, E::BufOpen { buf: y, .. })
         | (E::TextChanged { buf: x, .. }, E::TextChanged { buf: y, .. })
+        | (E::BufModifiedSet { buf: x, .. }, E::BufModifiedSet { buf: y, .. })
         | (E::SearchChanged { buf: x, .. }, E::SearchChanged { buf: y, .. })
         | (E::CursorMoved { buf: x, .. }, E::CursorMoved { buf: y, .. })
         | (E::SelectionChanged { buf: x, .. }, E::SelectionChanged { buf: y, .. }) => x == y,
         #[cfg(feature = "treesitter")]
         (E::SyntaxUpdated { buf: x, .. }, E::SyntaxUpdated { buf: y, .. }) => x == y,
+        #[cfg(feature = "terminal_emulation")]
+        (E::TermOutput { buf: x, .. }, E::TermOutput { buf: y, .. }) => x == y,
         #[cfg(feature = "lsp")]
-        (E::LspDiagnosticsChanged { uri: x, .. }, E::LspDiagnosticsChanged { uri: y, .. }) => {
-            x == y
-        }
+        (E::DiagnosticsChanged { uri: x, .. }, E::DiagnosticsChanged { uri: y, .. }) => x == y,
         #[cfg(feature = "lsp")]
         (
             E::LspProgress {
@@ -52,6 +53,7 @@ fn delivered_at_frame(payload: &EventPayload) -> bool {
     match payload {
         EventPayload::BufOpen { .. }
         | EventPayload::TextChanged { .. }
+        | EventPayload::BufModifiedSet { .. }
         | EventPayload::SearchChanged { .. }
         | EventPayload::TextYank { .. }
         | EventPayload::CursorMoved { .. }
@@ -59,6 +61,10 @@ fn delivered_at_frame(payload: &EventPayload) -> bool {
         | EventPayload::WindowResized { .. } => true,
         #[cfg(feature = "treesitter")]
         EventPayload::SyntaxUpdated { .. } => true,
+        #[cfg(feature = "terminal_emulation")]
+        EventPayload::TermOpen { .. }
+        | EventPayload::TermOutput { .. }
+        | EventPayload::TermExit { .. } => true,
         _ => is_lsp_frame_event(payload),
     }
 }
@@ -67,7 +73,7 @@ fn delivered_at_frame(payload: &EventPayload) -> bool {
 const fn is_lsp_frame_event(payload: &EventPayload) -> bool {
     matches!(
         payload,
-        EventPayload::LspDiagnosticsChanged { .. } | EventPayload::LspProgress { .. }
+        EventPayload::DiagnosticsChanged { .. } | EventPayload::LspProgress { .. }
     )
 }
 
@@ -93,12 +99,28 @@ impl<T: TerminalBackend> Editor<T> {
         if event.payload().is_cancelable() {
             return self.call_plugins(|editor| editor.plugin_host.dispatch(&event));
         }
+        let mut event = event;
         if delivered_at_frame(event.payload()) {
             if let Some(queued) = self
                 .frame_events
                 .iter_mut()
                 .find(|queued| same_subject(queued.payload(), event.payload()))
             {
+                if let (
+                    EventPayload::TextChanged {
+                        changes: earlier,
+                        truncated: earlier_truncated,
+                        ..
+                    },
+                    EventPayload::TextChanged {
+                        changes, truncated, ..
+                    },
+                ) = (&mut queued.0, &mut event.0)
+                {
+                    earlier.append(changes);
+                    *changes = std::mem::take(earlier);
+                    *truncated |= *earlier_truncated;
+                }
                 *queued = event;
             } else {
                 self.frame_events.push(event);
@@ -234,6 +256,27 @@ impl<T: TerminalBackend> Editor<T> {
                 kind: region.kind,
             })
             .collect()
+    }
+
+    #[cfg(feature = "terminal_emulation")]
+    pub(in crate::editor) fn raise_term_output(&mut self, buf: crate::document::DocumentId) {
+        if !self.wants_event("TermOutput") {
+            return;
+        }
+        let Some(live) = self
+            .document_manager
+            .get_document(buf)
+            .and_then(crate::document::Document::terminal_live)
+        else {
+            return;
+        };
+        let counters = live.counters();
+        self.raise(EventPayload::TermOutput {
+            buf,
+            history: counters.history,
+            total_scrolled: counters.total_scrolled,
+            epoch: counters.epoch,
+        });
     }
 
     #[cfg(feature = "treesitter")]

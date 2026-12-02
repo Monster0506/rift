@@ -74,7 +74,7 @@ pub trait JobTarget: LspTarget {
     #[cfg(feature = "terminal_emulation")]
     fn apply_terminal_output(&mut self, token: AsyncToken);
     #[cfg(feature = "terminal_emulation")]
-    fn apply_terminal_exit(&mut self, token: AsyncToken);
+    fn apply_terminal_exit(&mut self, token: AsyncToken, code: Option<i32>);
     #[cfg(feature = "treesitter")]
     fn apply_syntax_parse(
         &mut self,

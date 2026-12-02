@@ -15,7 +15,7 @@ use crate::error::{ErrorType, RiftError};
 use crate::history::UndoTree;
 use crate::split::window::WindowId;
 use crate::term::terminal::Terminal;
-use crate::term::TerminalEvent;
+use crate::term::{TerminalEvent, TerminalSpec};
 use definitions::DocumentOptions;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -330,10 +330,10 @@ impl Document {
         id: super::DocumentId,
         rows: u16,
         cols: u16,
-        shell: Option<String>,
+        spec: TerminalSpec,
     ) -> Result<(Self, Receiver<TerminalEvent>), RiftError> {
         let buffer = TextBuffer::new(4096).map_err(io::Error::other)?;
-        let (terminal, rx) = Terminal::new(rows, cols, shell)
+        let (terminal, rx) = Terminal::new(rows, cols, spec)
             .map_err(|e| RiftError::new(ErrorType::Internal, "TERMINAL_INIT", e.to_string()))?;
 
         let mut doc = Self::panel_skeleton(id, buffer);

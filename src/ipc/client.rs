@@ -260,6 +260,14 @@ fn event_loop<T: TerminalBackend>(local_term: &mut T, stream: TcpStream) -> anyh
                         seq += 1;
                         send_paste(&mut write_stream, text, seq)?;
                     }
+                    InputEvent::Focus(gained) => {
+                        let msg = serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "method": "focus",
+                            "params": { "gained": gained },
+                        });
+                        write_framed(&mut write_stream, &msg)?;
+                    }
                     InputEvent::Key(key) => {
                         seq += 1;
                         send_key(&mut write_stream, key, seq)?;

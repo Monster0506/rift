@@ -9,8 +9,9 @@ use mlua::prelude::*;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-const OPTION_KEYS: [&str; 10] = [
+const OPTION_KEYS: [&str; 11] = [
     "buf", "win", "pattern", "filetype", "kind", "name", "mode", "group", "once", "priority",
+    "source",
 ];
 
 const MODE_NAMES: [&str; 10] = [
@@ -201,6 +202,9 @@ pub(super) fn on(
         return Err(unknown_event(&name));
     }
     let parsed = parse_options(lua, opts.as_ref())?;
+    if name == "TextChanged" {
+        crate::document::ops::set_recording_text_changes(true);
+    }
     LuaHost::add_handler(lua, shared, name, callback, |entry| {
         entry.set("priority", parsed.priority)?;
         entry.set("once", parsed.once || force_once)?;

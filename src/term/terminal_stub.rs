@@ -14,6 +14,16 @@ impl ScrollPosition {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TerminalSpec;
+
+impl TerminalSpec {
+    pub(crate) fn shell(program: Option<String>) -> Self {
+        drop(program);
+        Self
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct Terminal {
     pub(crate) size: (u16, u16),
@@ -27,7 +37,7 @@ impl Terminal {
     pub(crate) fn new(
         _rows: u16,
         _cols: u16,
-        _shell_cmd: Option<String>,
+        _spec: TerminalSpec,
     ) -> anyhow::Result<(Self, mpsc::Receiver<TerminalEvent>)> {
         Err(anyhow::anyhow!(
             "terminal emulation is not available in this build"

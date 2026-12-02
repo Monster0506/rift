@@ -231,7 +231,34 @@ pub(crate) enum EventPayload {
     TextChanged {
         buf: DocumentId,
         changedtick: u64,
+        source: Option<Arc<str>>,
+        changes: Vec<crate::document::ops::TextChange>,
+        truncated: bool,
     },
+
+    BufModifiedSet {
+        buf: DocumentId,
+        modified: bool,
+    },
+
+    CmdlineEnter {
+        kind: &'static str,
+        text: String,
+    },
+    CmdlineChanged {
+        kind: &'static str,
+        text: String,
+    },
+    CmdlineLeave {
+        kind: &'static str,
+        text: String,
+    },
+    CmdlineExecutePre {
+        line: String,
+    },
+
+    FocusGained,
+    FocusLost,
 
     SelectionChanged {
         buf: DocumentId,
@@ -306,13 +333,22 @@ pub(crate) enum EventPayload {
 
     #[cfg(feature = "lsp")]
     /// LSP diagnostics were received for a file.
-    LspDiagnosticsChanged {
-        /// Normalized URI of the file.
+    DiagnosticsChanged {
+        buf: DocumentId,
         uri: String,
-        /// Number of errors (severity 1).
-        error_count: usize,
-        /// Number of warnings (severity 2).
-        warning_count: usize,
+        counts: [usize; 4],
+    },
+
+    #[cfg(feature = "lsp")]
+    LspAttach {
+        buf: DocumentId,
+        client: u64,
+    },
+
+    #[cfg(feature = "lsp")]
+    LspDetach {
+        buf: DocumentId,
+        client: u64,
     },
 
     /// A split window gained focus.
@@ -346,6 +382,25 @@ pub(crate) enum EventPayload {
         win1: u64,
         win2: u64,
     },
+
+    #[cfg(feature = "terminal_emulation")]
+    TermOpen {
+        buf: DocumentId,
+    },
+
+    #[cfg(feature = "terminal_emulation")]
+    TermOutput {
+        buf: DocumentId,
+        history: usize,
+        total_scrolled: u64,
+        epoch: u64,
+    },
+
+    #[cfg(feature = "terminal_emulation")]
+    TermExit {
+        buf: DocumentId,
+        code: Option<i32>,
+    },
 }
 
 impl EventPayload {
@@ -357,8 +412,11 @@ impl EventPayload {
         let t = lua.create_table()?;
         self.fill_buffer_fields(lua, &t)?;
         self.fill_edit_fields(lua, &t)?;
+        self.fill_text_fields(lua, &t)?;
         self.fill_editor_fields(lua, &t)?;
         self.fill_window_fields(lua, &t)?;
+        #[cfg(feature = "terminal_emulation")]
+        self.fill_terminal_fields(lua, &t)?;
         #[cfg(feature = "lsp")]
         self.fill_lsp_fields(lua, &t)?;
         Ok(t)
@@ -455,10 +513,6 @@ impl EventPayload {
 
     fn fill_edit_fields(&self, lua: &mlua::Lua, t: &mlua::Table) -> mlua::Result<()> {
         match self {
-            Self::TextChanged { buf, changedtick } => {
-                set_buf(lua, t, "buf", *buf)?;
-                t.set("changedtick", lua_int(*changedtick))?;
-            }
             Self::SearchChanged {
                 buf,
                 pattern,
@@ -547,8 +601,49 @@ impl EventPayload {
         Ok(())
     }
 
+    fn fill_text_fields(&self, lua: &mlua::Lua, t: &mlua::Table) -> mlua::Result<()> {
+        match self {
+            Self::TextChanged {
+                buf,
+                changedtick,
+                source,
+                changes,
+                truncated,
+            } => {
+                set_buf(lua, t, "buf", *buf)?;
+                t.set("changedtick", lua_int(*changedtick))?;
+                t.set("source", source.as_deref().unwrap_or("user"))?;
+                t.set("truncated", *truncated)?;
+                let list = lua.create_table_with_capacity(changes.len(), 0)?;
+                for (index, change) in changes.iter().enumerate() {
+                    let entry = lua.create_table_with_capacity(0, 5)?;
+                    entry.set("start", pos_table(lua, change.start)?)?;
+                    entry.set("old_stop", pos_table(lua, change.old_stop)?)?;
+                    entry.set("new_stop", pos_table(lua, change.new_stop)?)?;
+                    entry.set("old_text", lua.create_string(&change.old_text)?)?;
+                    entry.set("new_text", lua.create_string(&change.new_text)?)?;
+                    list.set(index + 1, entry)?;
+                }
+                t.set("changes", list)?;
+            }
+            Self::BufModifiedSet { buf, modified } => {
+                set_buf(lua, t, "buf", *buf)?;
+                t.set("modified", *modified)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     fn fill_editor_fields(&self, _lua: &mlua::Lua, t: &mlua::Table) -> mlua::Result<()> {
         match self {
+            Self::CmdlineEnter { kind, text }
+            | Self::CmdlineChanged { kind, text }
+            | Self::CmdlineLeave { kind, text } => {
+                t.set("type", *kind)?;
+                t.set("text", text.as_str())?;
+            }
+            Self::CmdlineExecutePre { line } => t.set("line", line.as_str())?,
             Self::ModeChanged { from, to } => {
                 t.set("from", from.as_str())?;
                 t.set("to", to.as_str())?;
@@ -581,8 +676,34 @@ impl EventPayload {
         Ok(())
     }
 
+    #[cfg(feature = "terminal_emulation")]
+    fn fill_terminal_fields(&self, lua: &mlua::Lua, t: &mlua::Table) -> mlua::Result<()> {
+        match self {
+            Self::TermOpen { buf } => set_buf(lua, t, "buf", *buf)?,
+            Self::TermOutput {
+                buf,
+                history,
+                total_scrolled,
+                epoch,
+            } => {
+                set_buf(lua, t, "buf", *buf)?;
+                t.set("history", lua_int(*history))?;
+                t.set("total_scrolled", lua_int(*total_scrolled))?;
+                t.set("epoch", lua_int(*epoch))?;
+            }
+            Self::TermExit { buf, code } => {
+                set_buf(lua, t, "buf", *buf)?;
+                if let Some(code) = code {
+                    t.set("code", i64::from(*code))?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     #[cfg(feature = "lsp")]
-    fn fill_lsp_fields(&self, _lua: &mlua::Lua, t: &mlua::Table) -> mlua::Result<()> {
+    fn fill_lsp_fields(&self, lua: &mlua::Lua, t: &mlua::Table) -> mlua::Result<()> {
         match self {
             Self::LspServerConnected {
                 language,
@@ -614,14 +735,18 @@ impl EventPayload {
                     t.set("percentage", i64::from(*percentage))?;
                 }
             }
-            Self::LspDiagnosticsChanged {
-                uri,
-                error_count,
-                warning_count,
-            } => {
+            Self::DiagnosticsChanged { buf, uri, counts } => {
+                set_buf(lua, t, "buf", *buf)?;
                 t.set("uri", uri.as_str())?;
-                t.set("error_count", lua_int(*error_count))?;
-                t.set("warning_count", lua_int(*warning_count))?;
+                let summary = lua.create_table_with_capacity(0, 4)?;
+                for (name, count) in ["error", "warn", "info", "hint"].into_iter().zip(counts) {
+                    summary.set(name, lua_int(*count))?;
+                }
+                t.set("counts", summary)?;
+            }
+            Self::LspAttach { buf, client } | Self::LspDetach { buf, client } => {
+                set_buf(lua, t, "buf", *buf)?;
+                t.set("client", lua_int(*client))?;
             }
             _ => {}
         }
@@ -632,7 +757,10 @@ impl EventPayload {
     pub(crate) const fn is_cancelable(&self) -> bool {
         matches!(
             self,
-            Self::BufSavePre { .. } | Self::BufClosePre { .. } | Self::Paste { .. }
+            Self::BufSavePre { .. }
+                | Self::BufClosePre { .. }
+                | Self::Paste { .. }
+                | Self::CmdlineExecutePre { .. }
         )
     }
 
@@ -651,6 +779,13 @@ impl EventPayload {
             Self::BufSavePost { .. } => "BufSavePost",
             Self::BufReload { .. } => "BufReload",
             Self::TextChanged { .. } => "TextChanged",
+            Self::BufModifiedSet { .. } => "BufModifiedSet",
+            Self::CmdlineEnter { .. } => "CmdlineEnter",
+            Self::CmdlineChanged { .. } => "CmdlineChanged",
+            Self::CmdlineLeave { .. } => "CmdlineLeave",
+            Self::CmdlineExecutePre { .. } => "CmdlineExecutePre",
+            Self::FocusGained => "FocusGained",
+            Self::FocusLost => "FocusLost",
             Self::SearchChanged { .. } => "SearchChanged",
             Self::TextYank { .. } => "TextYank",
             Self::Paste { .. } => "Paste",
@@ -673,6 +808,12 @@ impl EventPayload {
             Self::WinClosed { .. } => "WinClosed",
             Self::WinMoved { .. } => "WinMoved",
             Self::WinSwapped { .. } => "WinSwapped",
+            #[cfg(feature = "terminal_emulation")]
+            Self::TermOpen { .. } => "TermOpen",
+            #[cfg(feature = "terminal_emulation")]
+            Self::TermOutput { .. } => "TermOutput",
+            #[cfg(feature = "terminal_emulation")]
+            Self::TermExit { .. } => "TermExit",
             #[cfg(feature = "lsp")]
             Self::LspServerConnected { .. } => "LspServerConnected",
             #[cfg(feature = "lsp")]
@@ -680,7 +821,11 @@ impl EventPayload {
             #[cfg(feature = "lsp")]
             Self::LspProgress { .. } => "LspProgress",
             #[cfg(feature = "lsp")]
-            Self::LspDiagnosticsChanged { .. } => "LspDiagnosticsChanged",
+            Self::DiagnosticsChanged { .. } => "DiagnosticsChanged",
+            #[cfg(feature = "lsp")]
+            Self::LspAttach { .. } => "LspAttach",
+            #[cfg(feature = "lsp")]
+            Self::LspDetach { .. } => "LspDetach",
         }
     }
 }
@@ -727,7 +872,21 @@ fn build_specs() -> Vec<EventSpec> {
         },
         spec("BufSavePost", "sync", &["buf", "path"]),
         spec("BufReload", "sync", &["buf"]),
-        spec("TextChanged", "coalesced", &["buf", "changedtick"]),
+        spec(
+            "TextChanged",
+            "coalesced",
+            &["buf", "changedtick", "source", "changes", "truncated"],
+        ),
+        spec("BufModifiedSet", "coalesced", &["buf", "modified"]),
+        spec("CmdlineEnter", "sync", &["type", "text"]),
+        spec("CmdlineChanged", "sync", &["type", "text"]),
+        spec("CmdlineLeave", "sync", &["type", "text"]),
+        EventSpec {
+            cancelable: true,
+            ..spec("CmdlineExecutePre", "sync", &["line"])
+        },
+        spec("FocusGained", "deferred", &[]),
+        spec("FocusLost", "deferred", &[]),
         spec("UndoRedo", "sync", &["buf", "direction", "seq"]),
         spec("InsertEnter", "sync", &["buf", "mode"]),
         spec("InsertLeave", "sync", &["buf", "mode"]),
@@ -770,16 +929,24 @@ fn build_specs() -> Vec<EventSpec> {
         spec("SyntaxUpdated", "coalesced", &["buf", "lang"]),
         spec("FileTypeSet", "sync", &["buf", "old", "new"]),
     ]);
+    #[cfg(feature = "terminal_emulation")]
+    specs.extend([
+        spec("TermOpen", "deferred", &["buf"]),
+        spec(
+            "TermOutput",
+            "coalesced",
+            &["buf", "history", "total_scrolled", "epoch"],
+        ),
+        spec("TermExit", "deferred", &["buf", "code"]),
+    ]);
     #[cfg(feature = "lsp")]
     specs.extend([
         spec("LspServerConnected", "sync", &["language", "server_name"]),
         spec("LspServerReady", "sync", &["language", "server_name"]),
         spec("LspProgress", "coalesced", &["language", "server_name"]),
-        spec(
-            "LspDiagnosticsChanged",
-            "coalesced",
-            &["uri", "error_count", "warning_count"],
-        ),
+        spec("DiagnosticsChanged", "coalesced", &["buf", "uri", "counts"]),
+        spec("LspAttach", "deferred", &["buf", "client"]),
+        spec("LspDetach", "deferred", &["buf", "client"]),
     ]);
     specs
 }

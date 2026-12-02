@@ -269,8 +269,12 @@ struct LuaSharedState {
     closing: std::collections::HashSet<u64>,
     timers: timer_api::Timers,
     plugin_options: plugin_options_api::PluginOptions,
+    ui: prompts_api::PendingUi,
+    status: status_api::StatusItems,
     search_pattern: Option<String>,
     clipboard_ring: Vec<RingEntry>,
+    #[cfg(feature = "terminal_emulation")]
+    terminals: std::collections::HashMap<u64, crate::term::terminal::TerminalLive>,
     registers: std::collections::HashMap<String, RingEntry>,
     system_clipboard: crate::clipboard::SystemClipboardCache,
     #[cfg(feature = "treesitter")]
@@ -597,8 +601,12 @@ impl LuaSharedState {
             closing: std::collections::HashSet::new(),
             timers: timer_api::Timers::default(),
             plugin_options: plugin_options_api::PluginOptions::default(),
+            ui: prompts_api::PendingUi::default(),
+            status: status_api::StatusItems::default(),
             search_pattern: None,
             clipboard_ring: Vec::new(),
+            #[cfg(feature = "terminal_emulation")]
+            terminals: std::collections::HashMap::new(),
             registers: std::collections::HashMap::new(),
             system_clipboard: crate::clipboard::SystemClipboardCache::new(),
             #[cfg(feature = "treesitter")]
@@ -636,153 +644,6 @@ pub(super) struct LuaHost {
 }
 
 const PRELUDE: &str = r#"
--- rift.inspect(val) -> string  (pretty-prints any Lua value)
-function rift.inspect(val, _depth)
-    local depth = _depth or 0
-    local t = type(val)
-    if t == "table" then
-        if depth > 4 then return "{...}" end
-        local parts = {}
-        for k, v in pairs(val) do
-            local ks = type(k) == "string" and k or ("[" .. tostring(k) .. "]")
-            table.insert(parts, ks .. " = " .. rift.inspect(v, depth + 1))
-        end
-        return "{" .. table.concat(parts, ", ") .. "}"
-    elseif t == "string" then
-        return string.format("%q", val)
-    else
-        return tostring(val)
-    end
-end
-
--- rift.json - minimal JSON encode/decode
-rift.json = {}
-function rift.json.encode(val)
-    local t = type(val)
-    if t == "nil" then return "null"
-    elseif t == "boolean" then return val and "true" or "false"
-    elseif t == "number" then return tostring(val)
-    elseif t == "string" then
-        return '"' .. val:gsub('\\', '\\\\'):gsub('"', '\\"'):gsub('\n', '\\n'):gsub('\t', '\\t') .. '"'
-    elseif t == "table" then
-        local n = #val
-        if n > 0 then
-            local parts = {}
-            for i = 1, n do parts[i] = rift.json.encode(val[i]) end
-            return "[" .. table.concat(parts, ",") .. "]"
-        else
-            local parts = {}
-            for k, v in pairs(val) do
-                if type(k) == "string" then
-                    table.insert(parts, rift.json.encode(k) .. ":" .. rift.json.encode(v))
-                end
-            end
-            return "{" .. table.concat(parts, ",") .. "}"
-        end
-    end
-    return "null"
-end
-
--- rift.json.decode(str) -> value
--- Minimal recursive descent JSON parser (no unicode escapes, no numbers in exponent form).
-do
-    local MAX_JSON_DEPTH = 200
-
-    local function skip_ws(s, i)
-        while i <= #s and s:sub(i,i):match("%s") do i = i + 1 end
-        return i
-    end
-    local parse_value  -- forward declaration
-
-    local function parse_string(s, i)
-        -- i points at opening quote
-        i = i + 1
-        local out = {}
-        while i <= #s do
-            local c = s:sub(i,i)
-            if c == '"' then return table.concat(out), i + 1 end
-            if c == '\\' then
-                i = i + 1
-                local e = s:sub(i,i)
-                if     e == '"'  then out[#out+1] = '"'
-                elseif e == '\\' then out[#out+1] = '\\'
-                elseif e == '/'  then out[#out+1] = '/'
-                elseif e == 'n'  then out[#out+1] = '\n'
-                elseif e == 't'  then out[#out+1] = '\t'
-                elseif e == 'r'  then out[#out+1] = '\r'
-                else out[#out+1] = e end
-            else
-                out[#out+1] = c
-            end
-            i = i + 1
-        end
-        error("unterminated string")
-    end
-
-    local function parse_array(s, i, depth)
-        i = i + 1  -- skip '['
-        local arr = {}
-        i = skip_ws(s, i)
-        if s:sub(i,i) == ']' then return arr, i + 1 end
-        while true do
-            local v; v, i = parse_value(s, i, depth)
-            arr[#arr+1] = v
-            i = skip_ws(s, i)
-            local c = s:sub(i,i)
-            if c == ']' then return arr, i + 1 end
-            if c ~= ',' then error("expected ',' or ']'") end
-            i = i + 1
-        end
-    end
-
-    local function parse_object(s, i, depth)
-        i = i + 1  -- skip '{'
-        local obj = {}
-        i = skip_ws(s, i)
-        if s:sub(i,i) == '}' then return obj, i + 1 end
-        while true do
-            i = skip_ws(s, i)
-            if s:sub(i,i) ~= '"' then error("expected string key") end
-            local k; k, i = parse_string(s, i)
-            i = skip_ws(s, i)
-            if s:sub(i,i) ~= ':' then error("expected ':'") end
-            i = i + 1
-            local v; v, i = parse_value(s, i, depth)
-            obj[k] = v
-            i = skip_ws(s, i)
-            local c = s:sub(i,i)
-            if c == '}' then return obj, i + 1 end
-            if c ~= ',' then error("expected ',' or '}'") end
-            i = i + 1
-        end
-    end
-
-    parse_value = function(s, i, depth)
-        depth = depth + 1
-        if depth > MAX_JSON_DEPTH then error("json too deeply nested") end
-        i = skip_ws(s, i)
-        local c = s:sub(i,i)
-        if c == '"' then return parse_string(s, i)
-        elseif c == '[' then return parse_array(s, i, depth)
-        elseif c == '{' then return parse_object(s, i, depth)
-        elseif s:sub(i, i+3) == "true"  then return true,  i + 4
-        elseif s:sub(i, i+4) == "false" then return false, i + 5
-        elseif s:sub(i, i+3) == "null"  then return nil,   i + 4
-        else
-            -- number
-            local num_str = s:match("^-?%d+%.?%d*", i)
-            if num_str then return tonumber(num_str), i + #num_str end
-            error("unexpected character: " .. c)
-        end
-    end
-
-    function rift.json.decode(str)
-        local ok, val = pcall(function() return (parse_value(str, 1, 0)) end)
-        if ok then return val end
-        return nil, val  -- nil, error_message
-    end
-end
-
 function rift.debounce(fn, ms)
     local timer
     return function(...)
@@ -1030,8 +891,10 @@ impl LuaHost {
         Self::register_jobs(&lua, &api, &shared)?;
         Self::register_git(&lua, &api, &shared)?;
         Self::register_buffers(&lua, &api, &shared)?;
+        term_api::register(&lua, &api, &shared)?;
         editor_api::register_mode(&lua, &api, &shared)?;
         core_api::register(&lua, &api, &shared)?;
+        util_api::register(&lua, &api)?;
         windows_api::register(&lua, &api, &shared)?;
         options_api::register(&lua, &api, &shared)?;
         events_api::register(&lua, &api, &shared)?;
@@ -1159,6 +1022,8 @@ impl LuaHost {
                 let mut s = sh.borrow_mut();
                 s.plugin_health.remove(&owner);
                 s.timers.remove_owned(&owner);
+                s.ui.remove_owned(&owner);
+                s.status.remove_owned(&owner);
                 s.save_holds.retain(|_, (plugin, request)| {
                     if plugin.as_deref() == Some(owner.as_str()) {
                         request.revoke();
@@ -1396,6 +1261,13 @@ impl LuaHost {
             &mut synced.clipboard_ring,
             update.clipboard_ring,
             keys.clipboard_ring,
+        );
+        #[cfg(feature = "terminal_emulation")]
+        replace(
+            &mut s.terminals,
+            &mut synced.terminals,
+            update.terminals.map(|live| live.into_iter().collect()),
+            keys.terminals,
         );
         #[cfg(feature = "treesitter")]
         if let Some(syntax) = update.syntax {
@@ -1952,6 +1824,18 @@ impl LuaHost {
         errors
     }
 
+    pub(super) fn plugin_name_for(
+        &self,
+        origin: crate::plugin::PluginGeneration,
+    ) -> Option<String> {
+        self.shared
+            .borrow()
+            .plugin_origins
+            .iter()
+            .find(|(name, generation)| **generation == origin && name.as_str() != "user")
+            .map(|(name, _)| name.clone())
+    }
+
     pub(super) fn register_plugin_origin(
         &self,
         name: &str,
@@ -2106,13 +1990,28 @@ mod highlight_api;
 #[path = "lua_timers.rs"]
 mod timer_api;
 
+#[path = "lua_term.rs"]
+mod term_api;
+
 #[path = "lua_core.rs"]
 mod core_api;
+#[path = "lua_util.rs"]
+mod util_api;
+
 #[path = "lua_search.rs"]
 mod search_api;
+#[cfg(test)]
+#[path = "lua_util_tests.rs"]
+mod util_tests;
 
 #[path = "lua_ui.rs"]
 mod ui_api;
+
+#[path = "lua_prompts.rs"]
+mod prompts_api;
+
+#[path = "lua_status.rs"]
+mod status_api;
 
 #[cfg(test)]
 #[path = "lua_search_tests.rs"]

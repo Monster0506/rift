@@ -131,6 +131,8 @@ impl<T: TerminalBackend> LspTarget for Editor<T> {
             NotificationType::Warning,
             format!("LSP: {name} exited; reopening documents"),
         );
+        #[cfg(feature = "plugins")]
+        self.detach_lost_lsp_clients();
         // A fresh did_open respawns the server for its documents.
         self.lsp_notify_open_all();
     }
@@ -353,11 +355,19 @@ impl<T: TerminalBackend> Editor<T> {
         }
 
         #[cfg(feature = "plugins")]
-        self.raise(crate::plugin::events::EventPayload::LspDiagnosticsChanged {
-            uri: key,
-            error_count: diagnostics.iter().filter(|d| d.severity == Some(1)).count(),
-            warning_count: diagnostics.iter().filter(|d| d.severity == Some(2)).count(),
-        });
+        {
+            let mut counts = [0; 4];
+            for diagnostic in diagnostics {
+                let slot =
+                    usize::try_from(diagnostic.severity.unwrap_or(1).clamp(1, 4) - 1).unwrap_or(0);
+                counts[slot] += 1;
+            }
+            self.raise(crate::plugin::events::EventPayload::DiagnosticsChanged {
+                buf: doc_id,
+                uri: key,
+                counts,
+            });
+        }
     }
 
     pub(super) fn handle_goto_result(&mut self, locations: &[LspLocation]) {
@@ -851,7 +861,36 @@ impl<T: TerminalBackend> Editor<T> {
             .and_then(|doc| doc.path())
             .map(std::path::Path::to_path_buf)
         {
+            #[cfg(feature = "plugins")]
+            let attached = self.lsp_attached.remove(&doc_id);
             self.lsp_manager.did_close(&path);
+            #[cfg(feature = "plugins")]
+            if let Some(client) = attached {
+                self.raise(crate::plugin::events::EventPayload::LspDetach {
+                    buf: doc_id,
+                    client,
+                });
+            }
+        }
+    }
+
+    #[cfg(feature = "plugins")]
+    fn detach_lost_lsp_clients(&mut self) {
+        let lost: Vec<(crate::document::DocumentId, u64)> = self
+            .lsp_attached
+            .iter()
+            .filter(|(buf, client)| {
+                let path = self
+                    .document_manager
+                    .get_document(**buf)
+                    .and_then(|doc| doc.path());
+                path.and_then(|path| self.lsp_manager.client_id_for_path(path)) != Some(**client)
+            })
+            .map(|(buf, client)| (*buf, *client))
+            .collect();
+        for (buf, client) in lost {
+            self.lsp_attached.remove(&buf);
+            self.raise(crate::plugin::events::EventPayload::LspDetach { buf, client });
         }
     }
 
@@ -873,6 +912,15 @@ impl<T: TerminalBackend> Editor<T> {
                 syntax_lang.or_else(|| self.language_loader.language_name_for_file(&path));
             if let Some(language) = language {
                 self.lsp_manager.did_open(&path, &language, &content);
+                #[cfg(feature = "plugins")]
+                if let Some(client) = self.lsp_manager.client_id_for_path(&path) {
+                    if self.lsp_attached.insert(doc_id, client).is_none() {
+                        self.raise(crate::plugin::events::EventPayload::LspAttach {
+                            buf: doc_id,
+                            client,
+                        });
+                    }
+                }
             }
             // The server has this content; nothing older needs replaying.
             if let Some(doc) = self.document_manager.get_document_mut(doc_id) {

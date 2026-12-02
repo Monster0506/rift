@@ -208,6 +208,8 @@ impl<T: TerminalBackend> Editor<T> {
             (keys.user_settings != synced.user_settings).then(|| self.state.settings.clone());
         let clipboard_ring =
             (keys.clipboard_ring != synced.clipboard_ring).then(|| self.lua_clipboard_ring());
+        #[cfg(feature = "terminal_emulation")]
+        let terminals = (keys.terminals != synced.terminals).then(|| self.lua_terminals());
         #[cfg(feature = "treesitter")]
         let syntax = self.lua_syntax_snapshots();
 
@@ -231,6 +233,8 @@ impl<T: TerminalBackend> Editor<T> {
                 buffer_vars,
                 user_settings,
                 clipboard_ring,
+                #[cfg(feature = "terminal_emulation")]
+                terminals,
                 #[cfg(feature = "treesitter")]
                 syntax,
             });
@@ -287,6 +291,13 @@ impl<T: TerminalBackend> Editor<T> {
         SyncKeys {
             user_settings: Some(self.state.settings.revision()),
             clipboard_ring: Some(self.clipboard_ring.revision()),
+            #[cfg(feature = "terminal_emulation")]
+            terminals: Some(fingerprint(
+                self.document_manager
+                    .documents_iter()
+                    .filter(|doc| doc.is_terminal())
+                    .map(|doc| doc.id.get()),
+            )),
             buf_list: Some(fingerprint(self.lua_buf_views())),
             win_list: Some(layout.finish()),
             #[cfg(feature = "lsp")]
@@ -483,6 +494,14 @@ impl<T: TerminalBackend> Editor<T> {
             .collect()
     }
 
+    #[cfg(feature = "terminal_emulation")]
+    fn lua_terminals(&self) -> Vec<(u64, crate::term::terminal::TerminalLive)> {
+        self.document_manager
+            .documents_iter()
+            .filter_map(|doc| Some((doc.id.get(), doc.terminal_live()?)))
+            .collect()
+    }
+
     fn lua_buffer_vars(
         &self,
     ) -> std::collections::HashMap<
@@ -511,13 +530,23 @@ impl<T: TerminalBackend> Editor<T> {
                 }
                 if let Some(gen) = origin {
                     if !self.plugin_host.is_generation_active(gen) {
-                        if let PluginMutation::CreateBuffer { id, .. } = &envelope.mutation {
-                            self.release_plugin_creation_ids([id.get()]);
+                        match &envelope.mutation {
+                            PluginMutation::CreateBuffer { id, .. } => {
+                                self.release_plugin_creation_ids([id.get()]);
+                            }
+                            #[cfg(feature = "terminal_emulation")]
+                            PluginMutation::OpenTerminal { id, .. } => {
+                                self.release_plugin_creation_ids([id.get()]);
+                            }
+                            _ => {}
                         }
                         continue;
                     }
                 }
-                self.apply_plugin_mutation(envelope.mutation, origin);
+                let source = origin.and_then(|gen| self.plugin_host.text_change_source(gen));
+                crate::document::ops::with_text_change_source(source, || {
+                    self.apply_plugin_mutation(envelope.mutation, origin);
+                });
             }
             self.close_plugin_undo_groups();
         }
@@ -580,6 +609,10 @@ impl<T: TerminalBackend> Editor<T> {
             | PluginMutation::Yank { .. }
             | PluginMutation::SetSystemClipboard(_)
             | PluginMutation::RequestRedraw => self.apply_ui_mutation(mutation),
+            PluginMutation::UiPrompt { .. }
+            | PluginMutation::UiCaptureKey { .. }
+            | PluginMutation::UiMessages { .. }
+            | PluginMutation::UiStatusRefresh => self.apply_plugin_ui_mutation(mutation, origin),
             PluginMutation::ReplaceLines { .. } | PluginMutation::ReplaceText { .. } => {
                 self.apply_buffer_change(&mutation);
             }
@@ -654,6 +687,10 @@ impl<T: TerminalBackend> Editor<T> {
             | PluginMutation::JobCloseStdin(_)
             | PluginMutation::StopJob(_)
             | PluginMutation::Git { .. } => self.apply_job_mutation(mutation, origin),
+            #[cfg(feature = "terminal_emulation")]
+            PluginMutation::OpenTerminal { .. } | PluginMutation::TermInput { .. } => {
+                self.apply_terminal_mutation(mutation);
+            }
         }
     }
 
@@ -1058,7 +1095,7 @@ impl<T: TerminalBackend> Editor<T> {
         }
     }
 
-    fn plugin_creation_failed(
+    pub(super) fn plugin_creation_failed(
         &mut self,
         id: crate::document::DocumentId,
         error: crate::error::RiftError,
@@ -1547,6 +1584,7 @@ impl<T: TerminalBackend> Editor<T> {
 
     fn plugin_unload_plugin(&mut self, owner: &str) {
         self.dispatch_registry.remove_owner(owner);
+        self.plugin_ui_unload(owner);
         self.kind_registry.remove_owner(owner);
         let ids: Vec<DocumentId> = self
             .document_manager
