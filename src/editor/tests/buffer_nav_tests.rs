@@ -245,6 +245,7 @@ fn test_cancelled_save_clears_its_pending_quit() {
         kind: doc.buffer_kind_id(),
         destination: std::path::PathBuf::from("pending.txt"),
         quit: Some(editor.split_tree.focused_window_id()),
+        run_hooks: true,
         detached_history: None,
     };
     editor.scheduler.running_file_saves.insert(job_id, request);

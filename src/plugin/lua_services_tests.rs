@@ -46,6 +46,7 @@ fn timer_handle_stops_and_reports_validity() {
         &host,
         "_G.t = rift.timer.start(100, function() rift.notify('tick', 'info') end)
          assert(_G.t:is_valid())
+         assert(math.type(_G.t.id) == 'integer')
          assert(tostring(_G.t) == 'timer:' .. _G.t.id)
          assert(rift.timer.list()[1] == _G.t)
          assert(_G.t:stop() == true)

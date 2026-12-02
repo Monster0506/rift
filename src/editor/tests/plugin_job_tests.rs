@@ -5,7 +5,6 @@ use crate::test_utils::MockTerminal;
 use std::time::{Duration, Instant};
 
 const DEADLINE: Duration = Duration::from_secs(10);
-const CHILD_ENV: &str = "RIFT_PLUGIN_JOB_CHILD";
 
 fn lua_editor() -> Editor<MockTerminal> {
     let editor = create_editor();
@@ -90,19 +89,6 @@ fn write_plugin(dir: &std::path::Path, file: &str, src: &str) -> std::path::Path
     let path = dir.join(file);
     std::fs::write(&path, src).unwrap();
     path
-}
-
-#[test]
-fn stdin_echo_child() {
-    use std::io::{BufRead, Write};
-    if std::env::var_os(CHILD_ENV).is_none() {
-        return;
-    }
-    let mut stdout = std::io::stdout();
-    for line in std::io::stdin().lock().lines() {
-        writeln!(stdout, "echo:{}", line.unwrap()).unwrap();
-        stdout.flush().unwrap();
-    }
 }
 
 #[test]
@@ -280,4 +266,37 @@ fn dropping_the_editor_kills_running_jobs() {
     drop(editor);
 
     wait_for_exit(&probe);
+}
+
+#[test]
+fn stop_kills_a_long_running_child_tree() {
+    let mut editor = lua_editor();
+    run_lua(
+        &mut editor,
+        &format!(
+            "_G.job = rift.job.shell({:?}, {{ on_exit = function(code) _G.code = code end }})",
+            long_running()
+        ),
+    );
+    let probe = only_probe(&editor);
+    run_lua(&mut editor, "assert(_G.job:stop())");
+    tick_until(&mut editor, "_G.code ~= nil");
+    assert!(lua_holds(&editor, "_G.code > 0 and not _G.job:is_valid()"));
+    assert!(probe.has_exited());
+}
+
+#[test]
+fn job_callback_reads_state_changed_after_the_start() {
+    let mut editor = lua_editor();
+    load_text(&mut editor, "one\ntwo\n");
+    run_lua(
+        &mut editor,
+        "rift.job.shell('exit 0', { on_exit = function() _G.seen = rift.win():cursor() end })",
+    );
+    editor
+        .active_document()
+        .set_cursor(4, crate::document::ops::CursorCause::User)
+        .unwrap();
+    tick_until(&mut editor, "_G.seen ~= nil");
+    assert!(lua_holds(&editor, "_G.seen.row == 2 and _G.seen.col == 0"));
 }

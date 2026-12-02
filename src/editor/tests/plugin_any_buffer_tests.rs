@@ -1,5 +1,6 @@
 use super::common::*;
 use super::*;
+use crate::document::ops::{CursorCause, Edit, EditSource};
 use crate::document::DocumentId;
 use crate::test_utils::MockTerminal;
 
@@ -12,6 +13,13 @@ fn doc(editor: &Editor<MockTerminal>, id: u64) -> &crate::document::Document {
     editor
         .document_manager
         .get_document(DocumentId::new(id))
+        .unwrap()
+}
+
+fn doc_mut(editor: &mut Editor<MockTerminal>, id: u64) -> &mut crate::document::Document {
+    editor
+        .document_manager
+        .get_document_mut(DocumentId::new(id))
         .unwrap()
 }
 
@@ -560,16 +568,37 @@ fn buffer_replace_rewrites_regex_matches_as_one_undo_step() {
         &editor,
         &format!(
             "local b = rift.buf({id})
-             local n = b:replace('[a-z]-[0-9]', '<\\\\0>', {{ regex = true }})
+             local n = b:replace('([a-z])-([0-9])', '<\\\\2/\\\\1/\\\\0>', {{ regex = true }})
              assert(n == 3, n)
-             assert(b:text() == '<a-1> <b-2>\\n<c-3>\\n')"
+             assert(b:text() == '<1/a/a-1> <2/b/b-2>\\n<3/c/c-3>\\n')"
         ),
     );
     sync(&mut editor);
-    assert_eq!(text(&editor, id), "<a-1> <b-2>\n<c-3>\n");
+    assert_eq!(text(&editor, id), "<1/a/a-1> <2/b/b-2>\n<3/c/c-3>\n");
     lua_ok(&editor, &format!("rift.buf({id}):undo()"));
     sync(&mut editor);
     assert_eq!(text(&editor, id), "a-1 b-2\nc-3\n");
+}
+
+#[test]
+fn buffer_regex_captures_keep_full_buffer_context_and_optional_group_indices() {
+    let (_dir, mut editor, id) = file_buffer("é:aaa é:bb\nxx\n");
+    lua_ok(
+        &editor,
+        &format!(
+            r"local b = rift.buf({id})
+              local pattern = [[(?<=é:)(a)?([ab])\2]]
+              local opts = {{ regex = true }}
+              local rows = b:find(pattern, opts)
+              assert(#rows == 2)
+              assert(rows[1].start.col == 3 and rows[1].text == 'aaa')
+              assert(rows[1].captures[1] == 'a' and rows[1].captures[2] == 'a')
+              assert(rows[2].captures[1] == nil and rows[2].captures[2] == 'b')
+              assert(b:replace(pattern, [[<\2\1>]], opts) == 2)"
+        ),
+    );
+    sync(&mut editor);
+    assert_eq!(text(&editor, id), "é:<aa> é:<b>\nxx\n");
 }
 
 #[test]
@@ -583,9 +612,456 @@ fn buffer_replace_is_literal_by_default_and_rejects_bad_escapes() {
              assert(b:text() == '\\\\1 \\\\1\\n')
              assert(not pcall(function() b:replace('1', '\\\\q', {{ regex = true }}) end))
              local ok, err = pcall(function() b:replace('1', '\\\\1', {{ regex = true }}) end)
-             assert(not ok and tostring(err):find('not supported yet'), tostring(err))"
+             assert(not ok and tostring(err):find('no capture group 1'), tostring(err))"
         ),
     );
     sync(&mut editor);
     assert_eq!(text(&editor, id), "\\1 \\1\n");
+}
+
+#[test]
+fn reads_target_a_background_buffer() {
+    use crate::annotations::{kind::Kind, Anchor, Annotation, AnnotationOwner};
+
+    let (_dir, mut editor, first, second) = background_file();
+    let target = doc_mut(&mut editor, first);
+    target.edit(Edit::type_text(">"), EditSource::User).unwrap();
+    target.set_cursor(9, CursorCause::User).unwrap();
+    target.set_option("tabwidth", Some("8")).unwrap();
+    target.set_option("line_ending", Some("crlf")).unwrap();
+    let mark = target
+        .annotations
+        .add(Annotation::new(
+            Kind::new("probe.mark"),
+            Anchor::range(1, 4),
+            AnnotationOwner::User,
+        ))
+        .get();
+    editor.update_lua_state();
+
+    lua_ok(
+        &editor,
+        &format!(
+            "local b, active = rift.buf({first}), rift.buf()
+             assert(active.id == {second} and not b:info().current)
+             assert(table.concat(b:lines(), '|') == '>alpha|beta' and active:line() == 'second')
+             local hit = b:find('beta')[1]
+             assert(hit.start.row == 2 and hit.start.col == 0 and #active:find('beta') == 0)
+             local info = b:info()
+             assert(info.line_count == 2 and info.kind == 'file' and info.path:match('first%.txt$'))
+             assert(info.dirty and info.can_undo and not info.can_redo and info.line_ending == 'crlf')
+             assert(active:info().path == nil and active:info().line_count == 1)
+             assert(b:opt('tabwidth') == 8 and active:opt('tabwidth') ~= 8)
+             assert(b:annotations({{ id = {mark} }})[1].kind == 'probe.mark')
+             assert(#active:annotations({{ id = {mark} }}) == 0)
+             assert(#b:annotations({{ pos = {{ row = 1, col = 2 }} }}) == 1)
+             assert(#b:annotations({{ range = {{ start = {{ row = 1, col = 0 }}, stop = {{ row = 2, col = 2 }} }} }}) == 1)
+             assert(#b:annotations({{ kind = 'probe.' }}) == 1)
+             assert(b:line(2) == 'beta' and b:word_at({{ row = 2, col = 2 }}) == 'beta')"
+        ),
+    );
+}
+
+#[test]
+fn writes_target_a_background_buffer_and_read_back_in_the_same_call() {
+    let (_dir, mut editor, first, second) = background_file();
+    let foreground = doc(&editor, second);
+    let (tab, ending) = (
+        foreground.options().tab_width(),
+        foreground.options().line_ending(),
+    );
+    lua_ok(
+        &editor,
+        &format!(
+            r"
+            local b, active = rift.buf({first}), rift.buf()
+            b:insert({{ row = 1, col = 0 }}, '>')
+            b:append({{ 'trash' }})
+            b:set_lines(2, 2, {{ 'BETA!' }})
+            b:delete({{ start = {{ row = 2, col = 1 }}, stop = {{ row = 2, col = 3 }} }})
+            assert(b:line(2) == 'BA!')
+            b:set_lines(2, 2, {{ 'beta' }})
+            b:set_lines(-1, -1, {{}})
+            b:set_opt('line_ending', 'crlf')
+            b:set_opt('tabwidth', 8)
+            _G.kept = b:annotate({{ kind = 'probe.mark', row = 1 }})
+            b:update_annotation(_G.kept, {{ visible = false }})
+            local gone = b:annotate({{ kind = 'probe.gone', row = 1 }})
+            b:unannotate({{ id = gone }})
+            b:annotate({{ kind = 'probe.cleared', row = 1 }})
+            b:unannotate({{ kind = 'probe.cleared' }})
+            assert(table.concat(b:lines(), '|') == '>alpha|beta')
+            local info = b:info()
+            assert(info.dirty and info.can_undo and not info.can_redo)
+            assert(b:opt('line_ending') == 'crlf' and b:opt('tabwidth') == 8)
+            assert(b:annotations({{ id = _G.kept }})[1].visible == false)
+            assert(#b:annotations({{ id = gone }}) == 0 and #b:annotations({{ kind = 'probe.cleared' }}) == 0)
+            assert(active:text() == 'second' and #active:annotations({{ kind = 'probe.' }}) == 0)
+            "
+        ),
+    );
+    sync(&mut editor);
+
+    assert_eq!(editor.active_document_id().get(), second);
+    assert_eq!(text(&editor, first), ">alpha\nbeta");
+    assert_eq!(text(&editor, second), "second");
+    assert_eq!(doc(&editor, first).options().tab_width(), 8);
+    assert_eq!(doc(&editor, first).options().line_ending().name(), "crlf");
+    assert_eq!(doc(&editor, second).options().tab_width(), tab);
+    assert_eq!(doc(&editor, second).options().line_ending(), ending);
+    lua_ok(
+        &editor,
+        &format!(
+            "local kept = rift.buf({first}):annotations({{ kind = 'probe.' }})
+             assert(#kept == 1 and kept[1].id == _G.kept and not kept[1].visible)
+             assert(#rift.buf():annotations({{ kind = 'probe.' }}) == 0)"
+        ),
+    );
+}
+
+#[test]
+fn unknown_buffer_id_raises_and_queues_nothing() {
+    let (_dir, editor, _, second) = background_file();
+    lua_ok(
+        &editor,
+        &format!(
+            "for _, call in ipairs({{
+                 function() return rift.buf(999) end,
+                 function() rift.win():set_buf(999) end,
+                 function() rift.diagnostic.get({{ buf = 999 }}) end,
+             }}) do
+                 local ok, err = pcall(call)
+                 assert(not ok and tostring(err):find('no open buffer 999'), tostring(err))
+             end
+             assert(rift.buf().id == {second})"
+        ),
+    );
+    assert!(!editor.plugin_host.has_queued_mutations());
+}
+
+#[test]
+fn insert_into_a_read_only_background_buffer_is_refused() {
+    let (_dir, mut editor, first, second) = background_file();
+    doc_mut(&mut editor, first).set_read_only(true);
+    editor.update_lua_state();
+    lua_ok(
+        &editor,
+        &format!(
+            "local b = rift.buf({first})
+             assert(b:info().read_only)
+             b:insert({{ row = 1, col = 0 }}, 'x')
+             assert(b:line(1) == 'alpha')"
+        ),
+    );
+    sync(&mut editor);
+    assert_eq!(editor.active_document_id().get(), second);
+    assert_eq!(text(&editor, first), "alpha\nbeta");
+}
+
+#[test]
+fn rejected_background_write_is_repaired_when_the_batch_finishes() {
+    let (_dir, mut editor, first, _) = background_file();
+    doc_mut(&mut editor, first).set_read_only(true);
+    lua_ok(
+        &editor,
+        &format!(
+            "local b = rift.buf({first})
+             b:delete({{ start = {{ row = 1, col = 1 }}, stop = {{ row = 1, col = 2 }} }})
+             assert(b:line(1) == 'apha')"
+        ),
+    );
+    editor.apply_plugin_mutations();
+    assert_eq!(text(&editor, first), "alpha\nbeta");
+    lua_ok(
+        &editor,
+        &format!("assert(rift.buf({first}):line(1) == 'alpha')"),
+    );
+}
+
+#[test]
+fn set_buffer_var_targets_the_handle_captured_before_showing_another_buffer() {
+    let (_dir, mut editor, first, second) = background_file();
+    lua_ok(
+        &editor,
+        &format!("rift.buf():set_var('probe', 'queued') rift.buf({first}):show()"),
+    );
+    sync(&mut editor);
+    assert_eq!(editor.active_document_id().get(), first);
+    lua_ok(
+        &editor,
+        &format!("assert(rift.buf():var('probe') == nil and rift.buf({second}):var('probe') == 'queued')"),
+    );
+}
+
+#[test]
+fn plugin_replace_lines_is_undone_as_one_edit() {
+    let (_dir, mut editor, first, _) = background_file();
+    lua_ok(
+        &editor,
+        &format!("rift.buf({first}):set_lines(1, 1, {{ 'changed', 'added' }})"),
+    );
+    sync(&mut editor);
+    assert_eq!(text(&editor, first), "changed\nadded\nbeta");
+
+    lua_ok(&editor, &format!("rift.buf({first}):undo()"));
+    sync(&mut editor);
+    assert_eq!(text(&editor, first), "alpha\nbeta");
+}
+
+#[test]
+fn saving_a_background_buffer_writes_its_file_without_switching_windows() {
+    let (_dir, mut editor, first, second) = background_file();
+    let path = doc(&editor, first).path().unwrap().to_path_buf();
+    let win = editor.split_tree.focused_window_id();
+    lua_ok(
+        &editor,
+        &format!(
+            "local b = rift.buf({first})
+             b:insert({{ row = 1, col = 0 }}, 'saved ')
+             b:save()"
+        ),
+    );
+    sync(&mut editor);
+    drain_jobs(&mut editor);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "saved alpha\nbeta");
+    assert_eq!(editor.active_document_id().get(), second);
+    assert_eq!(editor.split_tree.focused_window_id(), win);
+    assert_eq!(text(&editor, second), "second");
+}
+
+#[test]
+fn reloading_a_background_buffer_updates_only_its_document() {
+    let (_dir, mut editor, first, second) = background_file();
+    let path = doc(&editor, first).path().unwrap();
+    std::fs::write(path, "reloaded").unwrap();
+    lua_ok(
+        &editor,
+        &format!("rift.buf({first}):reload({{ force = true }})"),
+    );
+    sync(&mut editor);
+    drain_jobs(&mut editor);
+    assert_eq!(text(&editor, first), "reloaded");
+    assert_eq!(text(&editor, second), "second");
+    assert_eq!(editor.active_document_id().get(), second);
+}
+
+#[test]
+fn native_background_save_keeps_the_foreground_buffer_visible_to_hooks() {
+    use crate::document::{manager::Placement, ops::ContentKind, Document};
+    use crate::wrap::RangeKind;
+
+    let (_dir, mut editor, _, foreground) = background_file();
+    editor.clipboard_ring.push_str("old", RangeKind::Charwise);
+    editor.clipboard_ring.push_str("new", RangeKind::Charwise);
+    let target = editor.document_manager.next_id();
+    let mut clipboard = Document::new_clipboard(target).unwrap();
+    clipboard.populate_clipboard_buffer(editor.clipboard_ring.entries());
+    clipboard.replace_content("[0]", ContentKind::Render);
+    lua_ok(
+        &editor,
+        &format!(
+            "rift.event.on('BufOpen', function(ev)
+               if ev.buf.id == {} then _G.save_focus = rift.buf() end
+             end)",
+            target.get()
+        ),
+    );
+    editor.open_buffer(clipboard, Placement::Background);
+    editor.update_lua_state();
+    lua_ok(&editor, &format!("rift.buf({}):save()", target.get()));
+    sync(&mut editor);
+
+    assert_eq!(ring_text(&editor, 0).as_deref(), Some("new"));
+    assert_eq!(editor.clipboard_ring.len(), 1);
+    lua_ok(
+        &editor,
+        &format!("assert(_G.save_focus.id == {foreground}, tostring(_G.save_focus))"),
+    );
+}
+
+#[test]
+fn native_reload_refreshes_the_requested_messages_buffer() {
+    use crate::document::{manager::Placement, Document};
+
+    let (_dir, mut editor, _, foreground) = background_file();
+    let first = Document::new_messages(editor.document_manager.next_id(), false).unwrap();
+    let first = editor.open_buffer(first, Placement::Background);
+    let second = Document::new_messages(editor.document_manager.next_id(), false).unwrap();
+    let second = editor.open_buffer(second, Placement::Background);
+    let first_before = text(&editor, first.get());
+    editor.notify(
+        crate::notification::NotificationType::Info,
+        "native reload probe",
+    );
+    editor.update_lua_state();
+    lua_ok(
+        &editor,
+        &format!("rift.buf({}):reload({{ force = true }})", second.get()),
+    );
+    sync(&mut editor);
+
+    assert_eq!(text(&editor, first.get()), first_before);
+    assert!(text(&editor, second.get()).contains("native reload probe"));
+    assert_eq!(editor.active_document_id().get(), foreground);
+}
+
+#[test]
+fn closing_a_background_buffer_preserves_the_focused_window_and_cursor() {
+    let (_dir, mut editor, first, second) = background_file();
+    let win = editor.split_tree.focused_window_id();
+    doc_mut(&mut editor, second)
+        .set_cursor(3, CursorCause::User)
+        .unwrap();
+    lua_ok(
+        &editor,
+        &format!("rift.buf({first}):close({{ force = true }})"),
+    );
+    sync(&mut editor);
+    assert!(editor
+        .document_manager
+        .get_document(DocumentId::new(first))
+        .is_none());
+    assert_eq!(editor.split_tree.focused_window_id(), win);
+    assert_eq!(editor.active_document_id().get(), second);
+    assert_eq!(doc(&editor, second).buffer().cursor(), 3);
+    assert_eq!(text(&editor, second), "second");
+}
+
+#[test]
+fn decoration_queued_for_a_closed_buffer_logs_the_drop() {
+    use crate::document::manager::RemovalIntent;
+    use crate::notification::MessageEntry;
+
+    let (_dir, mut editor, first, _) = background_file();
+    lua_ok(&editor, &format!("_G.held = rift.buf({first})"));
+    editor
+        .close_buffer(DocumentId::new(first), RemovalIntent::Force)
+        .unwrap();
+    lua_ok(
+        &editor,
+        "_G.held:decorate('probe', { start = { row = 1, col = 0 }, stop = { row = 1, col = 1 } }, 'error')",
+    );
+    editor.apply_plugin_mutations();
+    let expected = format!("plugin annotation edit skipped: buffer {first} is closed");
+    assert!(editor.state.notifications.message_log().iter().any(
+        |entry| matches!(entry, MessageEntry::Notification { message, .. } if message == &expected)
+    ));
+}
+
+#[test]
+fn a_new_fixed_read_only_buffer_rejects_projected_writes() {
+    let (_dir, mut editor, _, _) = background_file();
+    lua_ok(
+        &editor,
+        "local opts = { read_only = 'fixed_readonly', on_close = function() end }
+         rift.buf.kind_register('locked', opts)
+         opts.read_only = 'writable'
+         local b = rift.buf.create({ kind = 'locked', lines = { 'original' } })
+         assert(b:info().read_only)
+         b:insert({ row = 1, col = 0 }, 'X')
+         assert(b:text() == 'original')",
+    );
+    editor.apply_plugin_mutations();
+    let id = editor.active_document_id().get();
+    assert!(doc(&editor, id).is_read_only());
+    assert_eq!(text(&editor, id), "original");
+}
+
+#[test]
+fn created_buffer_handles_support_immediate_reads_and_edits() {
+    let (_dir, mut editor, _, _) = background_file();
+    lua_ok(
+        &editor,
+        "rift.buf.kind_register('created', { on_close = function() end })",
+    );
+    sync(&mut editor);
+    lua_ok(
+        &editor,
+        "local c = rift.buf.create({ kind = 'created', title = 'created title', lines = { 'one', 'two' }, vars = { probe = 'value' } })
+         local s = rift.buf.create({ scratch = true, name = 'scratch title', lines = { 'scratch' } })
+         _G.created, _G.scratch = c, s
+         assert(c ~= s and c:info().kind == 'created')
+         assert(c:var('probe') == 'value' and c:var('title') == 'created title' and c:line(2) == 'two')
+         c:insert({ row = 1, col = 0 }, '>')
+         assert(c:line(1) == '>one' and s:text() == 'scratch')
+         local seen = {}
+         for _, b in ipairs(rift.buf.list()) do seen[b] = true end
+         assert(seen[c] and seen[s])",
+    );
+    sync(&mut editor);
+    lua_ok(
+        &editor,
+        "assert(rift.buf(_G.created.id) == _G.created and _G.created:text() == '>one\\ntwo')
+         assert(rift.buf() == _G.scratch and _G.scratch:text() == 'scratch')",
+    );
+}
+
+#[test]
+fn nested_buf_open_cannot_steal_a_queued_creations_id() {
+    let (dir, mut editor, _, _) = background_file();
+    let path = dir.path().join("nested.txt");
+    std::fs::write(&path, "nested file").unwrap();
+    lua_ok(
+        &editor,
+        &format!(
+            "rift.event.on('BufOpen', function()
+               if not _G.nested then _G.nested = rift.buf.open([[{}]]) end
+             end)
+             _G.a = rift.buf.create({{ scratch = true, lines = {{ 'alpha' }} }})
+             _G.b = rift.buf.create({{ scratch = true, lines = {{ 'beta' }} }})",
+            path.display()
+        ),
+    );
+    sync(&mut editor);
+    drain_jobs(&mut editor);
+    editor.update_lua_state();
+    lua_ok(
+        &editor,
+        "assert(_G.a ~= _G.nested and _G.b ~= _G.nested and _G.a ~= _G.b)
+         assert(_G.a:text() == 'alpha' and _G.b:text() == 'beta' and _G.nested:text() == 'nested file')",
+    );
+}
+
+#[test]
+fn thirty_third_buffer_creation_fails_without_losing_the_first_thirty_two() {
+    let (_dir, mut editor, _, _) = background_file();
+    lua_ok(
+        &editor,
+        "local buffers = {}
+         for i = 1, 32 do buffers[i] = rift.buf.create({ scratch = true, name = 'pool', lines = { tostring(i) } }) end
+         _G.buffers = buffers
+         local current = rift.buf()
+         local ok, err = pcall(rift.buf.create, { scratch = true, lines = { 'overflow' } })
+         assert(not ok and tostring(err):find('creation quota exceeded'), tostring(err))
+         assert(rift.buf() == current)",
+    );
+    sync(&mut editor);
+    lua_ok(
+        &editor,
+        "for i, b in ipairs(_G.buffers) do assert(b:text() == tostring(i)) end
+         rift.buf.create({ scratch = true, lines = { 'refilled' } })",
+    );
+    sync(&mut editor);
+    assert_eq!(editor.active_document().buffer().to_string(), "refilled");
+}
+
+#[test]
+fn closed_buffer_handle_raises_on_methods() {
+    let (_dir, mut editor, first, _) = background_file();
+    lua_ok(
+        &editor,
+        &format!("_G.stale = rift.buf({first}) _G.stale:close()"),
+    );
+    sync(&mut editor);
+    lua_ok(
+        &editor,
+        &format!(
+            "local b = _G.stale
+             assert(not b:is_valid())
+             for _, method in ipairs({{ b.lines, b.info, b.close, b.save, b.reload, b.show }}) do
+                 local ok, err = pcall(method, b)
+                 assert(not ok and tostring(err):find('buffer {first} is closed'), tostring(err))
+             end"
+        ),
+    );
 }

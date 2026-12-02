@@ -137,6 +137,39 @@ fn test_undo_redo_restores_annotation_marker_positions() {
 }
 
 #[test]
+fn joined_plugin_transaction_restores_annotations_around_an_ungrouped_insert() {
+    use crate::annotations::kind::Kind;
+    use crate::annotations::{Anchor, Annotation, AnnotationOwner};
+
+    let mut doc = Document::new(crate::document::DocumentId::new(1)).unwrap();
+    doc.replace_content("foo bar", crate::document::ops::ContentKind::Render);
+    let id = doc.annotations.add(Annotation::new(
+        Kind::new("ui.link"),
+        Anchor::range(4, 7),
+        AnnotationOwner::User,
+    ));
+    let span = |doc: &Document| match doc.annotations.get(id).unwrap().anchor {
+        Anchor::Range(start, end) => (start.offset, end.offset),
+        other => panic!("expected range, got {other:?}"),
+    };
+
+    doc.edit(Edit::insert(0, "XY"), EditSource::User).unwrap();
+    doc.join_next_edit();
+    doc.edit_group("Plugin edit", |writer| {
+        writer.edit(Edit::replace(1..2, "ZZ"), EditSource::Plugin)
+    })
+    .unwrap()
+    .unwrap();
+
+    assert!(doc.undo());
+    assert_eq!(doc.buffer.to_string(), "foo bar");
+    assert_eq!(span(&doc), (4, 7));
+    assert!(doc.redo());
+    assert_eq!(doc.buffer.to_string(), "XZZfoo bar");
+    assert_eq!(span(&doc), (7, 10));
+}
+
+#[test]
 fn test_goto_seq_restores_correctly_via_checkpoint_snapshot() {
     use crate::annotations::kind::Kind;
     use crate::annotations::{Anchor, Annotation, AnnotationOwner};

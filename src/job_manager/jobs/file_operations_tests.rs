@@ -30,7 +30,7 @@ fn file_load_job_strips_utf8_bom() {
     assert_eq!(chars[0], Character::Unicode('h'));
 }
 
-fn run_save_job(path: PathBuf, content: &str) -> bool {
+fn run_save_job(path: PathBuf, content: &str, overwrite: bool) -> bool {
     let (tx, rx) = mpsc::channel();
     let chars: Vec<Character> = content.chars().map(Character::Unicode).collect();
     let piece_table = crate::buffer::rope::PieceTable::new(chars);
@@ -41,6 +41,7 @@ fn run_save_job(path: PathBuf, content: &str) -> bool {
         crate::document::LineEnding::LF,
         false,
         0,
+        overwrite,
     ));
     job.run(1, tx, make_signal());
     rx.into_iter()
@@ -52,7 +53,7 @@ fn file_save_job_uses_tilde_suffix_for_temp_file() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("hello.txt");
 
-    let succeeded = run_save_job(path.clone(), "hello");
+    let succeeded = run_save_job(path.clone(), "hello", true);
     assert!(succeeded);
 
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "hello");
@@ -68,6 +69,16 @@ fn file_save_job_uses_tilde_suffix_for_temp_file() {
         !tilde_tmp.exists(),
         "tilde temp file should be renamed away: {tilde_tmp:?}"
     );
+}
+
+#[test]
+fn file_save_job_does_not_replace_a_new_destination_without_overwrite() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("created-before-write.txt");
+    std::fs::write(&path, "other save").unwrap();
+
+    assert!(!run_save_job(path.clone(), "new data", false));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "other save");
 }
 
 #[test]
@@ -101,6 +112,7 @@ fn file_load_then_save_job_preserves_bytes() {
         loaded.line_ending,
         loaded.has_bom,
         0,
+        true,
     ));
     job.run(1, tx, make_signal());
     assert!(rx

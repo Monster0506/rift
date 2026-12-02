@@ -101,6 +101,7 @@ fn discard_mutations_for_generation_explicitly() {
             buf: DocumentId::new(1),
             force: false,
             path: None,
+            no_hooks: false,
         },
         gen2,
     );

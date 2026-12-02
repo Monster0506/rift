@@ -250,6 +250,7 @@ fn diff_line(kind: DiffLineKind, content: &str) -> DiffLine {
         content: content.to_string(),
         old_lineno: None,
         new_lineno: None,
+        no_newline: false,
     }
 }
 

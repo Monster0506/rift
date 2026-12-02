@@ -1,4 +1,4 @@
-use super::services_tests::{exec_err, exec_ok, make_host};
+use super::services_tests::{exec_err, exec_ok, load_as, make_host};
 use super::*;
 use crate::job_manager::jobs::plugin_process::{JobCommand, JobSpec};
 
@@ -87,4 +87,106 @@ fn job_run_requires_a_callback() {
     let host = make_host();
     assert!(exec_err(&host, "rift.job.run('echo')").contains("callback is required"));
     assert!(started_jobs(&host).is_empty());
+}
+
+#[test]
+fn job_start_returns_a_handle_describing_the_queued_job() {
+    let dir = tempfile::tempdir().expect("tempdir failed");
+    let host = make_host();
+    load_as(
+        &host,
+        dir.path(),
+        "jobs.lua",
+        "_G.j = rift.job.start{ cmd = 'tool', args = { 'a', 'b' }, cwd = 'work', env = { K = 'V' } }
+         assert(_G.j:is_valid() and rift.job.list()[1] == _G.j)
+         assert(tostring(_G.j) == 'job:' .. _G.j.id)
+         local info = _G.j:info()
+         assert(info.id == _G.j.id and info.cmd == 'tool' and not info.shell and info.cwd == 'work')
+         assert(table.concat(info.args, ',') == 'a,b')",
+    );
+    exec_ok(
+        &host,
+        "assert(rift.plugin.info('jobs').jobs == 1 and rift.plugin.list()[1] == 'jobs')",
+    );
+    let id: u64 = host.lua.load("return _G.j.id").eval().expect("job id");
+    assert_eq!(
+        started_jobs(&host),
+        [(
+            id,
+            JobSpec {
+                command: JobCommand::Program {
+                    program: "tool".into(),
+                    args: vec!["a".into(), "b".into()],
+                },
+                cwd: Some("work".into()),
+                env: vec![("K".into(), "V".into())],
+            }
+        )]
+    );
+}
+
+#[test]
+fn job_handle_methods_queue_control_until_the_job_exits() {
+    let host = make_host();
+    exec_ok(&host, "_G.j = rift.job.start{ cmd = 'tool' }");
+    let [(id, _)] = started_jobs(&host).try_into().expect("one job");
+    exec_ok(
+        &host,
+        "assert(_G.j:send('in\\0put'))
+         assert(_G.j:close_stdin())
+         assert(_G.j:stop())",
+    );
+    let mutations = host.drain_mutations();
+    assert!(
+        matches!(
+            mutations.as_slice(),
+            [
+                PluginMutation::JobInput { id: input, data },
+                PluginMutation::JobCloseStdin(close),
+                PluginMutation::StopJob(stop),
+            ] if *input == id && *close == id && *stop == id && data == b"in\0put"
+        ),
+        "{mutations:?}"
+    );
+    host.deliver_job_event(id, PluginJobEvent::Exit(0));
+    exec_ok(
+        &host,
+        "assert(not _G.j:is_valid())
+         assert(_G.j:stop() == false and _G.j:send('x') == false and _G.j:close_stdin() == false)
+         assert(_G.j:info() == nil and #rift.job.list() == 0)",
+    );
+    assert!(host.drain_mutations().is_empty());
+}
+
+#[test]
+fn job_start_rejects_misuse() {
+    let host = make_host();
+    assert!(exec_err(&host, "rift.job.start{ args = {} }").contains("cmd is required"));
+    assert!(
+        exec_err(&host, "rift.job.start{ cmd = 'x', no_undo_group = true }")
+            .contains("no_undo_group is not supported yet")
+    );
+    assert!(started_jobs(&host).is_empty());
+}
+
+#[test]
+fn job_quota_is_per_plugin() {
+    let dir = tempfile::tempdir().expect("tempdir failed");
+    let host = make_host();
+    load_as(
+        &host,
+        dir.path(),
+        "greedy.lua",
+        "for _ = 1, 16 do rift.job.start{ cmd = 'tool' } end
+         local ok, err = pcall(rift.job.shell, 'tool')
+         assert(not ok and tostring(err):find('job quota exceeded'), tostring(err))",
+    );
+    load_as(
+        &host,
+        dir.path(),
+        "modest.lua",
+        "assert(rift.job.start{ cmd = 'tool' }:is_valid())",
+    );
+    assert_eq!(started_jobs(&host).len(), 17);
+    exec_ok(&host, "assert(#rift.job.list() == 17)");
 }

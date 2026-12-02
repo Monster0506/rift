@@ -14,24 +14,28 @@ fn sample_hunk() -> Hunk {
                 content: "fn main() {".to_string(),
                 old_lineno: Some(1),
                 new_lineno: Some(1),
+                no_newline: false,
             },
             DiffLine {
                 kind: DiffLineKind::Deletion,
                 content: "    old();".to_string(),
                 old_lineno: Some(2),
                 new_lineno: None,
+                no_newline: false,
             },
             DiffLine {
                 kind: DiffLineKind::Addition,
                 content: "    new();".to_string(),
                 old_lineno: None,
                 new_lineno: Some(2),
+                no_newline: false,
             },
             DiffLine {
                 kind: DiffLineKind::Context,
                 content: "}".to_string(),
                 old_lineno: Some(3),
                 new_lineno: Some(3),
+                no_newline: false,
             },
         ],
     }

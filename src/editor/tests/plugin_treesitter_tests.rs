@@ -10,10 +10,7 @@ fn editor_with(text: &str, lang: &str) -> Editor<MockTerminal> {
     let mut editor = create_editor();
     load_text(&mut editor, text);
     editor.plugin_host.mark_lua_used();
-    lua(
-        &mut editor,
-        &format!("rift.treesitter.start(nil, '{lang}')"),
-    );
+    lua(&mut editor, &format!("rift.treesitter.start('{lang}')"));
     editor.update_and_render().unwrap();
     editor
 }
@@ -276,7 +273,7 @@ fn syntax_updated_hands_handlers_the_reparsed_tree() {
         r#"
         SEEN = {}
         rift.event.on("SyntaxUpdated", function(ev)
-          local tree = rift.treesitter.get_tree(ev.buf)
+          local tree = rift.treesitter.get_tree({ buf = ev.buf })
           SEEN[#SEEN + 1] = (ev.lang or "none") .. ":" .. (tree and tree:root():child_count() or 0)
         end)
         "#,
@@ -294,7 +291,7 @@ fn syntax_updated_hands_handlers_the_reparsed_tree() {
         "assert(SEEN[#SEEN] == 'rust:2', table.concat(SEEN, ' '))",
     );
 
-    lua(&mut editor, "rift.treesitter.stop()");
+    lua(&mut editor, "rift.treesitter.stop({ buf = rift.buf() })");
     editor.update_and_render().unwrap();
     assert!(editor.active_document().syntax.is_none());
     lua(
@@ -310,12 +307,16 @@ fn parse_and_captures_at_cover_strings_and_injected_layers() {
     lua(
         &mut editor,
         r#"
-        local trees = rift.treesitter.get_trees()
+        local opts = { buf = rift.buf() }
+        assert(rift.treesitter.get_language(opts) == "markdown")
+        local trees = rift.treesitter.get_trees(opts)
         assert(#trees >= 2 and trees[1]:lang() == "markdown", #trees)
         local node = rift.treesitter.get_node({ injections = true })
         assert(node:lang() == "rust", node:lang())
         local caps = rift.treesitter.captures_at()
         assert(#caps > 0 and caps[1].lang == "rust" and caps[1].capture == "keyword", caps[1] and caps[1].capture)
+        local explicit = rift.treesitter.captures_at(4, 0, opts)
+        assert(explicit[1].capture == "keyword" and explicit[1].lang == "rust")
 
         local tree = rift.treesitter.parse("lua", "local t = { 1, 2 }")
         assert(tree:buf() == nil and tree:lang() == "lua" and tree:root():child_count() == 1)
@@ -336,8 +337,11 @@ fn filetype_set_fires_once_when_a_grammar_is_first_attached() {
            _G.seen[#_G.seen + 1] = tostring(ev.old) .. '>' .. tostring(ev.new)
          end)",
     );
-    lua(&mut editor, "rift.treesitter.start(nil, 'rust')");
-    lua(&mut editor, "rift.treesitter.start(nil, 'rust')");
+    lua(
+        &mut editor,
+        "rift.treesitter.start('rust', { buf = rift.buf() })",
+    );
+    lua(&mut editor, "rift.treesitter.start('rust')");
     lua(
         &mut editor,
         "assert(#_G.seen == 1 and _G.seen[1] == 'nil>rust', table.concat(_G.seen, ','))",

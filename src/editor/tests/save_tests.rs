@@ -274,6 +274,28 @@ fn forced_reload_drops_a_completed_image_load_after_new_edits() {
     assert!(editor.file_load_jobs.is_empty());
 }
 
+#[cfg(feature = "plugins")]
+#[test]
+fn lua_reload_cannot_overwrite_a_subsequent_insertion() {
+    let (_dir, path, _) = setup();
+    let mut editor = create_editor();
+    open(&mut editor, &path);
+    editor.plugin_host.mark_lua_used();
+    editor.update_lua_state();
+    let error = editor.plugin_host.lua_exec(
+        "local b = rift.buf()
+         b:reload()
+         b:insert({ row = 1, col = 0 }, 'UNSAVED_')",
+    );
+    assert!(error.is_none(), "{error:?}");
+    editor.apply_plugin_mutations();
+    settle(&mut editor);
+
+    assert_eq!(editor.active_document().buffer().to_string(), "UNSAVED_a");
+    assert!(editor.active_document().is_dirty());
+    assert!(editor.file_load_jobs.is_empty());
+}
+
 #[test]
 fn bug_wq_in_split_quits_editor() {
     let dir = tempfile::tempdir().unwrap();
@@ -673,6 +695,52 @@ mod save_pre {
             .contains("hook edit"));
         lua(&editor, "assert(_G.post and not _G.resume())");
         assert!(!editor.expire_held_saves(deadline));
+    }
+
+    #[test]
+    fn special_buffer_resumes_its_save_handler_but_cannot_resume_while_closing() {
+        let mut editor = create_editor();
+        editor.plugin_host.mark_lua_used();
+        editor.update_lua_state();
+        lua(
+            &editor,
+            "rift.buf.kind_register('held', {
+               on_save = function() _G.saved = (_G.saved or 0) + 1 end,
+               on_close = function() _G.resumed_during_close = _G.resume() end,
+             })
+             rift.event.on('BufSavePre', function(ev)
+               assert(ev.path == nil)
+               _G.resume = assert(ev.hold())
+             end)
+             rift.event.on('BufSavePost', function()
+               _G.post = (_G.post or 0) + 1
+             end)",
+        );
+        editor.apply_plugin_mutations();
+        editor.update_lua_state();
+        lua(
+            &editor,
+            "rift.buf.create({ kind = 'held', lines = { 'body' } })",
+        );
+        editor.apply_plugin_mutations();
+        let buf = editor.active_document_id();
+
+        editor.execute_command_line("w");
+        lua(
+            &editor,
+            "assert(_G.saved == nil and _G.post == nil and _G.resume())",
+        );
+        editor.apply_plugin_mutations();
+        lua(&editor, "assert(_G.saved == 1 and _G.post == 1)");
+
+        editor.execute_command_line("w");
+        editor.execute_command_line("bdelete!");
+
+        assert!(editor.document_manager.get_document(buf).is_none());
+        lua(
+            &editor,
+            "assert(_G.saved == 1 and _G.post == 1 and _G.resumed_during_close == false)",
+        );
     }
 }
 

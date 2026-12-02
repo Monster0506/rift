@@ -103,3 +103,36 @@ fn job_handle_stop_ends_a_long_running_process() {
         "not _G.job:is_valid() and _G.job:stop() == false"
     ));
 }
+
+#[test]
+fn job_handle_feeds_stdin_and_closes_it() {
+    let mut editor = lua_editor();
+    let exe = std::env::current_exe().unwrap();
+    let test_name = format!(
+        "{}::stdin_echo_child",
+        module_path!().split_once("::").unwrap().1
+    );
+    run_lua(
+        &mut editor,
+        &format!(
+            "_G.out = {{}}
+             _G.job = rift.job.start{{ cmd = {exe:?}, args = {{ {test_name:?}, '--exact', '--nocapture', '-q' }},
+               env = {{ {CHILD_ENV} = '1' }},
+               on_stdout = function(lines) for _, l in ipairs(lines) do
+                 if l:sub(1, 5) == 'echo:' then table.insert(_G.out, l) end end end,
+               on_exit = function(code) _G.code = code end }}
+             assert(_G.job:send('hello\\n'))"
+        ),
+    );
+    tick_until(&mut editor, "#_G.out == 1");
+    assert!(lua_holds(
+        &editor,
+        "_G.out[1] == 'echo:hello' and _G.job:is_valid() and _G.code == nil"
+    ));
+    run_lua(&mut editor, "assert(_G.job:close_stdin())");
+    tick_until(&mut editor, "_G.code ~= nil");
+    assert!(lua_holds(
+        &editor,
+        "_G.code == 0 and not _G.job:is_valid() and _G.job:info() == nil"
+    ));
+}

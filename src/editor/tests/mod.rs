@@ -32,6 +32,8 @@ mod plugin_edit_tests;
 #[cfg(feature = "plugins")]
 mod plugin_event_tests;
 #[cfg(feature = "plugins")]
+mod plugin_history_tests;
+#[cfg(feature = "plugins")]
 mod plugin_identity_tests;
 #[cfg(feature = "plugins")]
 mod plugin_job_handle_tests;
@@ -43,6 +45,8 @@ mod plugin_keymap_tests;
 mod plugin_loading_tests;
 #[cfg(all(feature = "plugins", feature = "lsp"))]
 mod plugin_lsp_tests;
+#[cfg(feature = "plugins")]
+mod plugin_map_options_tests;
 #[cfg(feature = "plugins")]
 mod plugin_search_tests;
 #[cfg(feature = "plugins")]
@@ -56,6 +60,8 @@ mod plugin_treesitter_tests;
 mod region_bank_ops_tests;
 mod region_bank_selection_tests;
 mod register_kind_tests;
+#[cfg(feature = "plugins")]
+mod save_hook_tests;
 mod save_tests;
 mod scroll_blit_tests;
 mod surround_tests;

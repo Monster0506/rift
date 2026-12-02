@@ -51,3 +51,14 @@ fn ui_messages_is_not_supported_yet() {
     let error = exec_err(&host, "rift.ui.messages({}, function() end)");
     assert!(error.contains("not supported yet"), "{error}");
 }
+
+#[test]
+fn search_set_pattern_rejects_misuse_without_queueing() {
+    let host = make_host();
+    assert!(exec_err(&host, "rift.search.set_pattern('')").contains("pattern is empty"));
+    assert!(
+        exec_err(&host, "rift.search.set_pattern('x', function() end)")
+            .contains("callbacks are not supported yet")
+    );
+    assert!(host.drain_mutations().is_empty());
+}

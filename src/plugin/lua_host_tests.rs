@@ -391,11 +391,15 @@ fn test_buf_annotate_rejects_misuse_without_queueing() {
 
 #[test]
 fn test_buf_annotations_reads_any_owner_with_filters() {
+    let mut beta_mark = annotation_view(2, "md.b", Some("beta"), Some("marks"), ("range", 7, 12));
+    let mut payload = crate::annotations::value::Value::map();
+    payload.set("checked", crate::annotations::value::Value::Bool(true));
+    beta_mark.payload = payload;
     let host = annotated_host(
         &["h\u{e9}llo world", "second"],
         vec![
             annotation_view(1, "md.a", Some("alpha"), Some("marks"), ("range", 0, 5)),
-            annotation_view(2, "md.b", Some("beta"), Some("marks"), ("range", 7, 12)),
+            beta_mark,
             annotation_view(3, "lsp.diagnostic", None, None, ("point", 14, 14)),
             annotation_view(4, "md.c", Some("alpha"), None, ("line", 1, 1)),
         ],
@@ -412,9 +416,10 @@ fn test_buf_annotations_reads_any_owner_with_filters() {
         local theirs = b:annotations{{ ns = 'beta/marks' }}
         assert(#theirs == 1 and theirs[1].id == 2 and theirs[1].plugin == 'beta' and theirs[1].ns == 'marks')
         assert(theirs[1].range.start.row == 1 and theirs[1].range.start.col == 7)
-        assert(theirs[1].range.stop.col == 12)
+        assert(theirs[1].range.stop.col == 12 and theirs[1].payload.checked == true)
         local lsp = b:annotations{{ id = 3 }}
         assert(#lsp == 1 and lsp[1].owner == 'lsp' and lsp[1].plugin == nil and lsp[1].pos.row == 2 and lsp[1].pos.col == 1)
+        assert(#b:annotations{{ id = 99 }} == 0)
         local line = b:annotations{{ pos = {{ row = 2, col = 1 }} }}
         local ids = {{}}
         for _, a in ipairs(line) do ids[#ids + 1] = a.id end
@@ -2394,7 +2399,9 @@ fn mapped(host: &LuaHost) -> Vec<(String, String, String)> {
     host.drain_mutations()
         .into_iter()
         .filter_map(|m| match m {
-            PluginMutation::MapKey { mode, keys, action } => Some((mode, keys, action)),
+            PluginMutation::MapKey {
+                mode, keys, action, ..
+            } => Some((mode, keys, action)),
             _ => None,
         })
         .collect()
@@ -2436,7 +2443,7 @@ fn test_map_set_rejects_bad_modes_keys_values_and_options() {
         ("rift.map.set('n', 'zq', 42)", "action id or a function"),
         (
             "rift.map.set('n', 'zq', 'editor:save', { expr = true })",
-            "not supported yet",
+            "expr requires a function",
         ),
         (
             "rift.map.set('n', 'zq', 'editor:save', { bogus = 1 })",
@@ -2477,7 +2484,7 @@ fn test_map_del_only_removes_the_callers_own_mappings() {
     let _ = host.drain_mutations();
     assert!(host.execute_action("alpha.drop"));
     assert!(host.drain_mutations().iter().any(
-        |m| matches!(m, PluginMutation::UnmapKey { mode, keys } if mode == "n" && keys == "zq")
+        |m| matches!(m, PluginMutation::UnmapKey { mode, keys, .. } if mode == "n" && keys == "zq")
     ));
     assert!(host.execute_action("alpha.drop"));
     assert!(host.exec("rift.map.del('n', 'zq')").is_none());
@@ -2493,15 +2500,6 @@ fn test_map_set_kind_queues_a_buffer_kind_mapping() {
         m,
         PluginMutation::MapKeyKind { kind, keys, .. } if kind == "tree" && keys == "q"
     )));
-}
-
-#[test]
-fn test_the_flat_map_function_still_works_through_the_callable_table() {
-    let host = make_host();
-    assert!(host
-        .exec("rift.map.set('n', 'zq', 'editor:save')")
-        .is_none());
-    assert_eq!(mapped(&host).len(), 1);
 }
 
 #[test]
@@ -2732,7 +2730,6 @@ fn test_buffer_save_and_reload_reject_bad_options_and_callbacks() {
     let host = make_host();
     open_bufs(&host, &[1]);
     for (call, expected) in [
-        ("rift.buf(1):save({ no_hooks = true })", "not supported yet"),
         ("rift.buf(1):save({ bogus = 1 })", "unknown b:save option"),
         ("rift.buf(1):save(nil, function() end)", "not supported yet"),
         (
@@ -3086,4 +3083,419 @@ fn notify_timeout_and_id_queue_a_timed_notification() {
         }
         other => panic!("expected NotifyTimed, got {other:?}"),
     }
+}
+
+#[test]
+fn buffer_lines_rejects_invalid_row_spans() {
+    let host = host_with_text(&["alpha", "beta", "gamma"]);
+    for span in ["3, 1", "10, 20", "5, -1", "math.mininteger, -1"] {
+        let error = host
+            .exec(&format!("rift.buf():lines({span})"))
+            .expect("invalid rows must raise");
+        assert!(error.contains("out of range"), "{span}: {error}");
+    }
+    let check = host.exec("assert(#rift.buf():lines(4, -1) == 0)");
+    assert!(check.is_none(), "{check:?}");
+}
+
+#[test]
+fn buffer_info_and_find_can_read_deferred_text() {
+    let host = host_with_text(&["needle here", "no match", "another needle"]);
+    let check = host.exec(
+        "local b = rift.buf()
+         assert(b:info().line_count == 3)
+         local found = b:find('needle')
+         assert(#found == 2 and found[1].start.row == 1 and found[1].start.col == 0)
+         assert(found[2].start.row == 3 and found[2].start.col == 8 and found[2].text == 'needle')",
+    );
+    assert!(check.is_none(), "{check:?}");
+}
+
+#[test]
+fn current_buffer_handle_exposes_the_synced_id() {
+    let host = make_host();
+    host.update_state(StateUpdate {
+        buf_id: 42,
+        bufs: Some(vec![(42, BufUpdate::default())]),
+        ..Default::default()
+    });
+    let check = host.exec("assert(rift.buf().id == 42 and rift.buf() == rift.buf(42))");
+    assert!(check.is_none(), "{check:?}");
+}
+
+#[test]
+fn unknown_option_name_raises() {
+    let host = make_host();
+    let error = host
+        .exec("rift.opt.get('not_a_real_setting')")
+        .expect("unknown option must raise");
+    assert!(
+        error.contains("unknown option 'not_a_real_setting'"),
+        "{error}"
+    );
+}
+
+#[test]
+fn buffer_annotation_add_keeps_payload_actions_and_calling_owner() {
+    let host = annotated_host(&["text"], vec![]);
+    load_plugin(
+        &host,
+        "alpha.lua",
+        "rift.buf():annotate{ kind = 'md.a', row = 1, payload = { checked = false },
+            actions = { { verb = 'toggle', default = true } } }",
+    );
+    let check = host.exec("rift.buf():annotate{ kind = 'md.b', row = 1 }");
+    assert!(check.is_none(), "{check:?}");
+    let mutations = host.drain_mutations();
+    let [PluginMutation::AddAnnotation {
+        owner,
+        payload,
+        actions,
+        ..
+    }, PluginMutation::AddAnnotation { owner: user, .. }] = mutations.as_slice()
+    else {
+        panic!("expected two annotation adds, got {mutations:?}");
+    };
+    assert_eq!(
+        *owner,
+        crate::annotations::AnnotationOwner::Plugin("alpha".into())
+    );
+    assert_eq!(*user, crate::annotations::AnnotationOwner::User);
+    assert_eq!(
+        payload.get("checked"),
+        Some(&crate::annotations::value::Value::Bool(false))
+    );
+    assert_eq!(actions, &[("toggle".to_owned(), true)]);
+}
+
+#[test]
+fn buffer_annotation_update_projects_visibility_and_payload() {
+    let host = annotated_host(
+        &["abcdef"],
+        vec![annotation_view(
+            5,
+            "md.a",
+            Some("alpha"),
+            None,
+            ("range", 1, 3),
+        )],
+    );
+    load_plugin(
+        &host,
+        "alpha.lua",
+        "local b = rift.buf()
+         assert(b:annotations{ id = 5 }[1].visible)
+         b:update_annotation(5, { visible = false, payload = { n = 1 } })
+         local a = b:annotations{ id = 5 }[1]
+         assert(not a.visible and a.payload.n == 1)",
+    );
+    let mutations = host.drain_mutations();
+    assert!(
+        matches!(
+            mutations.as_slice(),
+            [PluginMutation::UpdateAnnotation {
+                id: 5,
+                visible: Some(false),
+                payload: Some(_),
+                ..
+            }]
+        ),
+        "{mutations:?}"
+    );
+}
+
+#[test]
+fn require_finds_modules_on_added_package_paths() {
+    let dir = tempfile::tempdir().expect("tempdir failed");
+    let lib = dir.path().join("it's]]lib");
+    std::fs::create_dir(&lib).expect("mkdir failed");
+    std::fs::write(lib.join("isolation_mod.lua"), "return { answer = 42 }").expect("write failed");
+    let host = make_host();
+    let lib = lib.to_string_lossy().replace('\\', "/");
+    let check = host.exec(&format!(
+        "rift.plugin.add_package_path({lib:?})
+         assert(require('isolation_mod').answer == 42)"
+    ));
+    assert!(check.is_none(), "{check:?}");
+}
+
+#[test]
+fn module_required_during_load_sees_its_loading_plugin() {
+    let host = make_host();
+    let dir = tempfile::tempdir().expect("tempdir failed");
+    std::fs::write(
+        dir.path().join("whereami.lua"),
+        "return { name = rift.plugin.current(), file = _rift_current_plugin_file }",
+    )
+    .expect("write failed");
+    let path = dir.path().join("loader.lua");
+    let file = path.to_string_lossy().replace('\\', "/");
+    let lib = dir.path().to_string_lossy().replace('\\', "/");
+    std::fs::write(
+        &path,
+        format!(
+            "rift.plugin.add_package_path({lib:?})
+             local loaded = require('whereami')
+             assert(loaded.name == 'loader' and loaded.file == {file:?}, tostring(loaded.file))"
+        ),
+    )
+    .expect("write failed");
+    let error = host.load_file(&path);
+    assert!(error.is_none(), "{error:?}");
+}
+
+#[test]
+fn user_event_emit_does_not_invoke_handlers_added_during_the_same_pass() {
+    let host = make_host();
+    let check = host.exec(
+        "local count = 0
+         rift.event.on('User:ping', function()
+             count = count + 1
+             rift.event.on('User:ping', function() count = count + 10 end)
+         end)
+         rift.event.emit('User:ping')
+         assert(count == 1, count)
+         rift.event.emit('User:ping')
+         assert(count == 12, count)",
+    );
+    assert!(check.is_none(), "{check:?}");
+}
+
+#[test]
+fn removing_the_last_handler_updates_the_plugins_info() {
+    let host = make_host();
+    load_plugin(
+        &host,
+        "transient.lua",
+        "_G.slot = rift.event.on('EditorStart', function() _G.ran = true end)",
+    );
+    let check = host.exec(
+        "assert(#rift.plugin.info('transient').handlers == 1)
+         rift.event.off(_G.slot)
+         assert(#rift.plugin.info('transient').handlers == 0)",
+    );
+    assert!(check.is_none(), "{check:?}");
+    assert!(host.dispatch_event(&EventPayload::EditorStart).is_empty());
+    assert!(host.exec("assert(_G.ran == nil)").is_none());
+}
+
+#[test]
+fn enabling_a_budget_disabled_plugin_restores_its_handlers_and_hooks() {
+    let dir = tempfile::tempdir().expect("tempdir failed");
+    let host = make_host();
+    let slow = load_named(
+        dir.path(),
+        &host,
+        "slow.lua",
+        &format!("{SPIN_ON_BUF_1}\nrift.annotation.on_enter('slow.kind', function() end)"),
+    );
+    assert!(host.has_annotation_hook(true, "slow.kind"));
+    for _ in 0..3 {
+        assert_eq!(coarse(&host, 1).len(), 1);
+    }
+    assert_eq!(plugin_status(&host, &slow).0, "disabled");
+    assert!(!host.has_annotation_hook(true, "slow.kind"));
+    assert!(host
+        .exec(&format!("rift.plugin.enable({slow:?})"))
+        .is_none());
+    assert_eq!(plugin_status(&host, &slow).0, "active");
+    assert!(host.has_annotation_hook(true, "slow.kind"));
+    assert_eq!(coarse(&host, 1).len(), 1, "enabled handler runs again");
+    assert_eq!(plugin_status(&host, &slow).0, "active");
+}
+
+#[test]
+fn runaway_registered_action_is_cancelled_by_user_budget() {
+    let host = make_host();
+    load_plugin(
+        &host,
+        "runaway.lua",
+        "rift.action.register{ id = 'runaway.spin', run = function() while true do end end }",
+    );
+    let started = std::time::Instant::now();
+    assert!(host.execute_action("runaway.spin"));
+    assert_cancelled_by_user_budget(started, &drained_error(&host), "[runaway:runaway.spin] ");
+    assert_host_still_runs(&host);
+}
+
+#[test]
+fn job_callbacks_receive_both_streams_and_only_the_first_exit() {
+    let host = make_host();
+    load_plugin(
+        &host,
+        "events.lua",
+        "_G.job = rift.job.shell('x', {
+           on_stdout = function(lines) _G.out = table.concat(lines, ',') end,
+           on_stderr = function(lines) _G.err = lines[1] end,
+           on_exit = function(code) _G.code = code end })",
+    );
+    let (id, _) = started_job(&host.drain_mutations());
+    host.deliver_job_event(
+        id,
+        PluginJobEvent::Output(JobStream::Stdout, vec!["a".into(), "b".into()]),
+    );
+    host.deliver_job_event(
+        id,
+        PluginJobEvent::Output(JobStream::Stderr, vec!["oops".into()]),
+    );
+    host.deliver_job_event(id, PluginJobEvent::Exit(5));
+    host.deliver_job_event(
+        id,
+        PluginJobEvent::Output(JobStream::Stdout, vec!["late".into()]),
+    );
+    host.deliver_job_event(id, PluginJobEvent::Exit(6));
+    let check = host.exec(
+        "assert(_G.out == 'a,b' and _G.err == 'oops' and _G.code == 5)
+         assert(not _G.job:is_valid())",
+    );
+    assert!(check.is_none(), "{check:?}");
+}
+
+#[test]
+fn unloading_a_plugin_retires_only_its_jobs() {
+    let host = make_host();
+    load_plugin(
+        &host,
+        "watcher.lua",
+        "_G.watcher = rift.job.start{ cmd = 'tool' }",
+    );
+    let (watcher, _) = started_job(&host.drain_mutations());
+    load_plugin(&host, "other.lua", "_G.other = rift.job.shell('b')");
+    let (other, _) = started_job(&host.drain_mutations());
+    assert_eq!(job_count(&host, "watcher"), 1);
+    assert_eq!(job_count(&host, "other"), 1);
+    let check = host.exec(
+        "rift.plugin.unload('watcher')
+         assert(not _G.watcher:is_valid() and not _G.watcher:stop())
+         assert(_G.other:is_valid() and rift.job.list()[1] == _G.other)",
+    );
+    assert!(check.is_none(), "{check:?}");
+    let stopped: Vec<_> = host
+        .drain_mutations()
+        .into_iter()
+        .filter_map(|mutation| match mutation {
+            PluginMutation::StopJob(id) => Some(id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(stopped, [watcher]);
+    assert_ne!(watcher, other);
+    assert_eq!(job_count(&host, "other"), 1);
+    assert_eq!(listed_plugins(&host), ["other"]);
+}
+
+#[test]
+fn unloading_a_plugin_stops_its_one_shot_and_repeating_timers() {
+    let host = make_host();
+    load_plugin(
+        &host,
+        "ticker.lua",
+        "_G.once = rift.timer.start(100, function() _G.ran_once = true end)
+         _G.again = rift.timer.start(50, function() _G.ran_again = true end, { ['repeat'] = true })",
+    );
+    let check = host.exec(
+        "assert(rift.plugin.info('ticker').timers == 2)
+         rift.plugin.unload('ticker')
+         assert(not _G.once:is_valid() and not _G.again:is_valid())",
+    );
+    assert!(check.is_none(), "{check:?}");
+    host.fire_due_timers(crate::time::Instant::now() + 60_000 * MS);
+    let check = host.exec("assert(not _G.ran_once and not _G.ran_again)");
+    assert!(check.is_none(), "{check:?}");
+}
+
+#[test]
+fn plugin_info_and_unload_track_registration_ownership() {
+    use crate::annotations::value::Value;
+    use crate::plugin::{AnnotationActionCtx, AnnotationHoverCtx};
+
+    let host = host_with_text(&["text"]);
+    load_plugin(
+        &host,
+        "drop.lua",
+        r"
+        _G.hits = {}
+        local function record(name)
+            return function() table.insert(_G.hits, name) end
+        end
+        rift.event.on('EditorStart', record('event'))
+        rift.cmd.register('DropCmd', record('command'))
+        rift.action.register{ id = 'drop.act', run = record('action') }
+        rift.map.set('n', 'zq', 'drop.act')
+        rift.annotation.on_action('drop.kind', 'run', record('annotation'))
+        rift.annotation.on_enter('drop.kind', record('enter'))
+        rift.annotation.on_leave('drop.kind', record('leave'))
+        rift.annotation.register_kind('drop.kind', { description = 'drop defaults' })
+        rift.annotation.on_action('drop.kind', 'open', 'DropCmd')
+        rift.buf.kind_register('drop.buffer', {
+            on_close = record('close'), on_save = record('save'), on_action = record('buffer-action')
+        })
+        ",
+    );
+    let check = host.exec(
+        "local info = rift.plugin.info('drop')
+         assert(#info.handlers == 1 and info.handlers[1].event == 'EditorStart')
+         assert(#info.commands == 1 and info.commands[1] == 'DropCmd')
+         assert(#info.actions == 1 and info.actions[1] == 'drop.act')
+         assert(#info.keys == 1 and info.keys[1].mode == 'n' and info.keys[1].keys == 'zq')",
+    );
+    assert!(check.is_none(), "{check:?}");
+    let registrations = host.drain_mutations();
+    assert!(registrations.iter().any(|mutation| matches!(
+        mutation,
+        PluginMutation::RegisterAnnotationAction { kind, verb, command: Some(command), owner: Some(name) }
+            if kind == "drop.kind" && verb == "open" && command == "DropCmd" && name == "drop"
+    )));
+    assert!(registrations.iter().any(|mutation| matches!(
+        mutation,
+        PluginMutation::RegisterKindDefaults { kind, owner: Some(name), .. }
+            if kind == "drop.kind" && name == "drop"
+    )));
+
+    let action = AnnotationActionCtx {
+        annotation_id: 1,
+        kind: "drop.kind".into(),
+        verb: "run".into(),
+        payload: Value::Null,
+        params: Value::Null,
+        position: 0,
+        buffer: 1,
+    };
+    let hover = AnnotationHoverCtx {
+        annotation_id: 1,
+        kind: "drop.kind".into(),
+        payload: Value::Null,
+        position: 0,
+        buffer: 1,
+    };
+    let invoke = || {
+        assert!(host.dispatch_event(&EventPayload::EditorStart).is_empty());
+        [
+            host.execute_command("DropCmd", &[]),
+            host.execute_action("drop.act"),
+            host.invoke_annotation_action(&action),
+            host.invoke_annotation_hook(true, &hover),
+            host.invoke_annotation_hook(false, &hover),
+            host.invoke_buffer_close(1, "drop.buffer"),
+            host.invoke_buffer_save(1, "drop.buffer"),
+            host.invoke_buffer_action(1, "drop.buffer", "run"),
+        ]
+    };
+    assert_eq!(invoke(), [true; 8]);
+    let check = host.exec(
+        "assert(table.concat(_G.hits, ',') == 'event,command,action,annotation,enter,leave,close,save,buffer-action')
+         rift.plugin.unload('drop')
+         assert(not pcall(rift.plugin.info, 'drop'))
+         for _, map in ipairs(rift.map.list('n')) do assert(map.owner ~= 'drop') end",
+    );
+    assert!(check.is_none(), "{check:?}");
+    assert!(listed_plugins(&host).is_empty());
+    assert_eq!(invoke(), [false; 8]);
+    let check = host.exec("assert(#_G.hits == 9)");
+    assert!(check.is_none(), "{check:?}");
+    let mutations = host.drain_mutations();
+    assert!(mutations.iter().any(|mutation| matches!(
+        mutation,
+        PluginMutation::UnloadPlugin { owner } if owner == "drop"
+    )));
 }
