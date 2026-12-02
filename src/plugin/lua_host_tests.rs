@@ -2801,3 +2801,93 @@ end
 walk(getmetatable(rift).__index, "", 0)
 return table.concat(out, "\n")
 "#;
+
+fn notify_mutation(host: &LuaHost, code: &str) -> PluginMutation {
+    assert!(host.exec(code).is_none());
+    let mut mutations = host.drain_mutations();
+    assert_eq!(mutations.len(), 1);
+    mutations.remove(0)
+}
+
+#[test]
+fn notify_takes_the_message_first_and_prefixes_the_title() {
+    let host = make_host();
+    match notify_mutation(&host, "rift.notify('saved', 'warn', { title = 'git' })") {
+        PluginMutation::Notify { message, level } => {
+            assert_eq!(message, "git: saved");
+            assert_eq!(level, NotificationType::Warning);
+        }
+        other => panic!("expected Notify, got {other:?}"),
+    }
+    match notify_mutation(&host, "rift.notify('plain')") {
+        PluginMutation::Notify { level, .. } => assert_eq!(level, NotificationType::Info),
+        other => panic!("expected Notify, got {other:?}"),
+    }
+}
+
+#[test]
+fn notify_debug_goes_to_the_log_only() {
+    let host = make_host();
+    assert!(matches!(
+        notify_mutation(&host, "rift.notify('trace', 'debug')"),
+        PluginMutation::Log { .. }
+    ));
+}
+
+#[test]
+fn notify_rejects_unknown_levels_and_unsupported_options() {
+    let host = make_host();
+    for (code, needle) in [
+        ("rift.notify('x', 'loud')", "unknown level"),
+        (
+            "rift.notify('x', 'info', { timeout_ms = 10 })",
+            "timeout_ms",
+        ),
+        (
+            "rift.notify('x', 'info', { id = 'a' })",
+            "not supported yet",
+        ),
+    ] {
+        let error = host.exec(code).expect("must raise");
+        assert!(error.contains(needle), "{code}: {error}");
+    }
+    assert!(host.drain_mutations().is_empty());
+}
+
+fn header_methods(class: &str) -> Vec<String> {
+    let prefix = format!("function {class}:");
+    include_str!("../../types/rift.d.lua")
+        .lines()
+        .filter_map(|line| line.strip_prefix(prefix.as_str()))
+        .filter_map(|rest| rest.split('(').next())
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn header_methods_exist_on_the_live_handles() {
+    let host = make_host();
+    open_bufs(&host, &[1]);
+    for (class, create) in [
+        ("Buf", "rift.buf(1)"),
+        ("Timer", "rift.timer.start(1000, function() end)"),
+        ("Job", "rift.job.start{ cmd = 'x' }"),
+        ("Float", "rift.ui.float{ lines = { 'a' } }"),
+    ] {
+        let names = header_methods(class);
+        assert!(!names.is_empty(), "{class} declares no methods");
+        let list = names
+            .iter()
+            .map(|name| format!("'{name}'"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let code = format!(
+            "local handle = {create}
+             for _, name in ipairs({{ {list} }}) do
+               assert(handle[name] ~= nil, '{class}:' .. name .. ' is declared but missing')
+             end"
+        );
+        let error = host.exec(&code);
+        assert!(error.is_none(), "{class}: {error:?}");
+    }
+}
