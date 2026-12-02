@@ -59,7 +59,7 @@ fn register_api(lua: &Lua, api: &LuaTable, shared: &Shared) -> LuaResult<()> {
         "list",
         lua.create_function(|lua, prefix: Option<String>| {
             let rows = lua.create_table()?;
-            for (name, layer) in API {
+            for &(name, layer) in API.iter() {
                 if prefix
                     .as_deref()
                     .is_none_or(|prefix| name.starts_with(prefix))

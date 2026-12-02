@@ -408,7 +408,7 @@ impl LuaHost {
         let unavailable = lua.create_function(|_, _: LuaMultiValue| -> LuaResult<()> {
             Err(LuaError::RuntimeError("lsp feature not compiled in".into()))
         })?;
-        for (name, _) in crate::plugin::api_decl::API {
+        for &(name, _) in crate::plugin::api_decl::API.iter() {
             if let Some(name) = name.strip_prefix("lsp.") {
                 lsp.set(name, unavailable.clone())?;
             }

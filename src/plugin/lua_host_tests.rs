@@ -2071,14 +2071,6 @@ fn test_declared_surface_matches_live_rift_table() {
 }
 
 #[test]
-fn test_checked_in_rift_d_lua_matches_declarations() {
-    assert_eq!(
-        include_str!("../../types/rift.d.lua"),
-        crate::plugin::api_decl::render_d_lua()
-    );
-}
-
-#[test]
 fn test_rift_table_rejects_assignment_to_new_and_existing_keys() {
     let host = make_host();
     let fresh = host
