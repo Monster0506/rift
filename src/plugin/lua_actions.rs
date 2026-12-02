@@ -248,18 +248,42 @@ fn action_run(
     Ok(())
 }
 
-fn action_list(lua: &Lua, get_actions: &LuaFunction, prefix: Option<&str>) -> LuaResult<LuaTable> {
-    let rows = lua.create_table()?;
-    let wanted = |id: &str| prefix.is_none_or(|prefix| id.starts_with(prefix));
-    for row in get_actions
-        .call::<LuaTable>(())?
-        .sequence_values::<LuaTable>()
-    {
-        let row = row?;
-        if wanted(&row.get::<String>("id")?) {
+fn builtin_action_rows(lua: &Lua, rows: &LuaTable, wanted: &dyn Fn(&str) -> bool) -> LuaResult<()> {
+    for spec in crate::action::table::ACTIONS {
+        if !wanted(spec.id) {
+            continue;
+        }
+        let row = lua.create_table()?;
+        row.set("id", spec.id)?;
+        row.set(
+            "args",
+            lua.create_sequence_from(spec.args.iter().map(|arg| arg.name()))?,
+        )?;
+        row.set("operation", spec.op)?;
+        row.set("description", spec.doc)?;
+        rows.push(row)?;
+    }
+    for (kind, actions) in crate::action::table::KIND_ACTIONS {
+        for spec in *actions {
+            if !wanted(spec.id) {
+                continue;
+            }
+            let row = lua.create_table()?;
+            row.set("id", spec.id)?;
+            row.set("args", lua.create_table()?)?;
+            row.set("kind", *kind)?;
+            row.set("operation", spec.op)?;
+            row.set("description", spec.doc)?;
             rows.push(row)?;
         }
     }
+    Ok(())
+}
+
+fn action_list(lua: &Lua, prefix: Option<&str>) -> LuaResult<LuaTable> {
+    let rows = lua.create_table()?;
+    let wanted = |id: &str| prefix.is_none_or(|prefix| id.starts_with(prefix));
+    builtin_action_rows(lua, &rows, &wanted)?;
     let actions: LuaTable = lua.globals().get("_rift_actions")?;
     let mut ids = Vec::new();
     for pair in actions.pairs::<String, LuaTable>() {
@@ -494,7 +518,6 @@ fn register_map(
     shared: &Rc<RefCell<LuaSharedState>>,
     next_id: &Rc<Cell<u64>>,
 ) -> LuaResult<()> {
-    let flat_map: LuaFunction = api.get("map")?;
     let map = lua.create_table()?;
     let sh = Rc::clone(shared);
     let ids = Rc::clone(next_id);
@@ -513,14 +536,6 @@ fn register_map(
             map_del(lua, &sh, args)
         })?,
     )?;
-    let meta = lua.create_table()?;
-    meta.set(
-        "__call",
-        lua.create_function(move |_, (_, args): (LuaValue, LuaMultiValue)| {
-            flat_map.call::<()>(args)
-        })?,
-    )?;
-    map.set_metatable(Some(meta))?;
     api.set("map", map)?;
     Ok(())
 }
@@ -531,7 +546,6 @@ fn register_action(
     shared: &Rc<RefCell<LuaSharedState>>,
     next_id: &Rc<Cell<u64>>,
 ) -> LuaResult<()> {
-    let get_actions: LuaFunction = api.get("get_actions")?;
     let action = lua.create_table()?;
     let sh = Rc::clone(shared);
     action.set(
@@ -545,7 +559,7 @@ fn register_action(
     action.set(
         "list",
         lua.create_function(move |lua, prefix: Option<String>| {
-            action_list(lua, &get_actions, prefix.as_deref())
+            action_list(lua, prefix.as_deref())
         })?,
     )?;
     let sh = Rc::clone(shared);

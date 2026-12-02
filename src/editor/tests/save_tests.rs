@@ -274,26 +274,6 @@ fn forced_reload_drops_a_completed_image_load_after_new_edits() {
     assert!(editor.file_load_jobs.is_empty());
 }
 
-#[cfg(feature = "plugins")]
-#[test]
-fn lua_reload_cannot_overwrite_a_subsequent_insertion() {
-    let (_dir, path, _) = setup();
-    let mut editor = create_editor();
-    open(&mut editor, &path);
-    editor.plugin_host.mark_lua_used();
-    editor.update_lua_state();
-    let error = editor
-        .plugin_host
-        .lua_exec("rift.reload_buf(); rift.insert('UNSAVED_')");
-    assert!(error.is_none(), "{error:?}");
-    editor.apply_plugin_mutations();
-    settle(&mut editor);
-
-    assert_eq!(editor.active_document().buffer().to_string(), "UNSAVED_a");
-    assert!(editor.active_document().is_dirty());
-    assert!(editor.file_load_jobs.is_empty());
-}
-
 #[test]
 fn bug_wq_in_split_quits_editor() {
     let dir = tempfile::tempdir().unwrap();
@@ -458,16 +438,16 @@ mod save_pre {
         let buf = editor.active_document_id();
         lua(
             &editor,
-            "rift.on('BufSavePre', function(ev)
+            "rift.event.on('BufSavePre', function(ev)
                _G.resume = assert(ev.hold())
              end)
-             rift.on('BufSavePre', function(ev)
+             rift.event.on('BufSavePre', function(ev)
                _G.cancelled = ev.cancel()
              end)
-             rift.on('BufSavePre', function()
-               rift.append_lines({ 'hook edit' })
+             rift.event.on('BufSavePre', function()
+               rift.buf():append({ 'hook edit' })
              end)
-             rift.on('BufSavePost', function() _G.post = true end)",
+             rift.event.on('BufSavePost', function() _G.post = true end)",
         );
 
         editor.execute_command_line("wq");
@@ -493,14 +473,14 @@ mod save_pre {
         let (_dir, path, mut editor) = editable_file();
         lua(
             &editor,
-            "rift.on('BufSavePre', function(ev)
+            "rift.event.on('BufSavePre', function(ev)
                _G.pre = (_G.pre or 0) + 1
                _G.event = ev
                _G.resume = assert(ev.hold())
                assert(not _G.resume())
-               rift.append_lines({ 'pre hook' })
+               rift.buf():append({ 'pre hook' })
              end)
-             rift.on('BufSavePost', function()
+             rift.event.on('BufSavePost', function()
                _G.post = (_G.post or 0) + 1
              end)",
         );
@@ -514,7 +494,7 @@ mod save_pre {
         lua(
             &editor,
             "assert(not _G.event.cancel() and _G.event.hold() == nil)
-             rift.append_lines({ 'after hold' })
+             rift.buf():append({ 'after hold' })
              assert(_G.resume())
              assert(not _G.resume())",
         );
@@ -537,7 +517,7 @@ mod save_pre {
         let original = editor.active_document_id();
         lua(
             &editor,
-            "rift.on('BufSavePre', function(ev) _G.resume = assert(ev.hold()) end)",
+            "rift.event.on('BufSavePre', function(ev) _G.resume = assert(ev.hold()) end)",
         );
 
         type_text(&mut editor, "discarded");
@@ -566,7 +546,7 @@ mod save_pre {
         assert_ne!(editor.split_tree.focused_window_id(), original_window);
         lua(
             &editor,
-            "rift.on('BufSavePre', function(ev) _G.resume = assert(ev.hold()) end)",
+            "rift.event.on('BufSavePre', function(ev) _G.resume = assert(ev.hold()) end)",
         );
 
         type_text(&mut editor, "updated ");
@@ -588,7 +568,7 @@ mod save_pre {
         let (_dir, path, mut editor) = editable_file();
         lua(
             &editor,
-            "rift.on('BufSavePre', function(ev)
+            "rift.event.on('BufSavePre', function(ev)
                _G.previous_resume = _G.resume
                _G.resume = assert(ev.hold())
              end)",
@@ -606,58 +586,13 @@ mod save_pre {
     }
 
     #[test]
-    fn special_buffer_resumes_its_save_handler_but_cannot_resume_while_closing() {
-        let mut editor = create_editor();
-        editor.plugin_host.mark_lua_used();
-        lua(
-            &editor,
-            "rift.register_buffer_kind('held', {
-               on_save = function() _G.saved = (_G.saved or 0) + 1 end,
-               on_close = function() _G.resumed_during_close = _G.resume() end,
-             })
-             rift.on('BufSavePre', function(ev)
-               assert(ev.path == nil)
-               _G.resume = assert(ev.hold())
-             end)
-             rift.on('BufSavePost', function()
-               _G.post = (_G.post or 0) + 1
-             end)",
-        );
-        editor.apply_plugin_mutations();
-        editor.update_lua_state();
-        lua(
-            &editor,
-            "rift.create_buffer('held', { lines = { 'body' } })",
-        );
-        editor.apply_plugin_mutations();
-        let buf = editor.active_document_id();
-
-        editor.execute_command_line("w");
-        lua(
-            &editor,
-            "assert(_G.saved == nil and _G.post == nil and _G.resume())",
-        );
-        editor.apply_plugin_mutations();
-        lua(&editor, "assert(_G.saved == 1 and _G.post == 1)");
-
-        editor.execute_command_line("w");
-        editor.execute_command_line("bdelete!");
-
-        assert!(editor.document_manager.get_document(buf).is_none());
-        lua(
-            &editor,
-            "assert(_G.saved == 1 and _G.post == 1 and _G.resumed_during_close == false)",
-        );
-    }
-
-    #[test]
     fn unload_invalidates_even_a_queued_resume() {
         let (dir, path, mut editor) = editable_file();
         let plugin = dir.path().join("hold.lua");
         std::fs::write(
             &plugin,
             "_G.hold_owner = 'hold'
-             rift.on('BufSavePre', function(ev) _G.resume = assert(ev.hold()) end)",
+             rift.event.on('BufSavePre', function(ev) _G.resume = assert(ev.hold()) end)",
         )
         .unwrap();
         assert!(editor.plugin_host.lua_load_file(&plugin).is_none());
@@ -667,7 +602,7 @@ mod save_pre {
         lua(
             &editor,
             "assert(_G.resume())
-             rift.plugins.unload(_G.hold_owner)
+             rift.plugin.unload(_G.hold_owner)
              assert(not _G.resume())",
         );
         editor.apply_plugin_mutations();
@@ -683,12 +618,12 @@ mod save_pre {
         let (_dir, path, mut editor) = editable_file();
         lua(
             &editor,
-            "rift.on('BufSavePre', function(ev)
+            "rift.event.on('BufSavePre', function(ev)
                _G.resume = assert(ev.hold())
-               rift.append_lines({ 'hook edit' })
+               rift.buf():append({ 'hook edit' })
                error('failed pre-save hook')
              end)
-             rift.on('BufSavePost', function() _G.post = true end)",
+             rift.event.on('BufSavePost', function() _G.post = true end)",
         );
 
         editor.execute_command_line("w");
@@ -710,11 +645,11 @@ mod save_pre {
         let (_dir, path, mut editor) = editable_file();
         lua(
             &editor,
-            "rift.on('BufSavePre', function(ev)
+            "rift.event.on('BufSavePre', function(ev)
                _G.resume = assert(ev.hold())
-               rift.append_lines({ 'hook edit' })
+               rift.buf():append({ 'hook edit' })
              end)
-             rift.on('BufSavePost', function() _G.post = true end)",
+             rift.event.on('BufSavePost', function() _G.post = true end)",
         );
 
         editor.execute_command_line("w");
@@ -746,7 +681,7 @@ fn all_open_frontends_keep_dirty_buffers_when_opening_another_file() {
     use crate::action::{Action, EditorAction};
 
     let (_dir, a, b) = setup();
-    let frontends = if cfg!(feature = "plugins") { 3 } else { 2 };
+    let frontends = 2;
     for frontend in 0..frontends {
         let mut editor = create_editor();
         open(&mut editor, &a);
@@ -761,16 +696,7 @@ fn all_open_frontends_keep_dirty_buffers_when_opening_another_file() {
                     force: false,
                 }));
             }
-            1 => editor.execute_command_line(&format!(":e {path}")),
-            #[cfg(feature = "plugins")]
-            _ => {
-                editor
-                    .plugin_host
-                    .queue_mutation(PluginMutation::OpenFile { path, force: false });
-                editor.apply_plugin_mutations();
-            }
-            #[cfg(not(feature = "plugins"))]
-            _ => unreachable!(),
+            _ => editor.execute_command_line(&format!(":e {path}")),
         }
         settle(&mut editor);
         assert_eq!(editor.active_document().buffer().to_string(), "b");

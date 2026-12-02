@@ -83,18 +83,6 @@ fn f64_to_u64_saturates_at_the_top() {
 }
 
 #[test]
-fn f64_to_i64_truncates_and_saturates_both_ways() {
-    assert_eq!(f64_to_i64(2.9), 2);
-    assert_eq!(f64_to_i64(-2.9), -2);
-    assert_eq!(f64_to_i64(-0.5), 0);
-    assert_eq!(f64_to_i64(f64::NAN), 0);
-    assert_eq!(f64_to_i64(1e30), i64::MAX);
-    assert_eq!(f64_to_i64(-1e30), i64::MIN);
-    assert_eq!(f64_to_i64(-9_223_372_036_854_775_808.0), i64::MIN);
-    assert_eq!(f64_to_i64(f64::NEG_INFINITY), i64::MIN);
-}
-
-#[test]
 fn f64_to_usize_truncates_and_clamps_negatives() {
     assert_eq!(f64_to_usize(7.9), 7);
     assert_eq!(f64_to_usize(-3.0), 0);

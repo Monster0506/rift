@@ -8,23 +8,15 @@ pub(crate) struct HistoryAvailability {
     pub(crate) can_redo: bool,
 }
 
-/// A lightweight buffer entry for the `rift.get_buf_list()` snapshot.
 #[derive(Debug, Clone)]
 pub(crate) struct BufEntry {
     pub(crate) id: usize,
     pub(crate) name: String,
-    pub(crate) is_dirty: bool,
     pub(crate) is_current: bool,
-    /// Kind string: "file", "terminal", "directory", "undotree", "messages", etc.
-    pub(crate) kind: String,
-    /// Absolute path if the buffer has one.
     pub(crate) path: Option<String>,
-    /// Number of lines in the buffer.
-    pub(crate) line_count: usize,
     pub(crate) is_read_only: bool,
 }
 
-/// A read-only view of one annotation for the `rift.annotations` query snapshot.
 #[derive(Debug, Clone)]
 pub(crate) struct AnnotationView {
     pub(crate) id: u64,
@@ -94,6 +86,8 @@ pub(crate) struct WinEntry {
     pub(crate) options: crate::document::definitions::DocumentOptions,
 }
 
+pub(crate) type RingEntry = (String, &'static str);
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct SyncKeys {
     pub(crate) user_settings: Option<u64>,
@@ -102,6 +96,7 @@ pub(crate) struct SyncKeys {
     pub(crate) lsp_diagnostics: Option<u64>,
     pub(crate) lsp_clients: Option<u64>,
     pub(crate) buffer_vars: Option<u64>,
+    pub(crate) clipboard_ring: Option<u64>,
 }
 
 /// `normalized_uri` -> `(line, col, severity, message)`.
@@ -146,6 +141,7 @@ pub(crate) struct StateUpdate<'a> {
         >,
     >,
     pub(crate) user_settings: Option<crate::state::UserSettings>,
+    pub(crate) clipboard_ring: Option<Vec<RingEntry>>,
     #[cfg(feature = "treesitter")]
     pub(crate) syntax: Option<Vec<(u64, Option<crate::syntax::snapshot::BufferSyntax>)>>,
 }

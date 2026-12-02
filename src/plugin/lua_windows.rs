@@ -50,7 +50,7 @@ impl mlua::UserData for WinHandle {
                     let (row, _) = snap.buffer.char_to_row_byte_col(chars);
                     let col = chars - snap.buffer.line_col_position(row, 0);
                     let change = BufferChange::Cursor { row, col };
-                    let _ = change.apply(BufferTarget::Snapshot(
+                    change.apply(BufferTarget::Snapshot(
                         &mut snap.buffer,
                         snap.meta.edit_policy,
                     ));

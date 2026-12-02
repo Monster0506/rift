@@ -13,11 +13,11 @@ fn load_plugins_keeps_going_after_a_broken_plugin() {
     std::fs::write(second.path().join("also_broken.lua"), "error('boom')").unwrap();
     std::fs::write(
         second.path().join("good.lua"),
-        "rift.set_option('ghostcut', false)",
+        "rift.opt.set('ghostcut', false)",
     )
     .unwrap();
     let init_lua = config.path().join("init.lua");
-    std::fs::write(&init_lua, "rift.notify('info', 'init ran')").unwrap();
+    std::fs::write(&init_lua, "rift.notify('init ran', 'info')").unwrap();
 
     let errors = editor.load_plugins_from(
         &[first.path().to_path_buf(), second.path().to_path_buf()],

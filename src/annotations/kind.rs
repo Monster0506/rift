@@ -62,8 +62,6 @@ pub(crate) mod well_known {
     pub(in crate::annotations) const GIT_REBASE_STEP: &str = "git.rebase_step";
     pub(in crate::annotations) const GIT_GUTTER: &str = "git.gutter";
     pub(in crate::annotations) const BUFFER_ENTRY: &str = "buffer.entry";
-    #[cfg(feature = "plugins")]
-    pub(crate) const PLUGIN_HIGHLIGHT: &str = "plugin.highlight";
     pub(crate) const TEXT_COLOR: &str = "ui.color";
 }
 

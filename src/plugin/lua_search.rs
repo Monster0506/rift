@@ -9,7 +9,6 @@ pub(super) fn register(
     api: &LuaTable,
     shared: &Rc<RefCell<LuaSharedState>>,
 ) -> LuaResult<()> {
-    let flat: LuaFunction = api.get("search")?;
     let search = lua.create_table()?;
     let sh = Rc::clone(shared);
     search.set(
@@ -38,13 +37,5 @@ pub(super) fn register(
             },
         )?,
     )?;
-    let meta = lua.create_table()?;
-    meta.set(
-        "__call",
-        lua.create_function(move |_, (_, args): (LuaValue, LuaMultiValue)| {
-            flat.call::<LuaValue>(args)
-        })?,
-    )?;
-    search.set_metatable(Some(meta))?;
     api.set("search", search)
 }

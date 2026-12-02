@@ -43,7 +43,7 @@ fn set_pattern_raises_search_changed_for_plugins() {
     let mut editor = lua_editor("one needle\n");
     run_lua(
         &mut editor,
-        "rift.on('SearchChanged', function() _G.changes = (_G.changes or 0) + 1 end)
+        "rift.event.on('SearchChanged', function() _G.changes = (_G.changes or 0) + 1 end)
          rift.search.set_pattern('needle')
          rift.search.set_pattern('needle')",
     );

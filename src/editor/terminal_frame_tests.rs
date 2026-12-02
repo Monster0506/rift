@@ -389,7 +389,7 @@ fn poll_timeout_shrinks_to_the_next_plugin_timer() {
     let mut editor = editor();
     assert!(editor
         .plugin_host
-        .lua_exec("rift.timer(200, function() end)")
+        .lua_exec("rift.timer.start(200, function() end)")
         .is_none());
 
     editor.tick().unwrap();

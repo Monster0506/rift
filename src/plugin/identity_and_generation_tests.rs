@@ -59,9 +59,9 @@ fn host_generation_lifecycle_and_mutation_filtering() {
 
     // Active generation mutation is accepted
     assert!(host.queue_mutation_with_origin(
-        PluginMutation::InsertAtCursor {
-            buf: DocumentId::new(1),
-            text: "active".to_string(),
+        PluginMutation::Notify {
+            message: "active".to_string(),
+            level: crate::notification::NotificationType::Info,
         },
         gen,
     ));
@@ -73,9 +73,9 @@ fn host_generation_lifecycle_and_mutation_filtering() {
 
     // New mutation from retiring generation is rejected
     assert!(!host.queue_mutation_with_origin(
-        PluginMutation::InsertAtCursor {
-            buf: DocumentId::new(1),
-            text: "rejected".to_string(),
+        PluginMutation::Notify {
+            message: "rejected".to_string(),
+            level: crate::notification::NotificationType::Info,
         },
         gen,
     ));
@@ -104,7 +104,7 @@ fn discard_mutations_for_generation_explicitly() {
         },
         gen2,
     );
-    host.queue_mutation(PluginMutation::SwapWindows);
+    host.queue_mutation(PluginMutation::RequestRedraw);
 
     assert_eq!(host.queued_mutation_count(), 3);
     let discarded = host.discard_mutations_for_generation(gen1);
@@ -114,7 +114,7 @@ fn discard_mutations_for_generation_explicitly() {
     let drained: Vec<PluginMutation> = host.drain_mutations().collect();
     assert_eq!(drained.len(), 2);
     assert!(matches!(drained[0], PluginMutation::SaveBuffer { .. }));
-    assert!(matches!(drained[1], PluginMutation::SwapWindows));
+    assert!(matches!(drained[1], PluginMutation::RequestRedraw));
 }
 
 #[test]
@@ -123,8 +123,8 @@ fn retiring_generation_unregisters_handlers() {
     let pid = host.register_plugin("p");
     let gen = host.new_generation(pid);
 
-    host.register_command_with_generation("cmd", gen, |_| vec![PluginMutation::SwapWindows]);
-    host.register_action_with_generation("act", gen, || vec![PluginMutation::SwapWindows]);
+    host.register_command_with_generation("cmd", gen, |_| vec![PluginMutation::RequestRedraw]);
+    host.register_action_with_generation("act", gen, || vec![PluginMutation::RequestRedraw]);
 
     assert!(host.has_command("cmd"));
     assert!(host.execute_command("cmd", &[]));

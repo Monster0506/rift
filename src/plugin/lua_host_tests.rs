@@ -26,17 +26,6 @@ fn buf_1(update: BufUpdate) -> Option<Vec<(u64, BufUpdate)>> {
     Some(vec![(1, update)])
 }
 
-fn set_annotations(host: &LuaHost, views: Vec<AnnotationView>, next_id: u64) {
-    host.update_state(StateUpdate {
-        buf_id: 1,
-        bufs: buf_1(BufUpdate {
-            annotations: Some(BufAnnotations { views, next_id }),
-            ..Default::default()
-        }),
-        ..Default::default()
-    });
-}
-
 fn open_bufs(host: &LuaHost, ids: &[u64]) {
     host.update_state(StateUpdate {
         buf_id: 1,
@@ -61,7 +50,7 @@ fn test_new_succeeds() {
 #[test]
 fn test_set_option_queues_mutation_with_string_value() {
     let host = make_host();
-    assert!(host.exec("rift.set_option('ghostcut', true)").is_none());
+    assert!(host.exec("rift.opt.set('ghostcut', true)").is_none());
     let mutations = host.drain_mutations();
     assert_eq!(mutations.len(), 1);
     match &mutations[0] {
@@ -95,8 +84,8 @@ fn test_get_option_reads_document_local_setting_via_alias() {
     });
     assert!(host
         .exec(
-            "rift.notify('info', type(rift.get_option('tab_width')) \
-             .. ':' .. tostring(rift.get_option('tab_width')))"
+            "rift.notify(type(rift.opt.get('tab_width')) \
+             .. ':' .. tostring(rift.opt.get('tab_width')), 'info')"
         )
         .is_none());
     let mutations = host.drain_mutations();
@@ -120,7 +109,7 @@ fn test_get_option_falls_back_to_global_setting() {
         ..Default::default()
     });
     assert!(host
-        .exec("rift.notify('info', tostring(rift.get_option('clipboard.size')))")
+        .exec("rift.notify(tostring(rift.opt.get('clipboard.size')), 'info')")
         .is_none());
     let mutations = host.drain_mutations();
     match &mutations[0] {
@@ -130,17 +119,9 @@ fn test_get_option_falls_back_to_global_setting() {
 }
 
 #[test]
-fn test_get_option_unknown_name_returns_nil() {
-    let host = make_host();
-    assert!(host
-        .exec("assert(rift.get_option('not_a_real_setting') == nil)")
-        .is_none());
-}
-
-#[test]
 fn test_notify_queues_mutation() {
     let host = make_host();
-    assert!(host.exec("rift.notify('info', 'hello')").is_none());
+    assert!(host.exec("rift.notify('hello', 'info')").is_none());
     let mutations = host.drain_mutations();
     assert_eq!(mutations.len(), 1);
     match &mutations[0] {
@@ -186,7 +167,7 @@ fn test_runaway_handler_cannot_remove_the_budget_hook() {
         &host,
         "runaway.lua",
         r"
-        rift.on('TextChanged', function(_ev)
+        rift.event.on('TextChanged', function(_ev)
             pcall(function() debug.sethook() end)
             while true do end
         end)
@@ -216,21 +197,6 @@ fn test_fs_read_works_with_restricted_stdlib() {
     assert!(check.is_none(), "assertion failed: {check:?}");
 }
 
-#[test]
-fn test_require_finds_module_on_added_package_path() {
-    let dir = tempfile::tempdir().expect("tempdir failed");
-    let lib = dir.path().join("it's]]lib");
-    std::fs::create_dir(&lib).expect("mkdir failed");
-    std::fs::write(lib.join("isolation_mod.lua"), "return { answer = 42 }").expect("write failed");
-    let host = make_host();
-    let lib = lib.to_string_lossy().replace('\\', "/");
-    let check = host.exec(&format!(
-        "rift.add_package_path({lib:?})
-         assert(require('isolation_mod').answer == 42)"
-    ));
-    assert!(check.is_none(), "assertion failed: {check:?}");
-}
-
 fn notified_messages(host: &LuaHost) -> Vec<String> {
     host.drain_mutations()
         .into_iter()
@@ -251,7 +217,7 @@ fn test_plugins_keep_their_own_globals() {
             &format!(
                 "M = {{ name = '{name}' }}
                  function setup() return M.name end
-                 rift.register_command('{name}check', function() rift.notify('info', setup()) end)"
+                 rift.cmd.register('{name}check', function() rift.notify(setup(), 'info') end)"
             ),
         );
     }
@@ -267,9 +233,9 @@ fn test_handler_reads_its_plugin_global_later() {
         &host,
         "counter.lua",
         "count = 0
-         rift.on('EditorStart', function(_ev)
+         rift.event.on('EditorStart', function(_ev)
              count = count + 1
-             rift.notify('info', tostring(count))
+             rift.notify(tostring(count), 'info')
          end)",
     );
     assert!(host.dispatch_event(&EventPayload::EditorStart).is_empty());
@@ -296,8 +262,8 @@ fn test_plugin_sees_its_own_file_name() {
     std::fs::write(
         &path,
         "local loaded_as = _rift_current_plugin_file
-         rift.register_command('whoami', function()
-             rift.notify('info', loaded_as .. '|' .. _rift_current_plugin_file)
+         rift.cmd.register('whoami', function()
+             rift.notify(loaded_as .. '|' .. _rift_current_plugin_file, 'info')
          end)",
     )
     .expect("write failed");
@@ -305,179 +271,6 @@ fn test_plugin_sees_its_own_file_name() {
     assert!(host.execute_command("whoami", &[]));
     let name = path.to_string_lossy().replace('\\', "/");
     assert_eq!(notified_messages(&host), [format!("{name}|{name}")]);
-}
-
-#[test]
-fn test_module_required_during_load_sees_the_loading_file() {
-    let host = make_host();
-    let dir = tempfile::tempdir().expect("tempdir failed");
-    std::fs::write(
-        dir.path().join("whereami.lua"),
-        "return _rift_current_plugin_file",
-    )
-    .expect("write failed");
-    let path = dir.path().join("loader.lua");
-    let lib = dir.path().to_string_lossy().replace('\\', "/");
-    std::fs::write(
-        &path,
-        format!(
-            "rift.add_package_path({lib:?})
-             rift.notify('info', require('whereami'))"
-        ),
-    )
-    .expect("write failed");
-    assert!(host.load_file(&path).is_none());
-    let name = path.to_string_lossy().replace('\\', "/");
-    assert_eq!(notified_messages(&host), [name]);
-}
-
-#[test]
-fn test_annotations_add_queues_mutation() {
-    let host = make_host();
-    assert!(host
-        .exec(
-            r#"rift.annotations.add{ kind="ui.checkbox", line=3, payload={checked=false},
-                actions={ {verb="toggle", default=true} } }"#
-        )
-        .is_none());
-    let mutations = host.drain_mutations();
-    assert_eq!(mutations.len(), 1);
-    match &mutations[0] {
-        PluginMutation::AddAnnotation {
-            kind,
-            anchor,
-            payload,
-            actions,
-            ..
-        } => {
-            assert_eq!(kind, "ui.checkbox");
-            assert_eq!(*anchor, crate::plugin::AnnotationAnchorSpec::Line(3));
-            assert_eq!(
-                payload.get("checked"),
-                Some(&crate::annotations::value::Value::Bool(false))
-            );
-            assert_eq!(actions, &vec![("toggle".to_string(), true)]);
-        }
-        _ => panic!("expected AddAnnotation"),
-    }
-}
-
-#[test]
-fn test_annotations_add_returns_preclaimed_id() {
-    let host = make_host();
-    set_annotations(&host, vec![], 7);
-    assert!(host
-        .exec(
-            r#"
-            _G.id1 = rift.annotations.add{ kind = "md.x", point = 0 }
-            _G.id2 = rift.annotations.add{ kind = "md.y", point = 1 }
-        "#
-        )
-        .is_none());
-    assert!(host.exec("assert(_G.id1 == 7, 'first id')").is_none());
-    assert!(host.exec("assert(_G.id2 == 8, 'second id')").is_none());
-    let muts = host.drain_mutations();
-    assert!(matches!(
-        &muts[0],
-        PluginMutation::AddAnnotation { id: 7, .. }
-    ));
-    assert!(matches!(
-        &muts[1],
-        PluginMutation::AddAnnotation { id: 8, .. }
-    ));
-}
-
-#[test]
-fn test_annotations_query_reads_snapshot() {
-    let host = make_host();
-    let mut payload = crate::annotations::value::Value::map();
-    payload.set("checked", crate::annotations::value::Value::Bool(true));
-    set_annotations(
-        &host,
-        vec![
-            AnnotationView {
-                id: 1,
-                kind: "ui.checkbox".into(),
-                owner: "plugin",
-                plugin: None,
-                namespace: None,
-                anchor: "range",
-                start: 2,
-                end: 5,
-                payload,
-                visible: true,
-                interactive: true,
-            },
-            AnnotationView {
-                id: 2,
-                kind: "md.link".into(),
-                owner: "plugin",
-                plugin: None,
-                namespace: None,
-                anchor: "point",
-                start: 10,
-                end: 10,
-                payload: crate::annotations::value::Value::Null,
-                visible: true,
-                interactive: false,
-            },
-        ],
-        3,
-    );
-    assert!(host
-        .exec(
-            r#"
-            local a = rift.annotations.get(1)
-            assert(a and a.kind == "ui.checkbox", "get by id")
-            assert(a.owner == "plugin", "owner tag round-trips")
-            assert(a.payload.checked == true, "payload round-trips")
-            assert(a.start == 2 and a["end"] == 5, "range offsets")
-            assert(rift.annotations.get(99) == nil, "missing id -> nil")
-            assert(#rift.annotations.at(3) == 1, "covered by range")
-            assert(#rift.annotations.at(7) == 0, "uncovered offset")
-            assert(#rift.annotations.at(10) == 1, "point at offset")
-            assert(#rift.annotations.in_range(0, 6) == 1, "range overlap")
-            assert(#rift.annotations.in_range(0, 20) == 2, "both in range")
-            assert(#rift.annotations.by_kind("md.") == 1, "by kind prefix")
-            assert(#rift.annotations.by_kind("ui.") == 1, "other prefix")
-        "#
-        )
-        .is_none());
-}
-
-#[test]
-fn test_annotations_update_queues_mutation() {
-    let host = make_host();
-    assert!(host
-        .exec(r"rift.annotations.update(5, { visible = false, payload = { n = 1 } })")
-        .is_none());
-    let muts = host.drain_mutations();
-    assert_eq!(muts.len(), 1);
-    match &muts[0] {
-        PluginMutation::UpdateAnnotation {
-            id,
-            payload,
-            visible,
-            ..
-        } => {
-            assert_eq!(*id, 5);
-            assert_eq!(*visible, Some(false));
-            assert!(payload.is_some());
-        }
-        _ => panic!("expected UpdateAnnotation"),
-    }
-}
-
-#[test]
-fn test_annotations_clear_queues_mutation() {
-    let host = make_host();
-    assert!(host.exec(r#"rift.annotations.clear("md.")"#).is_none());
-    let mutations = host.drain_mutations();
-    assert_eq!(mutations.len(), 1);
-    match &mutations[0] {
-        PluginMutation::ClearAnnotations { kind_prefix, .. } => assert_eq!(kind_prefix, "md."),
-        _ => panic!("expected ClearAnnotations"),
-    }
 }
 
 fn annotation_view(
@@ -522,39 +315,6 @@ local function raises(fn, needle)
     assert(tostring(err):find(needle, 1, true), tostring(err))
 end
 ";
-
-#[test]
-fn test_flat_annotations_add_records_the_calling_plugin() {
-    let host = annotated_host(&["text"], vec![]);
-    load_plugin(
-        &host,
-        "alpha.lua",
-        "rift.annotations.add{ kind = 'md.a', point = 0 }",
-    );
-    assert!(host
-        .exec("rift.annotations.add{ kind = 'md.b', point = 0 }")
-        .is_none());
-    let owners: Vec<_> = host
-        .drain_mutations()
-        .into_iter()
-        .filter_map(|m| match m {
-            PluginMutation::AddAnnotation {
-                owner, namespace, ..
-            } => Some((owner, namespace)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        owners,
-        [
-            (
-                crate::annotations::AnnotationOwner::Plugin("alpha".into()),
-                None
-            ),
-            (crate::annotations::AnnotationOwner::User, None),
-        ]
-    );
-}
 
 #[test]
 fn test_buf_annotate_claims_ids_and_converts_byte_positions() {
@@ -1108,7 +868,7 @@ fn test_annotations_on_action_registers_and_invokes() {
         .exec(
             r#"
             _G.ran_verb = nil
-            rift.annotations.on_action("test.runnable", "run", function(ctx)
+            rift.annotation.on_action("test.runnable", "run", function(ctx)
                 _G.ran_verb = ctx.verb
                 _G.ran_cmd = ctx.payload.cmd
                 _G.ran_param = ctx.params.scope
@@ -1156,7 +916,7 @@ fn test_annotations_register_kind_queues_mutation() {
     let host = make_host();
     assert!(host
         .exec(
-            r#"rift.annotations.register_kind("vcs.hunk", {
+            r#"rift.annotation.register_kind("vcs.hunk", {
                 face = "diff.added",
                 style = { underline = true },
                 description = "a staged hunk",
@@ -1190,11 +950,11 @@ fn test_annotations_enter_leave_hooks_invoke() {
             r#"
             _G.entered = nil
             _G.left = nil
-            rift.annotations.on_enter("ui.link", function(ctx)
+            rift.annotation.on_enter("ui.link", function(ctx)
                 _G.entered = ctx.annotation_id
                 _G.entered_href = ctx.payload.href
             end)
-            rift.annotations.on_leave("ui.link", function(ctx)
+            rift.annotation.on_leave("ui.link", function(ctx)
                 _G.left = ctx.annotation_id
             end)
         "#
@@ -1228,37 +988,6 @@ fn test_annotations_enter_leave_hooks_invoke() {
         buffer: 1,
     };
     assert!(!host.invoke_annotation_hook(true, &other));
-}
-
-#[test]
-fn test_append_lines_queues_mutation() {
-    let host = make_host();
-    assert!(host.exec("rift.append_lines({'line1', 'line2'})").is_none());
-    let mutations = host.drain_mutations();
-    assert_eq!(mutations.len(), 1);
-    match &mutations[0] {
-        PluginMutation::AppendLines { lines, .. } => {
-            assert_eq!(lines, &vec!["line1".to_string(), "line2".to_string()]);
-        }
-        _ => panic!("expected AppendLines"),
-    }
-}
-
-#[test]
-fn test_open_float_queues_mutation() {
-    let host = make_host();
-    assert!(host
-        .exec("rift.open_float('My Float', {'line a', 'line b'})")
-        .is_none());
-    let mutations = host.drain_mutations();
-    assert_eq!(mutations.len(), 1);
-    match &mutations[0] {
-        PluginMutation::OpenFloat(f) => {
-            assert_eq!(f.title(), "My Float");
-            assert_eq!(f.lines(), ["line a", "line b"]);
-        }
-        _ => panic!("expected OpenFloat"),
-    }
 }
 
 #[test]
@@ -1343,19 +1072,10 @@ fn test_ui_float_rejects_unsupported_and_invalid_options() {
 }
 
 #[test]
-fn test_close_float_queues_mutation() {
-    let host = make_host();
-    assert!(host.exec("rift.close_float()").is_none());
-    let mutations = host.drain_mutations();
-    assert_eq!(mutations.len(), 1);
-    assert!(matches!(mutations[0], PluginMutation::CloseFloat));
-}
-
-#[test]
 fn test_on_and_dispatch_event() {
     let host = make_host();
     assert!(host
-        .exec("rift.on('EditorStart', function(_ev) rift.notify('info', 'started') end)")
+        .exec("rift.event.on('EditorStart', function(_ev) rift.notify('started', 'info') end)")
         .is_none());
     let errors = host.dispatch_event(&EventPayload::EditorStart);
     assert!(errors.is_empty(), "unexpected errors: {errors:?}");
@@ -1376,8 +1096,8 @@ fn test_get_lines_returns_correct_lines() {
         mode: "normal",
         ..Default::default()
     });
-    assert!(host.exec("_lines = rift.get_lines(1, -1)").is_none());
-    assert!(host.exec("rift.notify('info', _lines[2])").is_none());
+    assert!(host.exec("_lines = rift.buf():lines(1, -1)").is_none());
+    assert!(host.exec("rift.notify(_lines[2], 'info')").is_none());
     let mutations = host.drain_mutations();
     match &mutations[0] {
         PluginMutation::Notify { message, .. } => assert_eq!(message, "beta"),
@@ -1396,115 +1116,12 @@ fn get_lines_reads_a_resent_buffer_with_an_equal_revision() {
     };
     host.update_state(update(&["old"]));
     assert!(host
-        .exec("assert(rift.get_lines(1, 1)[1] == 'old')")
+        .exec("assert(rift.buf():lines(1, 1)[1] == 'old')")
         .is_none());
 
     host.update_state(update(&["new"]));
-    let err = host.exec("assert(rift.get_lines(1, 1)[1] == 'new', rift.get_lines(1, 1)[1])");
+    let err = host.exec("assert(rift.buf():lines(1, 1)[1] == 'new', rift.buf():lines(1, 1)[1])");
     assert!(err.is_none(), "{err:?}");
-}
-
-fn count_lines_returned(call: &str) -> i64 {
-    let host = make_host();
-    host.update_state(StateUpdate {
-        buf_id: 1,
-        bufs: buf_1(text_update(&["alpha", "beta", "gamma"])),
-        mode: "normal",
-        ..Default::default()
-    });
-    assert!(host
-        .exec(&format!("_n = #rift.get_lines({call})"))
-        .is_none());
-    assert!(host.exec("rift.notify('info', tostring(_n))").is_none());
-    match &host.drain_mutations()[0] {
-        PluginMutation::Notify { message, .. } => message.parse().unwrap(),
-        _ => panic!("expected Notify"),
-    }
-}
-
-#[test]
-fn get_lines_inverted_range_returns_empty() {
-    assert_eq!(count_lines_returned("3, 1"), 0);
-}
-
-#[test]
-fn get_lines_start_past_end_returns_empty() {
-    assert_eq!(count_lines_returned("10, 20"), 0);
-    assert_eq!(count_lines_returned("4, -1"), 0);
-}
-
-#[test]
-fn get_lines_min_integer_start_does_not_overflow() {
-    assert_eq!(count_lines_returned("math.mininteger, -1"), 3);
-}
-
-#[test]
-fn test_line_count_and_find_materialize_from_deferred_source() {
-    let host = make_host();
-    host.update_state(StateUpdate {
-        buf_id: 1,
-        bufs: buf_1(text_update(&["needle here", "no match", "another needle"])),
-        mode: "normal",
-        ..Default::default()
-    });
-    assert!(host
-        .exec("rift.notify('info', tostring(rift.get_line_count()))")
-        .is_none());
-    assert!(host
-        .exec("rift.notify('info', tostring(#rift.search('needle')))")
-        .is_none());
-    let mutations = host.drain_mutations();
-    match &mutations[0] {
-        PluginMutation::Notify { message, .. } => assert_eq!(message, "3"),
-        _ => panic!("expected line count 3"),
-    }
-    match &mutations[1] {
-        PluginMutation::Notify { message, .. } => assert_eq!(message, "2"),
-        _ => panic!("expected 2 needle matches"),
-    }
-}
-
-#[test]
-fn test_get_cursor_returns_1indexed_row() {
-    let host = make_host();
-    host.update_state(StateUpdate {
-        buf_id: 1,
-        bufs: buf_1(BufUpdate {
-            meta: Some(BufMeta {
-                cursor: (4, 2),
-                ..Default::default()
-            }),
-            ..Default::default()
-        }),
-        mode: "normal",
-        ..Default::default()
-    });
-    assert!(host
-        .exec("local r, c = rift.get_cursor(); rift.notify('info', tostring(r))")
-        .is_none());
-    let mutations = host.drain_mutations();
-    match &mutations[0] {
-        PluginMutation::Notify { message, .. } => assert_eq!(message, "5"),
-        _ => panic!("expected Notify"),
-    }
-}
-
-#[test]
-fn test_current_buf_returns_id() {
-    let host = make_host();
-    host.update_state(StateUpdate {
-        buf_id: 42,
-        mode: "normal",
-        ..Default::default()
-    });
-    assert!(host
-        .exec("rift.notify('info', tostring(rift.current_buf()))")
-        .is_none());
-    let mutations = host.drain_mutations();
-    match &mutations[0] {
-        PluginMutation::Notify { message, .. } => assert_eq!(message, "buf:42"),
-        _ => panic!("expected Notify"),
-    }
 }
 
 #[test]
@@ -1526,7 +1143,7 @@ fn test_load_dir_loads_lua_file() {
     let dir = tempfile::tempdir().expect("tempdir failed");
     let plugin_path = dir.path().join("test_plugin.lua");
     let mut f = std::fs::File::create(&plugin_path).expect("create failed");
-    writeln!(f, "rift.notify('info', 'plugin loaded')").expect("write failed");
+    writeln!(f, "rift.notify('plugin loaded', 'info')").expect("write failed");
     drop(f);
 
     let host = make_host();
@@ -1546,7 +1163,7 @@ fn test_error_in_handler_returned_from_dispatch() {
     load_plugin(
         &host,
         "failing.lua",
-        "rift.on('EditorStart', function(_ev) error('handler error') end)",
+        "rift.event.on('EditorStart', function(_ev) error('handler error') end)",
     );
     let errors = host.dispatch_event(&EventPayload::EditorStart);
     assert_eq!(errors.len(), 1, "expected one error from bad handler");
@@ -1559,35 +1176,25 @@ fn test_error_in_handler_returned_from_dispatch() {
 }
 
 #[test]
-fn test_insert_queues_mutation() {
-    let host = make_host();
-    assert!(host.exec("rift.insert('hello')").is_none());
-    let mutations = host.drain_mutations();
-    assert_eq!(mutations.len(), 1);
-    match &mutations[0] {
-        PluginMutation::InsertAtCursor { text, .. } => assert_eq!(text, "hello"),
-        _ => panic!("expected InsertAtCursor"),
-    }
-}
-
-#[test]
 fn test_get_tab_width_default() {
     let host = make_host();
-    assert!(host.exec("assert(rift.get_tab_width() == 4)").is_none());
+    assert!(host
+        .exec("assert(rift.opt.get('tab_width') == 4)")
+        .is_none());
 }
 
 #[test]
 fn test_get_expand_tabs_default() {
     let host = make_host();
     assert!(host
-        .exec("assert(rift.get_expand_tabs() == true)")
+        .exec("assert(rift.opt.get('expand_tab') == true)")
         .is_none());
 }
 
 #[test]
 fn test_get_mode_default() {
     let host = make_host();
-    assert!(host.exec("assert(rift.get_mode() == 'normal')").is_none());
+    assert!(host.exec("assert(rift.mode.get() == 'normal')").is_none());
 }
 
 // --- Ownership tracking tests ---
@@ -1601,7 +1208,7 @@ fn test_load_file_sets_current_plugin_during_exec() {
     // During load, current_plugin should be the file path; capture it via notify.
     writeln!(
         f,
-        "rift.on('EditorStart', function(_) rift.notify('info', 'handler') end)"
+        "rift.event.on('EditorStart', function(_) rift.notify('handler', 'info') end)"
     )
     .unwrap();
     drop(f);
@@ -1629,7 +1236,7 @@ fn test_on_handler_tagged_with_plugin() {
     let dir = tempfile::tempdir().expect("tempdir failed");
     let path = dir.path().join("tagging.lua");
     let mut f = std::fs::File::create(&path).expect("create failed");
-    writeln!(f, "rift.on('EditorStart', function(_) end)").unwrap();
+    writeln!(f, "rift.event.on('EditorStart', function(_) end)").unwrap();
     drop(f);
 
     let host = make_host();
@@ -1647,104 +1254,12 @@ fn test_on_handler_tagged_with_plugin() {
 }
 
 #[test]
-fn test_register_command_tagged_with_plugin() {
-    use std::io::Write;
-    let dir = tempfile::tempdir().expect("tempdir failed");
-    let path = dir.path().join("cmdplugin.lua");
-    let mut f = std::fs::File::create(&path).expect("create failed");
-    writeln!(
-        f,
-        "rift.register_command('MyCmd', function() end, 'does stuff')"
-    )
-    .unwrap();
-    drop(f);
-
-    let host = make_host();
-    host.load_file(&path);
-
-    let check = host.exec(
-        r#"
-        local entry = _rift_commands["MyCmd"]
-        assert(entry ~= nil, "command not registered")
-        assert(entry.plugin ~= nil, "command missing plugin field")
-    "#,
-    );
-    assert!(check.is_none(), "assertion failed: {check:?}");
-}
-
-#[test]
-fn test_register_action_tagged_with_plugin() {
-    use std::io::Write;
-    let dir = tempfile::tempdir().expect("tempdir failed");
-    let path = dir.path().join("actplugin.lua");
-    let mut f = std::fs::File::create(&path).expect("create failed");
-    writeln!(f, "rift.register_action('my:action', function() end)").unwrap();
-    drop(f);
-
-    let host = make_host();
-    host.load_file(&path);
-
-    let check = host.exec(
-        r#"
-        local entry = _rift_actions["my:action"]
-        assert(type(entry) == "table", "action should be table, got " .. type(entry))
-        assert(type(entry.fn) == "function", "action.fn should be function")
-        assert(entry.plugin ~= nil, "action missing plugin field")
-    "#,
-    );
-    assert!(check.is_none(), "assertion failed: {check:?}");
-}
-
-#[test]
-fn test_execute_action_still_works_after_ownership_change() {
-    let host = make_host();
-    // register_action stores {fn, plugin}; execute_action unwraps it.
-    assert!(host
-        .exec("rift.register_action('ping', function() rift.notify('info', 'pong') end)")
-        .is_none());
-    let found = host.execute_action("ping");
-    assert!(found, "execute_action returned false");
-    let mutations = host.drain_mutations();
-    assert_eq!(mutations.len(), 1);
-    match &mutations[0] {
-        PluginMutation::Notify { message, .. } => assert_eq!(message, "pong"),
-        _ => panic!("expected Notify"),
-    }
-}
-
-#[test]
-fn test_map_keymap_tracked_in_plugin_keymaps() {
-    use std::io::Write;
-    let dir = tempfile::tempdir().expect("tempdir failed");
-    let path = dir.path().join("mapplugin.lua");
-    let mut f = std::fs::File::create(&path).expect("create failed");
-    writeln!(f, "rift.map('n', '<leader>x', 'editor:save')").unwrap();
-    drop(f);
-
-    let host = make_host();
-    host.load_file(&path);
-
-    let check = host.exec(
-        r#"
-        local found = false
-        for name, keys in pairs(_rift_plugin_keymaps) do
-            for _, k in ipairs(keys) do
-                if k.mode == "n" and k.keys == "<leader>x" then found = true end
-            end
-        end
-        assert(found, "keymap not recorded in _rift_plugin_keymaps")
-    "#,
-    );
-    assert!(check.is_none(), "assertion failed: {check:?}");
-}
-
-#[test]
 fn test_plugins_list_returns_loaded_plugin_names() {
     use std::io::Write;
     let dir = tempfile::tempdir().expect("tempdir failed");
     let path = dir.path().join("listed.lua");
     let mut f = std::fs::File::create(&path).expect("create failed");
-    writeln!(f, "rift.on('EditorStart', function(_) end)").unwrap();
+    writeln!(f, "rift.event.on('EditorStart', function(_) end)").unwrap();
     drop(f);
 
     let host = make_host();
@@ -1752,199 +1267,11 @@ fn test_plugins_list_returns_loaded_plugin_names() {
 
     let check = host.exec(
         r#"
-        local list = rift.plugins.list()
+        local list = rift.plugin.list()
         assert(#list >= 1, "expected at least one plugin in list")
     "#,
     );
     assert!(check.is_none(), "assertion failed: {check:?}");
-}
-
-#[test]
-fn test_plugins_info_returns_correct_counts() {
-    use std::io::Write;
-    let dir = tempfile::tempdir().expect("tempdir failed");
-    let path = dir.path().join("infoplugin.lua");
-    let mut f = std::fs::File::create(&path).expect("create failed");
-    writeln!(f, "rift.on('EditorStart', function(_) end)").unwrap();
-    writeln!(f, "rift.register_command('InfoCmd', function() end)").unwrap();
-    writeln!(f, "rift.register_action('info:act', function() end)").unwrap();
-    writeln!(f, "rift.map('n', 'zi', 'editor:save')").unwrap();
-    drop(f);
-
-    let host = make_host();
-    host.load_file(&path);
-
-    // Get the plugin name (the file path) from the list, then check info.
-    let check = host.exec(
-        r#"
-        local names = rift.plugins.list()
-        assert(#names == 1, "expected exactly one plugin")
-        local info = rift.plugins.info(names[1])
-        assert(#info.handlers == 1, "expected 1 handler, got " .. #info.handlers)
-        assert(#info.commands == 1, "expected 1 command, got " .. #info.commands)
-        assert(#info.actions  == 1, "expected 1 action, got " .. #info.actions)
-        assert(#info.keys     == 1, "expected 1 keymap, got " .. #info.keys)
-    "#,
-    );
-    assert!(check.is_none(), "assertion failed: {check:?}");
-}
-
-#[test]
-fn test_plugins_unload_removes_all_registrations() {
-    let dir = tempfile::tempdir().expect("tempdir failed");
-    let path = dir.path().join("unloadme.lua");
-    std::fs::write(
-        &path,
-        r#"
-        local function notify(message)
-            return function() rift.notify("info", message) end
-        end
-        rift.on("EditorStart", notify("event"))
-        rift.register_command("DropCmd", notify("command"))
-        rift.register_action("drop:act", notify("action"))
-        rift.map("n", "zq", "editor:save")
-        rift.annotations.on_action("drop.kind", "run", notify("annotation"))
-        rift.annotations.on_enter("drop.kind", notify("enter"))
-        rift.annotations.on_leave("drop.kind", notify("leave"))
-        rift.register_buffer_kind("drop.buffer", {
-            on_close = notify("close"),
-            on_save = notify("save"),
-            on_action = notify("buffer-action"),
-        })
-        rift.highlight.add("drop", {1, 0, 1, 1}, {underline = true}, {buf = 1})
-        rift.highlight.add("drop", {1, 0, 1, 1}, {underline = true}, {buf = 2})
-        rift.highlight.add("drop.extra", {1, 0, 1, 1}, {underline = true})
-        rift.annotations.register_kind("drop.kind", {description = "drop defaults"})
-        rift.annotations.bind_command("drop.kind", "open", "DropCmd")
-        "#,
-    )
-    .expect("write failed");
-    let owner = path.file_stem().unwrap().to_string_lossy().into_owned();
-    let host = make_host();
-    open_bufs(&host, &[1, 2]);
-    let error = host.load_file(&path);
-    assert!(error.is_none(), "load error: {error:?}");
-    let registrations = host.drain_mutations();
-    assert!(registrations.iter().any(|mutation| matches!(
-        mutation,
-        PluginMutation::RegisterAnnotationAction { kind, verb, command: Some(command), owner: Some(name) }
-            if kind == "drop.kind" && verb == "open" && command == "DropCmd" && name == &owner
-    )));
-    assert!(registrations.iter().any(|mutation| matches!(
-        mutation,
-        PluginMutation::RegisterKindDefaults { kind, owner: Some(name), .. }
-            if kind == "drop.kind" && name == &owner
-    )));
-    let action = crate::plugin::AnnotationActionCtx {
-        annotation_id: 1,
-        kind: "drop.kind".into(),
-        verb: "run".into(),
-        payload: crate::annotations::value::Value::Null,
-        params: crate::annotations::value::Value::Null,
-        position: 0,
-        buffer: 1,
-    };
-    let hover = crate::plugin::AnnotationHoverCtx {
-        annotation_id: 1,
-        kind: "drop.kind".into(),
-        payload: crate::annotations::value::Value::Null,
-        position: 0,
-        buffer: 1,
-    };
-    assert!(host.dispatch_event(&EventPayload::EditorStart).is_empty());
-    assert!(host.execute_command("DropCmd", &[]));
-    assert!(host.execute_action("drop:act"));
-    assert!(host.invoke_annotation_action(&action));
-    assert!(host.invoke_annotation_hook(true, &hover));
-    assert!(host.invoke_annotation_hook(false, &hover));
-    assert!(host.invoke_buffer_close(1, "drop.buffer"));
-    assert!(host.invoke_buffer_save(1, "drop.buffer"));
-    assert!(host.invoke_buffer_action(1, "drop.buffer", "run"));
-    assert_eq!(
-        notified_messages(&host),
-        [
-            "event",
-            "command",
-            "action",
-            "annotation",
-            "enter",
-            "leave",
-            "close",
-            "save",
-            "buffer-action",
-        ]
-    );
-
-    let check = host.exec(
-        r#"
-        local names = rift.plugins.list()
-        assert(#names == 1, "expected one plugin before unload")
-        local name = names[1]
-        assert(_rift_annotation_kinds["drop.kind"].plugin == name)
-        assert(_rift_annotation_bindings["drop.kind\0open"].plugin == name)
-        assert(_rift_highlight_namespaces[name]["drop"])
-        assert(_rift_highlight_namespaces[name]["drop.extra"])
-        local slot = _rift_plugin_slots[name][1]
-        rift.plugins.unload(name)
-        local info = rift.plugins.info(name)
-        assert(#info.handlers == 0, "handlers not cleared")
-        assert(#info.commands == 0, "commands not cleared")
-        assert(#info.actions == 0, "actions not cleared")
-        assert(#info.keys == 0, "keys not cleared")
-        assert(#rift.plugins.list() == 0, "unloaded plugin still listed")
-        assert(#_rift_handlers.EditorStart == 0)
-        assert(_rift_slot_events[slot] == nil)
-        assert(_rift_slot_plugin[slot] == nil)
-        assert(_rift_plugin_slots[name] == nil)
-        assert(_rift_plugin_keymaps[name] == nil)
-        assert(_rift_commands.DropCmd == nil)
-        assert(_rift_actions["drop:act"] == nil)
-        assert(_rift_action_handlers["drop.kind\0run"] == nil)
-        assert(_rift_enter_handlers["drop.kind"] == nil)
-        assert(_rift_leave_handlers["drop.kind"] == nil)
-        assert(_rift_buffer_kinds["drop.buffer"] == nil)
-        assert(_rift_highlight_namespaces[name] == nil)
-        assert(_rift_annotation_kinds["drop.kind"] == nil)
-        assert(_rift_annotation_bindings["drop.kind\0open"] == nil)
-        "#,
-    );
-    assert!(check.is_none(), "assertion failed: {check:?}");
-    let mutations = host.drain_mutations();
-    let clears: Vec<_> = mutations
-        .iter()
-        .filter_map(|mutation| match mutation {
-            PluginMutation::ClearNsHighlights {
-                buf,
-                ns,
-                owner: Some(name),
-            } if buf.is_none() && name == &owner => Some(ns.as_str()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(clears.len(), 2);
-    assert!(clears.contains(&"drop"));
-    assert!(clears.contains(&"drop.extra"));
-    assert_eq!(
-        mutations
-            .iter()
-            .filter(|mutation| matches!(mutation, PluginMutation::UnloadPlugin { owner: name } if name == &owner))
-            .count(),
-        1
-    );
-    assert!(mutations.iter().any(|mutation| matches!(
-        mutation,
-        PluginMutation::UnmapKey { mode, keys } if mode == "n" && keys == "zq"
-    )));
-    assert!(host.dispatch_event(&EventPayload::EditorStart).is_empty());
-    assert!(!host.execute_command("DropCmd", &[]));
-    assert!(!host.execute_action("drop:act"));
-    assert!(!host.invoke_annotation_action(&action));
-    assert!(!host.invoke_annotation_hook(true, &hover));
-    assert!(!host.invoke_annotation_hook(false, &hover));
-    assert!(!host.invoke_buffer_close(1, "drop.buffer"));
-    assert!(!host.invoke_buffer_save(1, "drop.buffer"));
-    assert!(!host.invoke_buffer_action(1, "drop.buffer", "run"));
-    assert!(host.drain_mutations().is_empty());
 }
 
 fn plugin_path(dir: &std::path::Path, file: &str) -> (std::path::PathBuf, String) {
@@ -1956,7 +1283,7 @@ fn plugin_path(dir: &std::path::Path, file: &str) -> (std::path::PathBuf, String
 fn listed_plugins(host: &LuaHost) -> Vec<String> {
     let list: LuaTable = host
         .lua
-        .load("return rift.plugins.list()")
+        .load("return rift.plugin.list()")
         .eval()
         .expect("list failed");
     list.sequence_values::<String>()
@@ -1974,20 +1301,16 @@ fn test_plugins_list_includes_resource_only_and_failed_plugins() {
     let (missing, missing_name) = plugin_path(dir.path(), "missing.lua");
     std::fs::write(
         &kinds,
-        "rift.annotations.register_kind('k.x', { description = 'x' })",
+        "rift.annotation.register_kind('k.x', { description = 'x' })",
     )
     .expect("write failed");
-    std::fs::write(
-        &binds,
-        "rift.annotations.bind_command('k.x', 'open', 'Open')",
-    )
-    .expect("write failed");
+    std::fs::write(&binds, "rift.annotation.on_action('k.x', 'open', 'Open')")
+        .expect("write failed");
     std::fs::write(
         &marks,
         "local h
-         h = rift.on('EditorStart', function()
-             rift.highlight.add('marks', {1, 0, 1, 1}, 'error', {buf = 1})
-             rift.off(h)
+         h = rift.event.on('EditorStart', function()
+             rift.event.off(h)
          end)",
     )
     .expect("write failed");
@@ -2002,11 +1325,6 @@ fn test_plugins_list_includes_resource_only_and_failed_plugins() {
     assert!(host.load_file(&missing).is_some());
     let _ = host.drain_mutations();
     assert!(host.dispatch_event(&EventPayload::EditorStart).is_empty());
-    assert!(host.drain_mutations().iter().any(|m| matches!(
-        m,
-        PluginMutation::AddNsHighlight { ns, owner: Some(owner), .. }
-            if ns == "marks" && *owner == marks_name
-    )));
 
     let mut expected = vec![
         kinds_name,
@@ -2020,19 +1338,6 @@ fn test_plugins_list_includes_resource_only_and_failed_plugins() {
 }
 
 #[test]
-fn test_off_clears_handler_owner_from_list() {
-    let host = make_host();
-    load_plugin(
-        &host,
-        "transient.lua",
-        "rift.off(rift.on('EditorStart', function() end))",
-    );
-    assert!(listed_plugins(&host).is_empty());
-    let check = host.exec("assert(next(_rift_slot_plugin) == nil, 'slot owner left behind')");
-    assert!(check.is_none(), "assertion failed: {check:?}");
-}
-
-#[test]
 fn test_unload_keeps_other_plugins_registrations() {
     let dir = tempfile::tempdir().expect("tempdir failed");
     let host = make_host();
@@ -2043,10 +1348,9 @@ fn test_unload_keeps_other_plugins_registrations() {
         std::fs::write(
             &path,
             format!(
-                "rift.register_command('{plugin}cmd', function() rift.notify('info', '{plugin}') end)
-                 rift.annotations.on_enter('{plugin}.kind', function() rift.notify('info', '{plugin}-enter') end)
-                 rift.annotations.register_kind('{plugin}.kind', {{ description = '{plugin}' }})
-                 rift.highlight.add('marks', {{1, 0, 1, 1}}, 'error', {{buf = 1}})"
+                "rift.cmd.register('{plugin}cmd', function() rift.notify('{plugin}', 'info') end)
+                 rift.annotation.on_enter('{plugin}.kind', function() rift.notify('{plugin}-enter', 'info') end)
+                 rift.annotation.register_kind('{plugin}.kind', {{ description = '{plugin}' }})"
             ),
         )
         .expect("write failed");
@@ -2056,17 +1360,9 @@ fn test_unload_keeps_other_plugins_registrations() {
     let _ = host.drain_mutations();
 
     assert!(host
-        .exec(&format!("rift.plugins.unload({:?})", names[0]))
+        .exec(&format!("rift.plugin.unload({:?})", names[0]))
         .is_none());
     let mutations = host.drain_mutations();
-    let clears: Vec<_> = mutations
-        .iter()
-        .filter_map(|m| match m {
-            PluginMutation::ClearNsHighlights { owner, .. } => owner.as_deref(),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(clears, [names[0].as_str()]);
     assert!(mutations
         .iter()
         .any(|m| matches!(m, PluginMutation::UnloadPlugin { owner } if *owner == names[0])));
@@ -2091,7 +1387,7 @@ fn test_no_plugin_tag_when_exec_direct() {
     // Handlers registered via rift.exec (not load_file) should have no plugin field.
     let host = make_host();
     assert!(host
-        .exec("rift.on('EditorStart', function(_) end)")
+        .exec("rift.event.on('EditorStart', function(_) end)")
         .is_none());
 
     let check = host.exec(
@@ -2111,12 +1407,12 @@ fn test_load_dir_ownership_tracks_each_file_separately() {
 
     let path_a = dir.path().join("a_plugin.lua");
     let mut f = std::fs::File::create(&path_a).expect("create failed");
-    writeln!(f, "rift.on('EditorStart', function(_) end)").unwrap();
+    writeln!(f, "rift.event.on('EditorStart', function(_) end)").unwrap();
     drop(f);
 
     let path_b = dir.path().join("b_plugin.lua");
     let mut f = std::fs::File::create(&path_b).expect("create failed");
-    writeln!(f, "rift.register_command('BCmd', function() end)").unwrap();
+    writeln!(f, "rift.cmd.register('BCmd', function() end)").unwrap();
     drop(f);
 
     let host = make_host();
@@ -2125,11 +1421,11 @@ fn test_load_dir_ownership_tracks_each_file_separately() {
 
     let check = host.exec(
         r#"
-        local names = rift.plugins.list()
+        local names = rift.plugin.list()
         assert(#names == 2, "expected 2 plugins, got " .. #names)
         -- Each plugin owns exactly what it registered.
-        local info_a = rift.plugins.info(names[1])
-        local info_b = rift.plugins.info(names[2])
+        local info_a = rift.plugin.info(names[1])
+        local info_b = rift.plugin.info(names[2])
         -- One plugin has 1 handler, the other has 1 command (order may vary by sort).
         local handlers_total = #info_a.handlers + #info_b.handlers
         local commands_total = #info_a.commands + #info_b.commands
@@ -2141,36 +1437,15 @@ fn test_load_dir_ownership_tracks_each_file_separately() {
 }
 
 #[test]
-fn test_emit_does_not_invoke_handlers_registered_during_same_pass() {
-    // A handler that re-arms by registering another handler for the same
-    // event must not have that new handler invoked within the same emit.
-    let host = make_host();
-    assert!(host.exec("_G.count = 0").is_none());
-    assert!(host
-        .exec(
-            r"
-        rift.on('UserEvent', function(ev)
-            _G.count = _G.count + 1
-            rift.on('UserEvent', function(_ev) _G.count = _G.count + 1 end)
-        end)
-    "
-        )
-        .is_none());
-    assert!(host.exec("rift.emit('Ping')").is_none());
-    let check = host.exec("assert(_G.count == 1, 'count was ' .. _G.count)");
-    assert!(check.is_none(), "assertion failed: {check:?}");
-}
-
-#[test]
 fn test_dispatch_event_does_not_invoke_handlers_registered_during_same_pass() {
     let host = make_host();
     assert!(host.exec("_G.count = 0").is_none());
     assert!(host
         .exec(
             r"
-        rift.on('EditorStart', function(_ev)
+        rift.event.on('EditorStart', function(_ev)
             _G.count = _G.count + 1
-            rift.on('EditorStart', function(_ev) _G.count = _G.count + 1 end)
+            rift.event.on('EditorStart', function(_ev) _G.count = _G.count + 1 end)
         end)
     "
         )
@@ -2250,7 +1525,7 @@ fn test_dispatch_event_aborts_a_runaway_handler_past_its_time_budget() {
         &host,
         "runaway.lua",
         r"
-        rift.on('TextChanged', function(_ev)
+        rift.event.on('TextChanged', function(_ev)
             while true do end
         end)
     ",
@@ -2282,8 +1557,8 @@ fn test_dispatch_event_does_not_abort_a_fast_handler() {
     assert!(host
         .exec(
             r"
-            rift.on('TextChanged', function(_ev)
-                rift.notify('info', 'fast handler ran')
+            rift.event.on('TextChanged', function(_ev)
+                rift.notify('fast handler ran', 'info')
             end)
         "
         )
@@ -2312,7 +1587,7 @@ fn assert_cancelled_by_user_budget(started: std::time::Instant, error: &str, pre
 }
 
 fn assert_host_still_runs(host: &LuaHost) {
-    assert!(host.exec("rift.notify('info', 'alive')").is_none());
+    assert!(host.exec("rift.notify('alive', 'info')").is_none());
     assert!(host.drain_mutations().iter().any(|m| matches!(
         m,
         PluginMutation::Notify { message, .. } if message == "alive"
@@ -2338,24 +1613,10 @@ fn test_runaway_command_is_cancelled_by_user_budget() {
     load_plugin(
         &host,
         "runaway.lua",
-        "rift.register_command('spin', function() while true do end end)",
+        "rift.cmd.register('spin', function() while true do end end)",
     );
     let started = std::time::Instant::now();
     assert!(host.execute_command("spin", &[]));
-    assert_cancelled_by_user_budget(started, &drained_error(&host), "[runaway:spin] ");
-    assert_host_still_runs(&host);
-}
-
-#[test]
-fn test_runaway_action_is_cancelled_by_user_budget() {
-    let host = make_host();
-    load_plugin(
-        &host,
-        "runaway.lua",
-        "rift.register_action('spin', function() while true do end end)",
-    );
-    let started = std::time::Instant::now();
-    assert!(host.execute_action("spin"));
     assert_cancelled_by_user_budget(started, &drained_error(&host), "[runaway:spin] ");
     assert_host_still_runs(&host);
 }
@@ -2366,7 +1627,7 @@ fn test_runaway_annotation_action_is_cancelled_by_user_budget() {
     load_plugin(
         &host,
         "runaway.lua",
-        "rift.annotations.on_action('test.run', 'run', function(_ctx) while true do end end)",
+        "rift.annotation.on_action('test.run', 'run', function(_ctx) while true do end end)",
     );
     let _ = host.drain_mutations();
     let ctx = crate::plugin::AnnotationActionCtx {
@@ -2411,7 +1672,7 @@ fn test_runaway_exec_is_cancelled_by_user_budget() {
 fn plugin_status(host: &LuaHost, name: &str) -> (String, Option<String>) {
     let info: LuaTable = host
         .lua
-        .load(format!("return rift.plugins.info({name:?})"))
+        .load(format!("return rift.plugin.info({name:?})"))
         .eval()
         .expect("info failed");
     (
@@ -2427,7 +1688,7 @@ fn load_named(dir: &std::path::Path, host: &LuaHost, file: &str, src: &str) -> S
     name
 }
 
-const SPIN_ON_BUF_1: &str = "rift.on('TextChanged', function(ev)
+const SPIN_ON_BUF_1: &str = "rift.event.on('TextChanged', function(ev)
     if ev.buf.id == 1 then while true do end end
 end)";
 
@@ -2460,7 +1721,7 @@ fn test_plugin_disabled_after_three_budget_overruns_while_others_run() {
         dir.path(),
         &host,
         "steady.lua",
-        "rift.on('TextChanged', function() rift.notify('info', 'steady') end)",
+        "rift.event.on('TextChanged', function() rift.notify('steady', 'info') end)",
     );
 
     for _ in 0..2 {
@@ -2496,24 +1757,6 @@ fn test_plugin_disabled_after_three_budget_overruns_while_others_run() {
 }
 
 #[test]
-fn test_enable_brings_a_disabled_plugin_back() {
-    let dir = tempfile::tempdir().expect("tempdir failed");
-    let host = make_host();
-    let slow = load_named(dir.path(), &host, "slow.lua", SPIN_ON_BUF_1);
-    for _ in 0..3 {
-        assert_eq!(coarse(&host, 1).len(), 1);
-    }
-    assert_eq!(plugin_status(&host, &slow).0, "disabled");
-
-    assert!(host
-        .exec(&format!("rift.plugins.enable({slow:?})"))
-        .is_none());
-    assert_eq!(plugin_status(&host, &slow).0, "active");
-    assert_eq!(coarse(&host, 1).len(), 1, "enabled handler runs again");
-    assert_eq!(plugin_status(&host, &slow).0, "active");
-}
-
-#[test]
 fn test_successful_call_resets_budget_failures() {
     let dir = tempfile::tempdir().expect("tempdir failed");
     let host = make_host();
@@ -2533,7 +1776,7 @@ fn test_fast_handler_never_accumulates_failures() {
         dir.path(),
         &host,
         "fast.lua",
-        "rift.on('TextChanged', function() local n = 0 for i = 1, 1000 do n = n + i end end)",
+        "rift.event.on('TextChanged', function() local n = 0 for i = 1, 1000 do n = n + i end end)",
     );
     for _ in 0..10 {
         assert!(coarse(&host, 1).is_empty());
@@ -2553,27 +1796,6 @@ fn test_info_reports_failed_plugin_load_error() {
     assert!(error.is_some_and(|e| e.contains("boom")));
 }
 
-#[test]
-fn test_disabled_plugin_hooks_are_not_reported_until_enabled() {
-    let dir = tempfile::tempdir().expect("tempdir failed");
-    let host = make_host();
-    let slow = load_named(
-        dir.path(),
-        &host,
-        "slow.lua",
-        &format!("{SPIN_ON_BUF_1}\nrift.annotations.on_enter('slow.kind', function() end)"),
-    );
-    assert!(host.has_annotation_hook(true, "slow.kind"));
-    for _ in 0..3 {
-        assert_eq!(coarse(&host, 1).len(), 1);
-    }
-    assert!(!host.has_annotation_hook(true, "slow.kind"));
-    assert!(host
-        .exec(&format!("rift.plugins.enable({slow:?})"))
-        .is_none());
-    assert!(host.has_annotation_hook(true, "slow.kind"));
-}
-
 fn started_job(mutations: &[PluginMutation]) -> (u64, JobSpec) {
     match mutations {
         [PluginMutation::StartJob { id, spec }] => (*id, spec.clone()),
@@ -2583,36 +1805,9 @@ fn started_job(mutations: &[PluginMutation]) -> (u64, JobSpec) {
 
 fn job_count(host: &LuaHost, name: &str) -> i64 {
     host.lua
-        .load(format!("return rift.plugins.info({name:?}).jobs"))
+        .load(format!("return rift.plugin.info({name:?}).jobs"))
         .eval()
         .expect("info failed")
-}
-
-#[test]
-fn test_job_start_queues_its_spec_and_counts_for_the_plugin() {
-    let dir = tempfile::tempdir().expect("tempdir failed");
-    let host = make_host();
-    let name = load_named(
-        dir.path(),
-        &host,
-        "jobs.lua",
-        "_G.id = rift.job.start({ cmd = 'git', args = { 'status', '-s' }, cwd = 'repo', env = { GIT_PAGER = 'cat' } })",
-    );
-    let (id, spec) = started_job(&host.drain_mutations());
-    assert_eq!(
-        spec,
-        JobSpec {
-            command: JobCommand::Program {
-                program: "git".to_string(),
-                args: vec!["status".to_string(), "-s".to_string()],
-            },
-            cwd: Some("repo".to_string()),
-            env: vec![("GIT_PAGER".to_string(), "cat".to_string())],
-        }
-    );
-    assert!(host.exec(&format!("assert(_G.id == {id})")).is_none());
-    assert_eq!(job_count(&host, &name), 1);
-    assert_eq!(listed_plugins(&host), vec![name]);
 }
 
 #[test]
@@ -2628,62 +1823,6 @@ fn test_job_shell_queues_a_shell_command() {
             env: Vec::new(),
         }
     );
-}
-
-#[test]
-fn test_job_controls_queue_only_for_known_jobs() {
-    let host = make_host();
-    assert!(host.exec("_G.id = rift.job.shell('cat')").is_none());
-    let (id, _) = started_job(&host.drain_mutations());
-    let check = host.exec(
-        "assert(rift.job.send(_G.id, 'a\\0b')) \
-         assert(rift.job.close_stdin(_G.id)) \
-         assert(rift.job.stop(_G.id)) \
-         assert(not rift.job.send(0, 'x')) \
-         assert(not rift.job.close_stdin(0)) \
-         assert(not rift.job.stop(0))",
-    );
-    assert!(check.is_none(), "{check:?}");
-    let mutations = host.drain_mutations();
-    assert!(
-        matches!(
-            mutations.as_slice(),
-            [
-                PluginMutation::JobInput { id: a, data },
-                PluginMutation::JobCloseStdin(b),
-                PluginMutation::StopJob(c),
-            ] if *a == id && *b == id && *c == id && data == b"a\0b"
-        ),
-        "{mutations:?}"
-    );
-}
-
-#[test]
-fn test_unload_stops_and_forgets_only_that_plugins_jobs() {
-    let dir = tempfile::tempdir().expect("tempdir failed");
-    let host = make_host();
-    let watcher = load_named(dir.path(), &host, "watcher.lua", "rift.job.shell('a')");
-    let (watcher_job, _) = started_job(&host.drain_mutations());
-    let other = load_named(dir.path(), &host, "other.lua", "rift.job.shell('b')");
-    let (other_job, _) = started_job(&host.drain_mutations());
-
-    assert!(host
-        .exec(&format!("rift.plugins.unload({watcher:?})"))
-        .is_none());
-
-    let mutations = host.drain_mutations();
-    assert!(mutations
-        .iter()
-        .any(|m| matches!(m, PluginMutation::StopJob(id) if *id == watcher_job)));
-    assert!(!mutations
-        .iter()
-        .any(|m| matches!(m, PluginMutation::StopJob(id) if *id == other_job)));
-    assert_eq!(job_count(&host, &watcher), 0);
-    assert_eq!(job_count(&host, &other), 1);
-    assert_eq!(listed_plugins(&host), vec![other]);
-    assert!(host
-        .exec(&format!("assert(not rift.job.stop({watcher_job}))"))
-        .is_none());
 }
 
 #[test]
@@ -2708,41 +1847,6 @@ fn test_disabling_a_plugin_stops_its_jobs() {
         "{mutations:?}"
     );
     assert_eq!(job_count(&host, &slow), 0);
-}
-
-#[test]
-fn test_job_events_reach_callbacks_until_exit() {
-    let dir = tempfile::tempdir().expect("tempdir failed");
-    let host = make_host();
-    load_named(
-        dir.path(),
-        &host,
-        "events.lua",
-        "rift.job.shell('x', { \
-           on_stdout = function(lines) _G.out = table.concat(lines, ',') end, \
-           on_stderr = function(lines) _G.err = lines[1] end, \
-           on_exit = function(code) _G.code = code end })",
-    );
-    let (id, _) = started_job(&host.drain_mutations());
-
-    host.deliver_job_event(
-        id,
-        PluginJobEvent::Output(JobStream::Stdout, vec!["a".to_string(), "b".to_string()]),
-    );
-    host.deliver_job_event(
-        id,
-        PluginJobEvent::Output(JobStream::Stderr, vec!["oops".to_string()]),
-    );
-    host.deliver_job_event(id, PluginJobEvent::Exit(5));
-    host.deliver_job_event(id, PluginJobEvent::Exit(6));
-
-    let check = host.exec(&format!(
-        "assert(_G.out == 'a,b', tostring(_G.out)) \
-         assert(_G.err == 'oops', tostring(_G.err)) \
-         assert(_G.code == 5, tostring(_G.code)) \
-         assert(not rift.job.send({id}, 'x'))"
-    ));
-    assert!(check.is_none(), "{check:?}");
 }
 
 #[test]
@@ -2779,19 +1883,12 @@ fn timer_deadline(host: &LuaHost) -> crate::time::Instant {
     host.next_timer_deadline().expect("a timer is scheduled")
 }
 
-fn plugin_timer_count(host: &LuaHost, name: &str) -> i64 {
-    host.lua
-        .load(format!("return rift.plugins.info({name:?}).timers"))
-        .eval()
-        .expect("info failed")
-}
-
 #[test]
 fn test_one_shot_timer_fires_once_at_its_deadline() {
     let host = make_host();
     let before = crate::time::Instant::now();
     assert!(host
-        .exec("rift.timer(100, function() rift.notify('info', 'tick') end)")
+        .exec("rift.timer.start(100, function() rift.notify('tick', 'info') end)")
         .is_none());
     let deadline = timer_deadline(&host);
     assert!(deadline >= before + 100 * MS);
@@ -2814,7 +1911,7 @@ fn test_repeating_timer_fires_every_interval_until_stopped() {
     let host = make_host();
     assert!(host
         .exec(
-            "_G.id = rift.timer(50, function() rift.notify('info', 'tick') end, \
+            "_G.id = rift.timer.start(50, function() rift.notify('tick', 'info') end, \
              { ['repeat'] = true })"
         )
         .is_none());
@@ -2835,7 +1932,7 @@ fn test_repeating_timer_fires_every_interval_until_stopped() {
     );
     assert_eq!(host.next_timer_deadline(), Some(late + 50 * MS));
 
-    assert!(host.exec("assert(rift.timer_stop(_G.id))").is_none());
+    assert!(host.exec("assert(_G.id:stop())").is_none());
     assert_eq!(host.next_timer_deadline(), None);
     assert!(!host.fire_due_timers(late + 60_000 * MS));
     assert!(notified_messages(&host).is_empty());
@@ -2847,8 +1944,8 @@ fn test_defer_runs_on_the_next_fire() {
     assert!(host
         .exec(
             "rift.defer(function() \
-               rift.notify('info', 'first') \
-               rift.defer(function() rift.notify('info', 'second') end) \
+               rift.notify('first', 'info') \
+               rift.defer(function() rift.notify('second', 'info') end) \
              end)"
         )
         .is_none());
@@ -2860,30 +1957,6 @@ fn test_defer_runs_on_the_next_fire() {
 }
 
 #[test]
-fn test_unload_stops_a_plugins_timers() {
-    let dir = tempfile::tempdir().expect("tempdir failed");
-    let host = make_host();
-    let name = load_named(
-        dir.path(),
-        &host,
-        "ticker.lua",
-        "rift.timer(100, function() rift.notify('info', 'once') end) \
-         rift.timer(50, function() rift.notify('info', 'again') end, { ['repeat'] = true })",
-    );
-    assert_eq!(listed_plugins(&host), std::slice::from_ref(&name));
-    assert_eq!(plugin_timer_count(&host, &name), 2);
-
-    assert!(host
-        .exec(&format!("rift.plugins.unload({name:?})"))
-        .is_none());
-    assert_eq!(host.next_timer_deadline(), None);
-    assert!(listed_plugins(&host).is_empty());
-    assert_eq!(plugin_timer_count(&host, &name), 0);
-    assert!(!host.fire_due_timers(crate::time::Instant::now() + 60_000 * MS));
-    assert!(notified_messages(&host).is_empty());
-}
-
-#[test]
 fn test_erroring_one_shot_timer_is_reported_and_dropped() {
     let dir = tempfile::tempdir().expect("tempdir failed");
     let host = make_host();
@@ -2891,7 +1964,7 @@ fn test_erroring_one_shot_timer_is_reported_and_dropped() {
         dir.path(),
         &host,
         "broken.lua",
-        "rift.timer(0, function() error('boom') end)",
+        "rift.timer.start(0, function() error('boom') end)",
     );
     assert!(host.fire_due_timers(timer_deadline(&host)));
     let error = drained_error(&host);
@@ -2910,7 +1983,7 @@ fn test_runaway_repeating_timer_disables_its_plugin() {
         dir.path(),
         &host,
         "slow.lua",
-        "rift.timer(10, function() while true do end end, { ['repeat'] = true })",
+        "rift.timer.start(10, function() while true do end end, { ['repeat'] = true })",
     );
     for _ in 0..3 {
         assert!(host.fire_due_timers(timer_deadline(&host)));
@@ -2933,7 +2006,7 @@ fn debounce_host() -> LuaHost {
     assert!(host
         .exec(
             "_G.debounced = rift.debounce(function(a, b) \
-               rift.notify('info', a .. ':' .. tostring(b)) \
+               rift.notify(a .. ':' .. tostring(b), 'info') \
              end, 100)"
         )
         .is_none());
@@ -3300,13 +2373,13 @@ fn test_handler_counts_follow_registration_removal_and_unload() {
         &host,
         "counted.lua",
         "_G.first = rift.event.on('BufEnter', function() end) \
-         _G.second = rift.on('BufEnter', function() end)",
+         _G.second = rift.event.on('BufEnter', function() end)",
     );
     assert!(host.has_handlers("BufEnter"));
     assert!(!host.has_handlers("BufLeave"));
     assert!(host.exec("rift.event.off(_G.first)").is_none());
     assert!(host.has_handlers("BufEnter"));
-    assert!(host.exec("rift.off(_G.second)").is_none());
+    assert!(host.exec("rift.event.off(_G.second)").is_none());
     assert!(!host.has_handlers("BufEnter"));
     load_plugin(
         &host,
@@ -3314,7 +2387,7 @@ fn test_handler_counts_follow_registration_removal_and_unload() {
         "rift.event.on('BufLeave', function() end)",
     );
     assert!(host.has_handlers("BufLeave"));
-    assert!(host.exec("rift.plugins.unload('again')").is_none());
+    assert!(host.exec("rift.plugin.unload('again')").is_none());
     assert!(!host.has_handlers("BufLeave"));
 }
 
@@ -3433,7 +2506,9 @@ fn test_map_set_kind_queues_a_buffer_kind_mapping() {
 #[test]
 fn test_the_flat_map_function_still_works_through_the_callable_table() {
     let host = make_host();
-    assert!(host.exec("rift.map('n', 'zq', 'editor:save')").is_none());
+    assert!(host
+        .exec("rift.map.set('n', 'zq', 'editor:save')")
+        .is_none());
     assert_eq!(mapped(&host).len(), 1);
 }
 

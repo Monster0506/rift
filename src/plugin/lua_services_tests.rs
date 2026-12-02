@@ -44,7 +44,7 @@ fn timer_handle_stops_and_reports_validity() {
     let host = make_host();
     exec_ok(
         &host,
-        "_G.t = rift.timer.start(100, function() rift.notify('info', 'tick') end)
+        "_G.t = rift.timer.start(100, function() rift.notify('tick', 'info') end)
          assert(_G.t:is_valid())
          assert(tostring(_G.t) == 'timer:' .. _G.t.id)
          assert(rift.timer.list()[1] == _G.t)
@@ -62,7 +62,7 @@ fn timer_handle_is_interned_and_invalid_after_firing() {
     let host = make_host();
     exec_ok(
         &host,
-        "_G.t = rift.timer.start(0, function() rift.notify('info', 'once') end)
+        "_G.t = rift.timer.start(0, function() rift.notify('once', 'info') end)
          assert(rift.timer.list()[1] == _G.t)",
     );
     assert!(host.fire_due_timers(Instant::now() + MS));
@@ -75,24 +75,13 @@ fn repeating_timer_handle_stays_valid_until_stopped() {
     let host = make_host();
     exec_ok(
         &host,
-        "_G.t = rift.timer.start(50, function() rift.notify('info', 'tick') end, { ['repeat'] = true })",
+        "_G.t = rift.timer.start(50, function() rift.notify('tick', 'info') end, { ['repeat'] = true })",
     );
     let first = host.next_timer_deadline().expect("scheduled");
     assert!(host.fire_due_timers(first));
     assert_eq!(notified(&host), ["tick"]);
     exec_ok(&host, "assert(_G.t:is_valid()) _G.t:stop()");
     assert_eq!(host.next_timer_deadline(), None);
-}
-
-#[test]
-fn flat_timer_is_still_callable_and_returns_an_id() {
-    let host = make_host();
-    exec_ok(
-        &host,
-        "local id = rift.timer(100, function() end)
-         assert(math.type(id) == 'integer')
-         assert(rift.timer_stop(id) == true)",
-    );
 }
 
 #[test]
@@ -144,11 +133,11 @@ fn schedule_runs_after_the_current_callback_in_call_order() {
     exec_ok(
         &host,
         "rift.schedule(function()
-           rift.notify('info', 'a')
-           rift.schedule(function() rift.notify('info', 'c') end)
+           rift.notify('a', 'info')
+           rift.schedule(function() rift.notify('c', 'info') end)
          end)
-         rift.schedule(function() rift.notify('info', 'b') end)
-         rift.notify('info', 'now')",
+         rift.schedule(function() rift.notify('b', 'info') end)
+         rift.notify('now', 'info')",
     );
     assert_eq!(notified(&host), ["now"]);
     assert!(host.fire_due_timers(Instant::now() + MS));
@@ -169,7 +158,7 @@ fn throttle_runs_first_call_at_once_and_coalesces_the_rest_to_the_last() {
     let host = make_host();
     exec_ok(
         &host,
-        "_G.f = rift.throttle(function(x) rift.notify('info', 'got ' .. x) end, 100)
+        "_G.f = rift.throttle(function(x) rift.notify('got ' .. x, 'info') end, 100)
          _G.f('a') _G.f('b') _G.f('c')",
     );
     assert_eq!(notified(&host), ["got a"]);

@@ -60,27 +60,6 @@ fn test_execute_quit() {
     assert!(editor.should_quit());
 }
 
-#[cfg(feature = "plugins")]
-#[test]
-fn test_execute_unknown_command_passes_arguments_to_plugin() {
-    let mut editor = editor();
-    editor.plugin_host.mark_lua_used();
-    editor.update_lua_state();
-    let error = editor.plugin_host.lua_exec(
-        "rift.register_command('zznonexistent', function(args) _G.seen = args end, 'probe')",
-    );
-    assert!(error.is_none(), "{error:?}");
-    editor.apply_plugin_mutations();
-
-    submit(&mut editor, ":zznonexistent arg1");
-
-    let error = editor
-        .plugin_host
-        .lua_exec("assert(#_G.seen == 1 and _G.seen[1] == 'arg1')");
-    assert!(error.is_none(), "{error:?}");
-    assert_eq!(editor.current_mode, Mode::Normal);
-}
-
 #[test]
 fn test_execute_unregistered_command() {
     let mut editor = editor();

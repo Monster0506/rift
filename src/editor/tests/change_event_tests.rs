@@ -65,22 +65,23 @@ fn plugin_edits_and_moves_raise_text_changed_and_cursor_moved() {
 
     editor
         .plugin_host
-        .queue_mutation(PluginMutation::AppendLines {
+        .queue_mutation(PluginMutation::ReplaceText {
             buf,
-            lines: vec!["three".to_string()],
+            edits: vec![crate::document::ops::TextEdit {
+                start: 7,
+                end: 7,
+                text: "\nthree".to_string(),
+            }],
         });
     editor.apply_plugin_mutations();
     editor.update_and_render().unwrap();
     assert_eq!(texts.lock().unwrap().len(), 1);
 
     moves.lock().unwrap().clear();
+    let win = editor.split_tree.focused_window_id().get();
     editor
         .plugin_host
-        .queue_mutation(PluginMutation::SetCursor {
-            buf,
-            row: 1,
-            col: 0,
-        });
+        .queue_mutation(PluginMutation::SetWindowCursor { win, buf, chars: 0 });
     editor.apply_plugin_mutations();
     editor.update_and_render().unwrap();
     assert!(matches!(
@@ -228,12 +229,12 @@ mod cost {
         editor.set_mode(Mode::Insert);
         lua(
             &editor,
-            "assert(rift.get_mode() == 'normal', rift.get_mode())",
+            "assert(rift.mode.get() == 'normal', rift.mode.get())",
         );
 
         lua(
             &editor,
-            "rift.event.on('ModeChanged', function() _G.seen = rift.get_mode() end)",
+            "rift.event.on('ModeChanged', function() _G.seen = rift.mode.get() end)",
         );
         editor.set_mode(Mode::Normal);
         lua(&editor, "assert(_G.seen == 'normal', tostring(_G.seen))");

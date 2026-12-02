@@ -27,18 +27,6 @@ fn search_pattern_reads_the_synced_query_and_set_pattern_queues_a_change() {
 }
 
 #[test]
-fn search_set_pattern_rejects_misuse_and_the_flat_call_still_works() {
-    let host = make_host();
-    assert!(exec_err(&host, "rift.search.set_pattern('')").contains("pattern is empty"));
-    assert!(
-        exec_err(&host, "rift.search.set_pattern('x', function() end)")
-            .contains("callbacks are not supported yet")
-    );
-    assert!(host.drain_mutations().is_empty());
-    exec_ok(&host, "assert(type(rift.search('x')) == 'table')");
-}
-
-#[test]
 fn ui_size_reports_the_synced_window_size_and_redraw_is_queued() {
     let host = make_host();
     host.update_state(StateUpdate {

@@ -43,7 +43,7 @@ fn defined_option_validates_resets_and_reports_changes() {
         rift.opt.define{ name = "fmt.width", type = "integer", default = 80, desc = "Wrap width" }
         rift.opt.define{ name = "fmt.mode", type = "enum", choices = { "fast", "slow" }, default = "fast", desc = "Mode" }
         rift.opt.on_change("fmt.width", function(ev)
-            rift.notify("info", "changed " .. ev.name .. "=" .. rift.opt.get("fmt.width"))
+            rift.notify("changed " .. ev.name .. "=" .. rift.opt.get("fmt.width"), "info")
         end)
         "#,
     );

@@ -3,7 +3,7 @@ use super::common::*;
 fn write_plugin(dir: &std::path::Path, file: &str) -> std::path::PathBuf {
     std::fs::create_dir_all(dir).expect("mkdir failed");
     let path = dir.join(file);
-    std::fs::write(&path, "rift.notify('info', 'loaded')").expect("write failed");
+    std::fs::write(&path, "rift.notify('loaded', 'info')").expect("write failed");
     path
 }
 

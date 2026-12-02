@@ -62,11 +62,23 @@ impl Clip {
     pub(crate) const fn span(&self) -> Option<ClipSpan> {
         self.span
     }
+
+    #[cfg(feature = "plugins")]
+    #[must_use]
+    pub(crate) fn to_text(&self) -> String {
+        let mut bytes = Vec::new();
+        for ch in &self.text {
+            ch.encode_utf8(&mut bytes);
+        }
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
 }
 
 pub(crate) struct ClipboardRing {
     entries: VecDeque<Clip>,
     capacity: usize,
+    #[cfg(feature = "plugins")]
+    revision: u64,
 }
 
 impl Default for ClipboardRing {
@@ -81,12 +93,24 @@ impl ClipboardRing {
         Self {
             entries: VecDeque::with_capacity(DEFAULT_RING_CAPACITY),
             capacity: DEFAULT_RING_CAPACITY,
+            #[cfg(feature = "plugins")]
+            revision: 0,
         }
+    }
+
+    #[cfg(feature = "plugins")]
+    #[must_use]
+    pub(crate) const fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub(crate) fn push(&mut self, clip: Clip) {
         if clip.text.is_empty() {
             return;
+        }
+        #[cfg(feature = "plugins")]
+        {
+            self.revision += 1;
         }
         self.entries.push_front(clip);
         while self.entries.len() > self.capacity {
@@ -101,6 +125,10 @@ impl ClipboardRing {
 
     pub(crate) fn set_capacity(&mut self, new_capacity: usize) {
         let cap = new_capacity.max(1);
+        #[cfg(feature = "plugins")]
+        {
+            self.revision += 1;
+        }
         self.capacity = cap;
         while self.entries.len() > cap {
             self.entries.pop_back();
@@ -175,22 +203,35 @@ const SYSTEM_CLIPBOARD_REFRESH_INTERVAL: std::time::Duration =
 const CLIPBOARD_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(200);
 
 #[cfg(feature = "system_clipboard")]
-struct ReadRequest(std::sync::mpsc::Sender<Option<String>>);
+enum Request {
+    Read(std::sync::mpsc::Sender<Option<String>>),
+    Write(String, std::sync::mpsc::Sender<bool>),
+}
 
 #[cfg(feature = "system_clipboard")]
 struct ClipboardWorker {
-    requests: std::sync::mpsc::Sender<ReadRequest>,
+    requests: std::sync::mpsc::Sender<Request>,
 }
 
 #[cfg(feature = "system_clipboard")]
 impl ClipboardWorker {
     fn new() -> Self {
-        let (requests, rx) = std::sync::mpsc::channel::<ReadRequest>();
+        let (requests, rx) = std::sync::mpsc::channel::<Request>();
         std::thread::spawn(move || {
             let mut clipboard = arboard::Clipboard::new().ok();
-            for ReadRequest(reply) in rx {
-                let text = clipboard.as_mut().and_then(|cb| cb.get_text().ok());
-                let _ = reply.send(text);
+            for request in rx {
+                match request {
+                    Request::Read(reply) => {
+                        let text = clipboard.as_mut().and_then(|cb| cb.get_text().ok());
+                        let _ = reply.send(text);
+                    }
+                    Request::Write(text, reply) => {
+                        let written = clipboard
+                            .as_mut()
+                            .is_some_and(|cb| cb.set_text(text).is_ok());
+                        let _ = reply.send(written);
+                    }
+                }
             }
         });
         Self { requests }
@@ -198,18 +239,41 @@ impl ClipboardWorker {
 
     fn read(&self) -> Option<String> {
         let (reply_tx, reply_rx) = std::sync::mpsc::channel();
-        if self.requests.send(ReadRequest(reply_tx)).is_err() {
+        if self.requests.send(Request::Read(reply_tx)).is_err() {
             return None;
         }
         reply_rx.recv_timeout(CLIPBOARD_READ_TIMEOUT).ok().flatten()
     }
+
+    fn write(&self, text: String) -> bool {
+        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+        if self.requests.send(Request::Write(text, reply_tx)).is_err() {
+            return false;
+        }
+        reply_rx
+            .recv_timeout(CLIPBOARD_READ_TIMEOUT)
+            .unwrap_or(false)
+    }
 }
 
 #[cfg(feature = "system_clipboard")]
+static WORKER: std::sync::LazyLock<ClipboardWorker> =
+    std::sync::LazyLock::new(ClipboardWorker::new);
+
+#[cfg(feature = "system_clipboard")]
 pub(crate) fn read_system_clipboard_text() -> Option<String> {
-    use std::sync::OnceLock;
-    static WORKER: OnceLock<ClipboardWorker> = OnceLock::new();
-    WORKER.get_or_init(ClipboardWorker::new).read()
+    WORKER.read()
+}
+
+#[cfg(all(feature = "system_clipboard", feature = "plugins"))]
+pub(crate) fn write_system_clipboard_text(text: &str) -> bool {
+    WORKER.write(text.to_string())
+}
+
+#[cfg(all(not(feature = "system_clipboard"), feature = "plugins"))]
+#[must_use]
+pub(crate) const fn write_system_clipboard_text(_text: &str) -> bool {
+    false
 }
 
 #[cfg(not(feature = "system_clipboard"))]
@@ -229,6 +293,19 @@ impl SystemClipboardCache {
     #[must_use]
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    #[cfg(feature = "plugins")]
+    pub(crate) fn refresh(&mut self) {
+        self.text = read_system_clipboard_text();
+        self.read_count += 1;
+        self.last_refreshed = Some(crate::time::Instant::now());
+    }
+
+    #[cfg(feature = "plugins")]
+    pub(crate) fn store(&mut self, text: String) {
+        self.text = Some(text);
+        self.last_refreshed = Some(crate::time::Instant::now());
     }
 
     pub(crate) fn refresh_if_stale(&mut self) {

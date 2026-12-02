@@ -28,9 +28,9 @@ fn schedule_runs_after_the_callbacks_queued_writes_have_applied() {
     let mut editor = lua_editor("before\n");
     run_lua(
         &mut editor,
-        "rift.replace_lines(1, 1, { 'after' })
-         rift.schedule(function() _G.seen = rift.get_lines(1, 1)[1] end)
-         _G.seen_now = rift.get_lines(1, 1)[1]",
+        "rift.buf():set_lines(1, 1, { 'after' })
+         rift.schedule(function() _G.seen = rift.buf():lines(1, 1)[1] end)
+         _G.seen_now = rift.buf():lines(1, 1)[1]",
     );
     assert!(lua_holds(&editor, "_G.seen == nil"));
 

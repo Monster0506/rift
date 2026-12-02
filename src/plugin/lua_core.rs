@@ -183,6 +183,59 @@ fn register_log(lua: &Lua, api: &LuaTable, shared: &Shared) -> LuaResult<()> {
     api.set("log", log)
 }
 
+fn register_notify(lua: &Lua, api: &LuaTable, shared: &Shared) -> LuaResult<()> {
+    let sh = Rc::clone(shared);
+    api.set(
+        "notify",
+        lua.create_function(
+            move |_, (message, level, opts): (String, Option<String>, Option<LuaTable>)| {
+                let mut message = message;
+                if let Some(opts) = opts {
+                    for field in ["timeout_ms", "id"] {
+                        if opts.get::<LuaValue>(field)? != LuaValue::Nil {
+                            return Err(error(format!(
+                                "rift.notify: option {field} is not supported yet"
+                            )));
+                        }
+                    }
+                    if let Some(title) = opts.get::<Option<String>>("title")? {
+                        message = format!("{title}: {message}");
+                    }
+                }
+                let mutation = match level.as_deref().unwrap_or("info") {
+                    "debug" => PluginMutation::Log {
+                        message,
+                        level: NotificationType::Info,
+                    },
+                    "info" => PluginMutation::Notify {
+                        message,
+                        level: NotificationType::Info,
+                    },
+                    "warn" => PluginMutation::Notify {
+                        message,
+                        level: NotificationType::Warning,
+                    },
+                    "error" => PluginMutation::Notify {
+                        message,
+                        level: NotificationType::Error,
+                    },
+                    "success" => PluginMutation::Notify {
+                        message,
+                        level: NotificationType::Success,
+                    },
+                    other => {
+                        return Err(error(format!(
+                            "rift.notify: unknown level \"{other}\"; expected debug, info, warn, error or success"
+                        )));
+                    }
+                };
+                sh.borrow_mut().mutations.push(mutation);
+                Ok(())
+            },
+        )?,
+    )
+}
+
 fn list_of_strings(value: LuaValue, what: &str) -> LuaResult<Vec<String>> {
     match value {
         LuaValue::String(text) => Ok(vec![text.to_str()?.to_string()]),
@@ -285,5 +338,6 @@ pub(super) fn register(lua: &Lua, api: &LuaTable, shared: &Shared) -> LuaResult<
     register_version(lua, api)?;
     register_api(lua, api, shared)?;
     register_log(lua, api, shared)?;
+    register_notify(lua, api, shared)?;
     register_filetype(lua, api, shared)
 }

@@ -366,7 +366,7 @@ fn unloading_a_plugin_cancels_its_requests_and_drops_its_handlers() {
     );
     let _ = host.drain_mutations();
 
-    assert!(host.exec("rift.plugins.unload('leaving')").is_none());
+    assert!(host.exec("rift.plugin.unload('leaving')").is_none());
     let mutations = host.drain_mutations();
     assert!(
         mutations

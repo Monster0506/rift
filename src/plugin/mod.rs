@@ -203,31 +203,14 @@ pub(crate) enum PluginMutation {
         message: String,
         level: NotificationType,
     },
-    AppendLines {
-        buf: DocumentId,
-        lines: Vec<String>,
-    },
-    InsertAtCursor {
-        buf: DocumentId,
+    Yank {
         text: String,
+        kind: crate::wrap::RangeKind,
     },
-    DeleteBefore {
-        buf: DocumentId,
-        count: usize,
-    },
-    DeleteForward {
-        buf: DocumentId,
-        count: usize,
-    },
+    SetSystemClipboard(String),
     ReplaceText {
         buf: DocumentId,
         edits: Vec<crate::document::ops::TextEdit>,
-    },
-    /// Move the cursor to a specific position. `row` is 1-indexed; `col` is 0-indexed.
-    SetCursor {
-        buf: DocumentId,
-        row: usize,
-        col: usize,
     },
     /// Replace a line range with new content. `start` and `end` are 1-indexed and inclusive.
     /// The replaced region is deleted and `lines` are inserted in its place.
@@ -242,19 +225,6 @@ pub(crate) enum PluginMutation {
         style: Option<crate::layer::CellStyle>,
     },
     ResetHighlightGroups,
-    AddNsHighlight {
-        buf: DocumentId,
-        ns: String,
-        owner: Option<String>,
-        range: HighlightRange,
-        hl: HighlightSpec,
-        priority: i32,
-    },
-    ClearNsHighlights {
-        buf: Option<DocumentId>,
-        ns: String,
-        owner: Option<String>,
-    },
     /// Set a per-document option. Values are strings such as `"4"` or `"true"`.
     SetOption {
         buf: Option<DocumentId>,
@@ -281,8 +251,6 @@ pub(crate) enum PluginMutation {
         keys: String,
         action: String,
     },
-    /// Set the viewport scroll position (`top_line`, `left_col`).
-    SetScroll(usize, usize),
     SetWindowScroll {
         win: u64,
         top: usize,
@@ -294,29 +262,13 @@ pub(crate) enum PluginMutation {
         buf: DocumentId,
         chars: usize,
     },
-    SetLineEnding {
-        buf: DocumentId,
-        ending: String,
-    },
     /// Remove a key binding for the selected mode and key sequence.
     UnmapKey {
         mode: String,
         keys: String,
     },
-    /// Move the cursor to `row` (1-indexed) and center the viewport on it.
-    CenterOnLine {
-        buf: DocumentId,
-        row: usize,
-    },
-    /// Set the `CursorHold` idle delay in milliseconds.
-    SetCursorHoldDelay(u32),
     /// Switch the active buffer to the given document ID.
     SwitchToBuffer(DocumentId),
-    /// Open (or switch to) a file by path. `force` discards unsaved changes.
-    OpenFile {
-        path: String,
-        force: bool,
-    },
     OpenBuffer {
         id: DocumentId,
         path: String,
@@ -329,8 +281,6 @@ pub(crate) enum PluginMutation {
         win: Option<u64>,
         direction: crate::split::navigation::Direction,
     },
-    /// Swap the contents of the focused window with the previously focused window.
-    SwapWindows,
     ExchangeWindows {
         first: u64,
         second: u64,
@@ -340,8 +290,6 @@ pub(crate) enum PluginMutation {
         direction: crate::split::tree::SplitDirection,
         delta: i32,
     },
-    /// Focus the previously focused window.
-    FocusPreviousWindow,
     FocusWindow {
         win: u64,
     },
@@ -471,14 +419,6 @@ pub(crate) enum PluginMutation {
         namespace: Option<String>,
         kind_prefix: Option<String>,
     },
-    RemoveAnnotation {
-        buf: DocumentId,
-        id: u64,
-    },
-    ClearAnnotations {
-        buf: DocumentId,
-        kind_prefix: String,
-    },
     /// Register a handler for an annotation (kind, verb). With `command` set, the
     /// verb runs that ex command; otherwise it routes back to the Lua host.
     RegisterAnnotationAction {
@@ -496,12 +436,6 @@ pub(crate) enum PluginMutation {
     },
     UnloadPlugin {
         owner: String,
-    },
-    /// Create and activate an in-memory buffer. Fires `BufOpen` after creation.
-    CreateScratchBuf {
-        id: DocumentId,
-        name: String,
-        lines: Vec<String>,
     },
     ReloadBuffer {
         buf: DocumentId,
@@ -571,26 +505,6 @@ impl PluginMutation {
     )> {
         use crate::document::ops::BufferChange;
         Some(match self {
-            Self::AppendLines { buf, lines } => {
-                (*buf, "text edit", BufferChange::AppendLines(lines))
-            }
-            Self::InsertAtCursor { buf, text } => (*buf, "text edit", BufferChange::Insert(text)),
-            Self::DeleteBefore { buf, count } => (
-                *buf,
-                "text edit",
-                BufferChange::DeleteNear {
-                    count: *count,
-                    backward: true,
-                },
-            ),
-            Self::DeleteForward { buf, count } => (
-                *buf,
-                "text edit",
-                BufferChange::DeleteNear {
-                    count: *count,
-                    backward: false,
-                },
-            ),
             Self::ReplaceText { buf, edits } => {
                 (*buf, "text edit", BufferChange::ReplaceText(edits))
             }
@@ -608,40 +522,9 @@ impl PluginMutation {
                     lines,
                 },
             ),
-            Self::SetCursor { buf, row, col } => (
-                *buf,
-                "set_cursor",
-                BufferChange::Cursor {
-                    row: row.saturating_sub(1),
-                    col: *col,
-                },
-            ),
-            Self::CenterOnLine { buf, row } => (
-                *buf,
-                "center_on_line",
-                BufferChange::Center {
-                    row: row.saturating_sub(1),
-                },
-            ),
             _ => return None,
         })
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum HighlightRange {
-    #[cfg(feature = "treesitter")]
-    Bytes(std::ops::Range<usize>),
-    Points {
-        start: (usize, usize),
-        end: (usize, usize),
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum HighlightSpec {
-    Group(String),
-    Style(crate::annotations::presentation::StyleOverride),
 }
 
 /// Where a plugin-authored annotation is anchored.

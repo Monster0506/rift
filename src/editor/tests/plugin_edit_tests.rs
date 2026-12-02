@@ -54,9 +54,13 @@ fn replace_lines_with_an_empty_list_deletes_whole_lines() {
 #[test]
 fn plugin_line_writes_leave_read_only_buffers_unchanged() {
     for mutation in [
-        Box::new(|buf| PluginMutation::AppendLines {
+        Box::new(|buf| PluginMutation::ReplaceText {
             buf,
-            lines: vec!["four".to_string()],
+            edits: vec![crate::document::ops::TextEdit {
+                start: 13,
+                end: 13,
+                text: "\nfour".to_string(),
+            }],
         }) as Box<dyn FnOnce(DocumentId) -> PluginMutation>,
         Box::new(replace_lines(2, 2, &["TWO"])),
     ] {
@@ -74,27 +78,14 @@ fn plugin_line_writes_leave_read_only_buffers_unchanged() {
 }
 
 #[test]
-fn set_cursor_clamps_the_column_to_its_line() {
-    let (_, cursor) = apply("one\ntwo\nthree", |buf| PluginMutation::SetCursor {
-        buf,
-        row: 1,
-        col: 50,
-    });
-    assert_eq!(cursor, 3);
-
-    let (_, cursor) = apply("one\ntwo\nthree", |buf| PluginMutation::SetCursor {
-        buf,
-        row: 9,
-        col: 2,
-    });
-    assert_eq!(cursor, 10);
-}
-
-#[test]
 fn writes_queued_for_a_closed_buffer_do_not_reach_the_active_one() {
-    let (text, _) = apply("one", |_| PluginMutation::InsertAtCursor {
+    let (text, _) = apply("one", |_| PluginMutation::ReplaceText {
         buf: DocumentId::new(9999),
-        text: "stray ".to_string(),
+        edits: vec![crate::document::ops::TextEdit {
+            start: 0,
+            end: 0,
+            text: "stray ".to_string(),
+        }],
     });
     assert_eq!(text, "one");
 }

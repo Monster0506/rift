@@ -58,20 +58,6 @@ fn f64_to_u64(x: f64) -> u64 {
     mantissa >> (EXPONENT_BIAS_SHIFTED - exponent)
 }
 
-#[cfg(any(feature = "plugins", test))]
-/// Truncates toward zero, saturating at the `i64` range. NaN gives 0.
-#[must_use]
-pub(crate) fn f64_to_i64(x: f64) -> i64 {
-    if x.is_nan() {
-        return 0;
-    }
-    if x < 0.0 {
-        let magnitude = f64_to_u64(-x);
-        return i64::try_from(magnitude).map_or(i64::MIN, |v| -v);
-    }
-    i64::try_from(f64_to_u64(x)).unwrap_or(i64::MAX)
-}
-
 /// Truncates toward zero. NaN and negatives give 0; saturates at `usize::MAX`.
 #[must_use]
 pub(crate) fn f64_to_usize(x: f64) -> usize {

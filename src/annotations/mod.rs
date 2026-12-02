@@ -447,26 +447,12 @@ impl AnnotationStore {
         }
     }
 
-    #[cfg(any(feature = "plugins", test))]
-    pub(crate) fn remove(&mut self, id: AnnotationId) -> bool {
-        let before = self.annotations.len();
-        self.annotations.retain(|a| a.id != id);
-        self.invalidate_index();
-        self.annotations.len() != before
-    }
-
     pub(crate) fn get(&self, id: AnnotationId) -> Option<&Annotation> {
         self.annotations.iter().find(|a| a.id == id)
     }
 
     pub(crate) fn clear(&mut self) {
         self.annotations.clear();
-        self.invalidate_index();
-    }
-
-    #[cfg(feature = "plugins")]
-    fn clear_by_owner(&mut self, owner: &AnnotationOwner) {
-        self.annotations.retain(|a| &a.owner != owner);
         self.invalidate_index();
     }
 
@@ -1002,34 +988,6 @@ impl AnnotationStore {
         self.annotations.iter().filter(|a| {
             a.kind.matches_prefix(well_known::LSP_DIAGNOSTIC) && a.owner == AnnotationOwner::Lsp
         })
-    }
-
-    #[cfg(feature = "plugins")]
-    pub(crate) fn add_ns_highlight(
-        &mut self,
-        ns: &str,
-        start: usize,
-        end: usize,
-        presentation: Presentation,
-    ) -> AnnotationId {
-        self.add(
-            Annotation::new(
-                Kind::new(well_known::PLUGIN_HIGHLIGHT),
-                Anchor::range(start, end),
-                Self::ns_owner(ns),
-            )
-            .with_presentation(presentation),
-        )
-    }
-
-    #[cfg(feature = "plugins")]
-    pub(crate) fn clear_ns_highlights(&mut self, ns: &str) {
-        self.clear_by_owner(&Self::ns_owner(ns));
-    }
-
-    #[cfg(feature = "plugins")]
-    fn ns_owner(ns: &str) -> AnnotationOwner {
-        AnnotationOwner::Plugin(format!("hl:{ns}").into())
     }
 
     #[cfg(test)]

@@ -120,6 +120,7 @@ pub(crate) enum SettingEffect {
     None,
     Redraw,
     ResizeClipboard,
+    CursorHoldDelay,
 }
 
 #[derive(Debug, Clone)]

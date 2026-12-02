@@ -21,16 +21,6 @@ impl Document {
     }
 
     #[cfg(feature = "plugins")]
-    pub(crate) fn clear_annotations_by_kind(&mut self, prefix: &str) {
-        self.annotations.clear_by_kind_prefix(prefix);
-    }
-
-    #[cfg(feature = "plugins")]
-    pub(crate) fn unannotate(&mut self, id: AnnotationId) -> bool {
-        self.annotations.remove(id)
-    }
-
-    #[cfg(feature = "plugins")]
     pub(crate) fn unannotate_where(&mut self, matches: impl Fn(&Annotation) -> bool) -> usize {
         self.annotations.remove_where(matches)
     }

@@ -1,7 +1,5 @@
 use super::common::*;
 use super::*;
-use crate::annotations::kind::well_known;
-use crate::annotations::Anchor;
 use crate::color::Color;
 use crate::document::ops::{Edit, EditSource};
 use crate::test_utils::MockTerminal;
@@ -271,50 +269,13 @@ fn plugins_restyle_the_selection_through_the_ui_selection_group() {
 }
 
 #[test]
-fn namespaced_highlights_from_nodes_render_over_syntax() {
-    let mut editor = editor_with(RUST, "rust");
-    set_cursor(&mut editor, "answer");
-    lua(
-        &mut editor,
-        r##"
-        local node = rift.treesitter.get_node()
-        rift.highlight.add("probe", node, { fg = "#00ff00", underline = true })
-        "##,
-    );
-    let ranges: Vec<(usize, usize)> = editor
-        .active_document()
-        .annotations
-        .query_kind(well_known::PLUGIN_HIGHLIGHT)
-        .map(|a| match a.anchor {
-            Anchor::Range(s, e) => (s.offset, e.offset),
-            other => panic!("unexpected anchor {other:?}"),
-        })
-        .collect();
-    let start = RUST.find("answer").unwrap();
-    assert_eq!(ranges, vec![(start, start + "answer".len())]);
-    let cell = cell_of(&mut editor, 1, "answer");
-    assert_eq!(cell.fg, Some(Color::Rgb { r: 0, g: 255, b: 0 }));
-    assert!(cell.attrs.is_underline());
-
-    lua(&mut editor, "rift.highlight.clear('probe')");
-    assert_eq!(
-        editor
-            .active_document()
-            .annotations
-            .query_kind(well_known::PLUGIN_HIGHLIGHT)
-            .count(),
-        0
-    );
-}
-
-#[test]
 fn syntax_updated_hands_handlers_the_reparsed_tree() {
     let mut editor = editor_with(RUST, "rust");
     lua(
         &mut editor,
         r#"
         SEEN = {}
-        rift.on("SyntaxUpdated", function(ev)
+        rift.event.on("SyntaxUpdated", function(ev)
           local tree = rift.treesitter.get_tree(ev.buf)
           SEEN[#SEEN + 1] = (ev.lang or "none") .. ":" .. (tree and tree:root():child_count() or 0)
         end)
@@ -343,58 +304,6 @@ fn syntax_updated_hands_handlers_the_reparsed_tree() {
 }
 
 #[test]
-fn tree_is_stale_after_a_local_edit_until_the_next_syntax_update() {
-    let mut editor = editor_with(RUST, "rust");
-    lua(
-        &mut editor,
-        r#"
-        STALE = {}
-        rift.on("SyntaxUpdated", function()
-          STALE[#STALE + 1] = rift.treesitter.get_tree():is_stale()
-        end)
-        "#,
-    );
-    lua(
-        &mut editor,
-        r#"
-        local tree = rift.treesitter.get_tree()
-        assert(not tree:is_stale())
-        rift.insert("// note\n")
-        assert(tree:is_stale())
-        assert(rift.treesitter.get_tree():is_stale())
-        "#,
-    );
-    editor.update_and_render().unwrap();
-    lua(
-        &mut editor,
-        "assert(#STALE > 0 and STALE[#STALE] == false, tostring(STALE[#STALE])) \
-         assert(not rift.treesitter.get_tree():is_stale())",
-    );
-}
-
-#[test]
-fn background_tree_is_stale_after_a_local_edit() {
-    let mut editor = editor_with(RUST, "rust");
-    let first = editor.active_document_id().get();
-    lua(&mut editor, "rift.create_scratch_buf('other', { 'x' })");
-    lua(
-        &mut editor,
-        &format!(
-            r#"
-            assert(rift.current_buf().id ~= {first})
-            assert(rift.get_filetype({{ buf = {first} }}) == 'rust')
-            assert(rift.get_filetype() == nil)
-            local tree = rift.treesitter.get_tree({first})
-            assert(not tree:is_stale())
-            rift.insert("// note\n", {{ buf = {first} }})
-            assert(tree:is_stale())
-            assert(rift.treesitter.get_tree() == nil)
-            "#
-        ),
-    );
-}
-
-#[test]
 fn parse_and_captures_at_cover_strings_and_injected_layers() {
     let mut editor = editor_with("# Title\n\n```rust\nlet x = 1;\n```\n", "markdown");
     set_cursor(&mut editor, "let");
@@ -412,25 +321,5 @@ fn parse_and_captures_at_cover_strings_and_injected_layers() {
         assert(tree:buf() == nil and tree:lang() == "lua" and tree:root():child_count() == 1)
         assert(tree:root():child(1):text() == "local t = { 1, 2 }")
         "#,
-    );
-}
-
-#[test]
-fn cursor_moved_handlers_read_the_moved_cursor() {
-    let mut editor = editor_with(RUST, "rust");
-    lua(
-        &mut editor,
-        "MOVES = {} rift.on('CursorMoved', function(ev) local r, c = rift.get_cursor(); MOVES[#MOVES + 1] = (r == ev.row and c == ev.col) end)",
-    );
-    for _ in 0..3 {
-        editor.execute_buffer_command(crate::command::Command::MoveBy(
-            crate::action::Motion::Right,
-            1,
-        ));
-        editor.update_and_render().unwrap();
-    }
-    lua(
-        &mut editor,
-        "assert(#MOVES == 3); for _, ok in ipairs(MOVES) do assert(ok) end",
     );
 }

@@ -88,22 +88,6 @@ impl<T: TerminalBackend> Editor<T> {
         Ok(target)
     }
 
-    /// # Errors
-    /// Returns `Err` when the scratch document cannot be created or switched to.
-    #[cfg(any(feature = "plugins", test))]
-    pub(super) fn create_scratch_buffer(
-        &mut self,
-        reservation: crate::document::manager::CreationReservation,
-        title: String,
-        lines: &[String],
-    ) -> Result<crate::document::DocumentId, RiftError> {
-        let id = reservation.id();
-        let mut doc = crate::document::Document::new_scratch(id, title, lines);
-        doc.set_handle(reservation.handle());
-        let draft = crate::document::manager::DocumentDraft::new(reservation, doc)?;
-        self.open_plugin_draft(draft)
-    }
-
     #[cfg(any(feature = "plugins", test))]
     pub(super) fn open_plugin_draft(
         &mut self,

@@ -1116,7 +1116,7 @@ fn has_notification(e: &Editor<MockTerminal>, prefix: &str) -> bool {
 #[test]
 fn annotation_action_error_reaches_a_notification() {
     let mut e = editor_with_failing_plugin(
-        "rift.annotations.on_action('test.run', 'run', function(_ctx) error('boom') end)",
+        "rift.annotation.on_action('test.run', 'run', function(_ctx) error('boom') end)",
     );
     assert!(e.activate_annotation_at_cursor());
     assert!(has_notification(&e, "[failing:test.run.run] "));
@@ -1126,45 +1126,8 @@ fn annotation_action_error_reaches_a_notification() {
 #[test]
 fn annotation_hook_error_reaches_a_notification() {
     let mut e = editor_with_failing_plugin(
-        "rift.annotations.on_enter('test.run', function(_ctx) error('boom') end)",
+        "rift.annotation.on_enter('test.run', function(_ctx) error('boom') end)",
     );
     e.update_annotation_hover();
     assert!(has_notification(&e, "[failing:test.run.on_enter] "));
-}
-
-#[cfg(feature = "plugins")]
-#[test]
-fn annotation_action_reads_the_cursor_at_activation() {
-    let mut e = editor_with_failing_plugin(
-        "rift.annotations.on_action('test.run', 'run', function(_ctx) \
-           local _, col = rift.get_cursor() _G.seen = col \
-         end)",
-    );
-    e.active_document()
-        .set_cursor(4, crate::document::ops::CursorCause::User)
-        .ok();
-
-    assert!(e.activate_annotation_at_cursor());
-
-    let err = e
-        .plugin_host
-        .lua_exec("assert(_G.seen == 4, tostring(_G.seen))");
-    assert!(err.is_none(), "{err:?}");
-}
-
-#[cfg(feature = "plugins")]
-#[test]
-fn annotation_on_enter_reads_the_cursor_that_entered() {
-    let mut e = editor_with_failing_plugin(
-        "rift.annotations.on_enter('test.run', function(_ctx) \
-           local _, col = rift.get_cursor() _G.seen = col \
-         end)",
-    );
-
-    e.update_annotation_hover();
-
-    let err = e
-        .plugin_host
-        .lua_exec("assert(_G.seen == 2, tostring(_G.seen))");
-    assert!(err.is_none(), "{err:?}");
 }

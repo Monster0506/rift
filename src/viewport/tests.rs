@@ -281,8 +281,4 @@ fn integer_scroll_paths_reset_sub_line_offset() {
         top_visual_row: 0,
     });
     assert_sub_line_offset(viewport.sub_line_offset(), 0.0);
-
-    viewport.set_sub_line_offset(0.7);
-    viewport.center_on(5, 100);
-    assert_sub_line_offset(viewport.sub_line_offset(), 0.0);
 }

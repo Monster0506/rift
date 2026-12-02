@@ -67,19 +67,3 @@ fn notify_command_uses_the_same_ttl_table() {
     editor.execute_command_line("set nosuchoption");
     assert_one_ttl_table(&editor, 5);
 }
-
-#[cfg(feature = "plugins")]
-#[test]
-fn plugin_notify_uses_the_same_ttl_table() {
-    let mut editor = editor();
-    editor.plugin_host.mark_lua_used();
-    editor.update_lua_state();
-    for kind in ["info", "warn", "error"] {
-        let err = editor
-            .plugin_host
-            .lua_exec(&format!("rift.notify('{kind}', 'from-lua')"));
-        assert!(err.is_none(), "{err:?}");
-    }
-    editor.apply_plugin_mutations();
-    assert_one_ttl_table(&editor, 3);
-}

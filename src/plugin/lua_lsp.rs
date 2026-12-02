@@ -78,7 +78,6 @@ impl LuaHost {
         }
 
         Self::register_lsp_actions(lua, &lsp, shared)?;
-        Self::register_lsp_diagnostic_query(lua, &lsp, shared)?;
         Self::register_lsp_clients(lua, &lsp, shared)?;
         Self::register_lsp_requests(lua, &lsp, shared)?;
         api.set("lsp", lsp)?;
@@ -92,15 +91,11 @@ impl LuaHost {
         shared: &Rc<RefCell<LuaSharedState>>,
     ) -> LuaResult<()> {
         for (name, action) in [
-            ("goto_definition", EditorAction::LspGotoDefinition),
+            ("definition", EditorAction::LspGotoDefinition),
             ("references", EditorAction::LspReferences),
             ("hover", EditorAction::LspHover),
-            ("rename_dialog", EditorAction::LspRename),
             ("format", EditorAction::LspFormat),
             ("code_action", EditorAction::LspCodeAction),
-            ("diagnostic_next", EditorAction::LspDiagnosticNext),
-            ("diagnostic_prev", EditorAction::LspDiagnosticPrev),
-            ("diagnostics_panel", EditorAction::LspDiagnosticsPanel),
         ] {
             let sh = Rc::clone(shared);
             let f = lua.create_function(move |_, ()| {
@@ -122,47 +117,6 @@ impl LuaHost {
                 Ok(())
             })?;
             lsp.set("rename", f)?;
-        }
-
-        Ok(())
-    }
-
-    #[cfg(feature = "lsp")]
-    fn register_lsp_diagnostic_query(
-        lua: &Lua,
-        lsp: &LuaTable,
-        shared: &Rc<RefCell<LuaSharedState>>,
-    ) -> LuaResult<()> {
-        // rift.lsp.get_diagnostics([uri]) -> array of {line, col, severity, message}
-        {
-            let sh = Rc::clone(shared);
-            let f = lua.create_function(move |lua, uri: Option<String>| {
-                let s = sh.borrow();
-                let result = lua.create_table()?;
-                let lookup_key = if let Some(u) = uri {
-                    Some(u)
-                } else {
-                    s.snapshot(s.current_id())
-                        .and_then(|snap| snap.meta.file_path.as_deref())
-                        .map(|p| {
-                            format!("file:///{}", p.replace('\\', "/").trim_start_matches('/'))
-                        })
-                };
-                if let Some(key) = lookup_key {
-                    if let Some(diags) = s.lsp_diagnostics.get(&key) {
-                        for (i, (line, col, severity, message)) in diags.iter().enumerate() {
-                            let entry = lua.create_table()?;
-                            entry.set("line", i64::from(*line) + 1)?; // 1-indexed for Lua
-                            entry.set("col", i64::from(*col))?;
-                            entry.set("severity", i64::from(*severity))?;
-                            entry.set("message", message.as_str())?;
-                            result.set(i + 1, entry)?;
-                        }
-                    }
-                }
-                Ok(result)
-            })?;
-            lsp.set("get_diagnostics", f)?;
         }
 
         Ok(())

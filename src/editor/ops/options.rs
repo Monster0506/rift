@@ -51,6 +51,12 @@ impl<T: TerminalBackend> Editor<T> {
                     self.refresh_clipboard_buffer_if_open();
                 }
             }
+            SettingEffect::CursorHoldDelay => {
+                #[cfg(feature = "plugins")]
+                self.plugin_host.set_cursor_hold_delay_ms(
+                    u32::try_from(self.state.settings.cursor_hold_delay_ms()).unwrap_or(u32::MAX),
+                );
+            }
         }
         #[cfg(feature = "plugins")]
         {

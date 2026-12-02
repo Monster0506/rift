@@ -143,7 +143,7 @@ fn run_loop_delivers_output_without_other_plugin_calls() {
     run_lua(
         &mut editor,
         &format!(
-            "rift.job.shell({:?}, {{ on_stdout = function(lines) rift.notify('info', 'job said ' .. lines[1]) end }})",
+            "rift.job.shell({:?}, {{ on_stdout = function(lines) rift.notify('job said ' .. lines[1], 'info') end }})",
             echo_lines(&["ping"])
         ),
     );
@@ -156,54 +156,6 @@ fn run_loop_delivers_output_without_other_plugin_calls() {
         editor.tick().unwrap();
         std::thread::sleep(Duration::from_millis(5));
     }
-}
-
-#[test]
-fn send_reaches_stdin_and_close_stdin_ends_the_child() {
-    let mut editor = lua_editor();
-    let exe = std::env::current_exe().unwrap();
-    let test_name = format!(
-        "{}::stdin_echo_child",
-        module_path!().split_once("::").unwrap().1
-    );
-    run_lua(
-        &mut editor,
-        &format!(
-            "_G.out = {{}} \
-             _G.id = rift.job.start({{ cmd = {exe:?}, args = {{ {test_name:?}, '--exact', '--nocapture', '-q' }}, \
-               env = {{ {CHILD_ENV} = '1' }}, \
-               on_stdout = function(lines) for _, l in ipairs(lines) do \
-                 if l:sub(1, 5) == 'echo:' then table.insert(_G.out, l) end end end, \
-               on_exit = function(code) _G.code = code end }}) \
-             assert(rift.job.send(_G.id, 'hello\\n'))"
-        ),
-    );
-    tick_until(&mut editor, "#_G.out == 1");
-    assert!(lua_holds(
-        &editor,
-        "_G.out[1] == 'echo:hello' and _G.code == nil"
-    ));
-
-    run_lua(&mut editor, "assert(rift.job.close_stdin(_G.id))");
-    tick_until(&mut editor, "_G.code ~= nil");
-    assert!(lua_holds(&editor, "_G.code == 0"));
-}
-
-#[test]
-fn stop_kills_a_long_running_child_tree() {
-    let mut editor = lua_editor();
-    run_lua(
-        &mut editor,
-        &format!(
-            "_G.id = rift.job.shell({:?}, {{ on_exit = function(code) _G.code = code end }})",
-            long_running()
-        ),
-    );
-    let probe = only_probe(&editor);
-    run_lua(&mut editor, "assert(rift.job.stop(_G.id))");
-    tick_until(&mut editor, "_G.code ~= nil");
-    assert!(lua_holds(&editor, "_G.code == 137"));
-    assert!(probe.has_exited());
 }
 
 #[test]
@@ -223,7 +175,7 @@ fn unload_stops_the_plugins_jobs_without_calling_back() {
     let probe = only_probe(&editor);
 
     let name = path.file_stem().unwrap().to_string_lossy().into_owned();
-    run_lua(&mut editor, &format!("rift.plugins.unload({name:?})"));
+    run_lua(&mut editor, &format!("rift.plugin.unload({name:?})"));
     wait_for_exit(&probe);
     let deadline = Instant::now() + DEADLINE;
     while !editor.plugin_jobs.is_empty() {
@@ -289,8 +241,8 @@ fn output_from_a_retired_generation_is_dropped() {
         "chatty.lua",
         &format!(
             "rift.job.shell({:?}, {{ \
-               on_stdout = function() rift.notify('info', 'stale output') end, \
-               on_exit = function() rift.notify('info', 'stale exit') end }})",
+               on_stdout = function() rift.notify('stale output', 'info') end, \
+               on_exit = function() rift.notify('stale exit', 'info') end }})",
             echo_lines(&["late"])
         ),
     );
@@ -328,21 +280,4 @@ fn dropping_the_editor_kills_running_jobs() {
     drop(editor);
 
     wait_for_exit(&probe);
-}
-
-#[test]
-fn job_callback_reads_state_changed_after_the_start() {
-    let mut editor = lua_editor();
-    load_text(&mut editor, "one\ntwo\n");
-    run_lua(
-        &mut editor,
-        "rift.job.shell('exit 0', { on_exit = function() _G.seen = rift.get_cursor() end })",
-    );
-    editor
-        .active_document()
-        .set_cursor(4, crate::document::ops::CursorCause::User)
-        .unwrap();
-
-    tick_until(&mut editor, "_G.seen ~= nil");
-    assert!(lua_holds(&editor, "_G.seen == 2"));
 }

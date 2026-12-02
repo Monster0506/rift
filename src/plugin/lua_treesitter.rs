@@ -1,5 +1,6 @@
-use super::{buf_or_current, lua_index, lua_int, opts_target, LuaSharedState};
+use super::{buf_or_current, lua_int, opts_target, LuaSharedState};
 use crate::document::DocumentId;
+use crate::plugin::lua_value::lua_index;
 use crate::plugin::PluginMutation;
 use crate::syntax::loader::QueryKind;
 use crate::syntax::snapshot::{QueryWindow, SnapshotText, SyntaxSnapshot};

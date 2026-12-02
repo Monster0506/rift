@@ -22,54 +22,8 @@ impl LuaHost {
         job.set(
             "start",
             lua.create_function(move |lua, opts: LuaTable| {
-                let program: String = opts.get("cmd")?;
-                let args: Option<Vec<String>> = opts.get("args")?;
-                let command = JobCommand::Program {
-                    program,
-                    args: args.unwrap_or_default(),
-                };
-                Self::start_job(lua, &sh, command, &opts)
-            })?,
-        )?;
-        let sh = Rc::clone(shared);
-        job.set(
-            "shell",
-            lua.create_function(move |lua, (line, opts): (String, Option<LuaTable>)| {
-                let opts = match opts {
-                    Some(opts) => opts,
-                    None => lua.create_table()?,
-                };
-                Self::start_job(lua, &sh, JobCommand::Shell(line), &opts)
-            })?,
-        )?;
-        let sh = Rc::clone(shared);
-        job.set(
-            "send",
-            lua.create_function(move |lua, (id, data): (u64, LuaString)| {
-                let data = data.as_bytes().to_vec();
-                Self::queue_job_control(lua, &sh, id, PluginMutation::JobInput { id, data })
-            })?,
-        )?;
-        let sh = Rc::clone(shared);
-        job.set(
-            "close_stdin",
-            lua.create_function(move |lua, id: u64| {
-                Self::queue_job_control(lua, &sh, id, PluginMutation::JobCloseStdin(id))
-            })?,
-        )?;
-        let sh = Rc::clone(shared);
-        job.set(
-            "stop",
-            lua.create_function(move |lua, id: u64| {
-                Self::queue_job_control(lua, &sh, id, PluginMutation::StopJob(id))
-            })?,
-        )?;
-        let sh = Rc::clone(shared);
-        job.set(
-            "spawn",
-            lua.create_function(move |lua, opts: LuaTable| {
                 let program = opts.get::<Option<String>>("cmd")?.ok_or_else(|| {
-                    LuaError::RuntimeError("rift.job.spawn: cmd is required".into())
+                    LuaError::RuntimeError("rift.job.start: cmd is required".into())
                 })?;
                 let args: Option<Vec<String>> = opts.get("args")?;
                 let command = JobCommand::Program {
@@ -81,7 +35,7 @@ impl LuaHost {
         )?;
         let sh = Rc::clone(shared);
         job.set(
-            "exec",
+            "shell",
             lua.create_function(move |lua, (line, opts): (String, Option<LuaTable>)| {
                 let opts = match opts {
                     Some(opts) => opts,

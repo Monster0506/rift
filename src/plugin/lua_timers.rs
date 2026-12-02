@@ -223,18 +223,11 @@ pub(super) fn register(lua: &Lua, api: &LuaTable, shared: &Shared) -> LuaResult<
     let sh = Rc::clone(shared);
     api.set(
         "defer",
-        lua.create_function(move |_, callback: LuaFunction| {
-            schedule(&sh, Duration::ZERO, None, callback)
+        lua.create_function(move |lua, callback: LuaFunction| {
+            timer_value(lua, schedule(&sh, Duration::ZERO, None, callback)?)
         })?,
     )?;
 
-    let sh = Rc::clone(shared);
-    let flat = lua.create_function(
-        move |_, (ms, callback, opts): (u64, LuaFunction, Option<LuaTable>)| {
-            let repeat = repeat_opt(opts.as_ref())?;
-            start_timer(&sh, ms, repeat, callback)
-        },
-    )?;
     let timer = lua.create_table()?;
     let sh = Rc::clone(shared);
     timer.set(
@@ -257,19 +250,7 @@ pub(super) fn register(lua: &Lua, api: &LuaTable, shared: &Shared) -> LuaResult<
             Ok(handles)
         })?,
     )?;
-    let meta = lua.create_table()?;
-    meta.set(
-        "__call",
-        lua.create_function(move |_, (_, args): (LuaValue, LuaMultiValue)| flat.call::<u64>(args))?,
-    )?;
-    timer.set_metatable(Some(meta))?;
     api.set("timer", timer)?;
-
-    let sh = Rc::clone(shared);
-    api.set(
-        "timer_stop",
-        lua.create_function(move |_, id: u64| Ok(sh.borrow_mut().timers.remove(id).is_some()))?,
-    )?;
 
     let sh = Rc::clone(shared);
     lua.globals().set(

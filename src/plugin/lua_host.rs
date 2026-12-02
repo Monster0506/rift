@@ -8,9 +8,9 @@ use crate::notification::NotificationType;
 use crate::plugin::events::SaveRequestId;
 pub(crate) use crate::plugin::lua_state::{
     AnnotationView, BufAnnotations, BufEntry, BufMeta, BufUpdate, HistoryAvailability,
-    LspClientInfo, LspDiagnosticsSnapshot, StateUpdate, SyncKeys, WinEntry,
+    LspClientInfo, LspDiagnosticsSnapshot, RingEntry, StateUpdate, SyncKeys, WinEntry,
 };
-use crate::plugin::lua_value::{lua_index, lua_int, value_into_lua};
+use crate::plugin::lua_value::{lua_int, value_into_lua};
 use crate::plugin::PluginMutation;
 use mlua::prelude::*;
 use std::cell::RefCell;
@@ -164,23 +164,6 @@ const fn anchor_view(anchor: &crate::plugin::AnnotationAnchorSpec) -> (&'static 
     }
 }
 
-/// Build the Lua table a query function hands back for one annotation.
-fn annotation_view_to_table(lua: &Lua, v: &AnnotationView) -> LuaResult<LuaTable> {
-    let t = lua.create_table()?;
-    t.set("id", v.id)?;
-    t.set("kind", v.kind.as_ref())?;
-    t.set("owner", v.owner)?;
-    t.set("anchor", v.anchor)?;
-    t.set("start", lua_int(v.start))?;
-    t.set("end", lua_int(v.end))?;
-    t.set("visible", v.visible)?;
-    t.set("interactive", v.interactive)?;
-    if let Ok(p) = value_into_lua(v.payload.clone(), lua) {
-        t.set("payload", p)?;
-    }
-    Ok(t)
-}
-
 #[derive(Default)]
 struct MutationLog {
     origin: Option<crate::plugin::PluginGeneration>,
@@ -262,6 +245,8 @@ struct LuaSharedState {
     timers: timer_api::Timers,
     plugin_options: plugin_options_api::PluginOptions,
     search_pattern: Option<String>,
+    clipboard_ring: Vec<RingEntry>,
+    system_clipboard: crate::clipboard::SystemClipboardCache,
     #[cfg(feature = "treesitter")]
     language_loader: Arc<crate::syntax::loader::LanguageLoader>,
     #[cfg(feature = "treesitter")]
@@ -302,7 +287,7 @@ impl BufSnapshot {
         }
         if let Some(meta) = update.meta {
             let (row, col) = meta.cursor;
-            let _ = BufferChange::Cursor { row, col }
+            BufferChange::Cursor { row, col }
                 .apply(BufferTarget::Snapshot(&mut self.buffer, meta.edit_policy));
             self.meta = meta;
         }
@@ -446,7 +431,7 @@ impl LuaSharedState {
                 let buffer = &mut snap.buffer;
                 let revision = buffer.revision();
                 let cursor = buffer.cursor();
-                let _ = change.apply(BufferTarget::Snapshot(buffer, snap.meta.edit_policy));
+                change.apply(BufferTarget::Snapshot(buffer, snap.meta.edit_policy));
                 let text_changed = buffer.revision() != revision;
                 if text_changed {
                     snap.meta.is_dirty = true;
@@ -504,11 +489,8 @@ impl LuaSharedState {
         self.buf_list.push(BufEntry {
             id: usize::try_from(id).map_err(LuaError::external)?,
             name: title.unwrap_or(kind).to_string(),
-            is_dirty: false,
             is_current: false,
-            kind: kind.to_string(),
             path: path.map(str::to_string),
-            line_count: buffer.get_total_lines(),
             is_read_only: read_only,
         });
         self.bufs.insert(
@@ -590,6 +572,8 @@ impl LuaSharedState {
             timers: timer_api::Timers::default(),
             plugin_options: plugin_options_api::PluginOptions::default(),
             search_pattern: None,
+            clipboard_ring: Vec::new(),
+            system_clipboard: crate::clipboard::SystemClipboardCache::new(),
             #[cfg(feature = "treesitter")]
             language_loader,
             #[cfg(feature = "treesitter")]
@@ -625,22 +609,6 @@ pub(super) struct LuaHost {
 }
 
 const PRELUDE: &str = r#"
-function rift.get_current_line(opts)
-    local row = select(1, rift.get_cursor(opts))
-    local lines = rift.get_lines(row, row, opts)
-    return lines[1] or ""
-end
-
-function rift.set_current_line(text, opts)
-    local row = select(1, rift.get_cursor(opts))
-    rift.replace_lines(row, row, {text}, opts)
-end
-
-function rift.delete_current_line(opts)
-    local row = select(1, rift.get_cursor(opts))
-    rift.replace_lines(row, row, {}, opts)
-end
-
 -- rift.inspect(val) -> string  (pretty-prints any Lua value)
 function rift.inspect(val, _depth)
     local depth = _depth or 0
@@ -788,30 +756,13 @@ do
     end
 end
 
--- Returns the word (alphanumeric + underscore) under the cursor, or "" if none.
-function rift.get_word_at_cursor(opts)
-    local row, col = rift.get_cursor(opts)
-    local line = rift.get_lines(row, row, opts)[1] or ""
-    -- col is 0-indexed byte offset; Lua strings are 1-indexed
-    local pos = col + 1
-    if pos > #line then pos = #line end
-    if pos < 1 or not line:sub(pos, pos):match("[%w_]") then return "" end
-    -- Walk left to start of word
-    local s = pos
-    while s > 1 and line:sub(s - 1, s - 1):match("[%w_]") do s = s - 1 end
-    -- Walk right to end of word
-    local e = pos
-    while e < #line and line:sub(e + 1, e + 1):match("[%w_]") do e = e + 1 end
-    return line:sub(s, e)
-end
-
 function rift.debounce(fn, ms)
-    local id
+    local timer
     return function(...)
         local args = table.pack(...)
-        if id then rift.timer_stop(id) end
-        id = rift.timer(ms, function()
-            id = nil
+        if timer then timer:stop() end
+        timer = rift.timer.start(ms, function()
+            timer = nil
             fn(table.unpack(args, 1, args.n))
         end)
     end
@@ -820,7 +771,7 @@ end
 function rift.throttle(fn, ms)
     local waiting, pending
     local function open_window()
-        waiting = rift.timer(ms, function()
+        waiting = rift.timer.start(ms, function()
             waiting = nil
             if pending then
                 local args = pending
@@ -844,34 +795,7 @@ function rift.schedule(fn)
     rift.defer(fn)
 end
 
--- rift.plugins - plugin ownership and lifecycle management
-rift.plugins = {}
-rift.plugins.enable = _rift_enable_plugin
-
--- rift.plugins.list() -> string[]
-function rift.plugins.list()
-    local seen = {}
-    for _, name in pairs(_rift_slot_plugin) do seen[name] = true end
-    for _, registry in ipairs({
-        _rift_commands, _rift_actions, _rift_action_handlers,
-        _rift_enter_handlers, _rift_leave_handlers, _rift_buffer_kinds,
-        _rift_annotation_kinds, _rift_annotation_bindings, _rift_jobs
-    }) do
-        for _, entry in pairs(registry) do
-            if entry.plugin then seen[entry.plugin] = true end
-        end
-    end
-    for name in pairs(_rift_plugin_keymaps) do seen[name] = true end
-    for name in pairs(_rift_plugin_timers()) do seen[name] = true end
-    for name in pairs(_rift_highlight_namespaces) do seen[name] = true end
-    for name in pairs(_rift_load_errors) do seen[name] = true end
-    local result = {}
-    for name in pairs(seen) do result[#result+1] = name end
-    table.sort(result)
-    return result
-end
-
-function rift.plugins.info(name)
+function _rift_plugin_info(name)
     local handlers = {}
     if _rift_plugin_slots[name] then
         for _, slot_id in ipairs(_rift_plugin_slots[name]) do
@@ -906,11 +830,10 @@ function rift.plugins.info(name)
     }
 end
 
--- rift.plugins.unload(name)
-function rift.plugins.unload(name)
+function _rift_plugin_unload(name)
     if _rift_plugin_slots[name] then
         for _, slot_id in ipairs(_rift_plugin_slots[name]) do
-            rift.off(slot_id)
+            rift.event.off(slot_id)
         end
         _rift_plugin_slots[name] = nil
     end
@@ -928,7 +851,7 @@ function rift.plugins.unload(name)
     for _, action_id in ipairs(to_remove) do _rift_actions[action_id] = nil end
     if _rift_plugin_keymaps[name] then
         for _, k in ipairs(_rift_plugin_keymaps[name]) do
-            rift.unmap(k.mode, k.keys)
+            rift.map.del(k.mode, k.keys)
         end
         _rift_plugin_keymaps[name] = nil
     end
@@ -945,9 +868,6 @@ function rift.plugins.unload(name)
     _rift_unload_owned(name)
     _rift_load_errors[name] = nil
 end
-
-_rift_plugin_unload = rift.plugins.unload
-_rift_plugin_info = rift.plugins.info
 
 function rift.job.run(cmd, opts, cb)
     if type(opts) == "function" then
@@ -980,9 +900,9 @@ function rift.job.run(cmd, opts, cb)
     if type(cmd) == "table" then
         spec.cmd = cmd[1]
         spec.args = { table.unpack(cmd, 2) }
-        return rift.job.spawn(spec)
+        return rift.job.start(spec)
     end
-    return rift.job.exec(cmd, spec)
+    return rift.job.shell(cmd, spec)
 end
 "#;
 
@@ -1083,38 +1003,20 @@ impl LuaHost {
         let api = lua.create_table()?;
 
         Self::register_lifecycle(&lua, &shared)?;
-        Self::register_handlers(&lua, &api, &shared)?;
-        Self::register_float(&lua, &api, &shared)?;
         Self::register_annotations(&lua, &api, &shared)?;
-        Self::register_cursor_lines(&lua, &api, &shared)?;
-        Self::register_commands(&lua, &api, &shared)?;
-        Self::register_emit(&lua, &api, &shared)?;
+        Self::register_registries(&lua)?;
         Self::register_jobs(&lua, &api, &shared)?;
-        Self::register_edits(&lua, &api, &shared)?;
-        Self::register_line_edits(&lua, &api, &shared)?;
-        Self::register_options(&lua, &api, &shared)?;
-        Self::register_buffer_info(&lua, &api, &shared)?;
-        Self::register_buffer_ops(&lua, &api, &shared)?;
-        Self::register_editor_state(&lua, &api, &shared)?;
-        Self::register_action_list(&lua, &api)?;
-        Self::register_scroll(&lua, &api, &shared)?;
-        Self::register_search(&lua, &api, &shared)?;
-        Self::register_keymaps(&lua, &api, &shared)?;
-        Self::register_windows(&lua, &api, &shared)?;
+        Self::register_buffers(&lua, &api, &shared)?;
+        editor_api::register_mode(&lua, &api, &shared)?;
         core_api::register(&lua, &api, &shared)?;
         windows_api::register(&lua, &api, &shared)?;
         options_api::register(&lua, &api, &shared)?;
         events_api::register(&lua, &api, &shared)?;
         actions_api::register(&lua, &api, &shared)?;
-        Self::register_filetypes(&lua, &api, &shared)?;
         #[cfg(feature = "lsp")]
         Self::register_lsp(&lua, &api, &shared)?;
         #[cfg(not(feature = "lsp"))]
         Self::register_lsp_stub(&lua, &api)?;
-        Self::register_package_path(&lua, &api)?;
-        Self::register_buffer_kind(&lua, &api, &shared)?;
-        Self::register_buffer_create(&lua, &api, &shared)?;
-        Self::register_buffer_vars(&lua, &api, &shared)?;
         highlight_api::register(&lua, &api, &shared)?;
         treesitter_api::register(&lua, &api, &shared)?;
         Self::register_services(&lua, &api, &shared)?;
@@ -1133,6 +1035,7 @@ impl LuaHost {
         api.set("ui", ui)?;
         timer_api::register(lua, api, shared)?;
         search_api::register(lua, api, shared)?;
+        clipboard_api::register(lua, api, shared)?;
         ui_api::register(lua, api, shared)
     }
 
@@ -1212,53 +1115,8 @@ impl LuaHost {
         Ok(())
     }
 
-    fn register_handlers(
-        lua: &Lua,
-        api: &LuaTable,
-        shared: &Rc<RefCell<LuaSharedState>>,
-    ) -> LuaResult<()> {
-        // rift.on(event_name, handler_fn) -> handle (integer)
-        // Returns a handle that can be passed to rift.off() to unregister.
-        {
-            let sh = Rc::clone(shared);
-            let on_fn =
-                lua.create_function(move |lua, (event_name, callback): (String, LuaFunction)| {
-                    Self::add_handler(lua, &sh, event_name, callback, |_| Ok(()))
-                })?;
-            api.set("on", on_fn)?;
-        }
-
-        // rift.off(handle) - unregister a handler by its slot handle
-        {
-            let f = lua.create_function(|lua, handle: i64| Self::remove_slot(lua, handle))?;
-            api.set("off", f)?;
-        }
-
-        // rift.notify(level, message)
-        // level: "info" | "warn" | "error" | "success"
-        {
-            let sh = Rc::clone(shared);
-            let f = lua.create_function(move |_, (level, message): (String, String)| {
-                let level = match level.as_str() {
-                    "warn" | "warning" => NotificationType::Warning,
-                    "error" => NotificationType::Error,
-                    "success" => NotificationType::Success,
-                    _ => NotificationType::Info,
-                };
-                sh.borrow_mut()
-                    .mutations
-                    .push(PluginMutation::Notify { message, level });
-                Ok(())
-            })?;
-            api.set("notify", f)?;
-        }
-
-        Ok(())
-    }
-
     fn register_lifecycle(lua: &Lua, shared: &Rc<RefCell<LuaSharedState>>) -> LuaResult<()> {
         for name in [
-            "_rift_highlight_namespaces",
             "_rift_annotation_kinds",
             "_rift_annotation_bindings",
             "_rift_load_errors",
@@ -1270,20 +1128,6 @@ impl LuaHost {
         lua.globals().set(
             "_rift_unload_owned",
             lua.create_function(move |lua, owner: String| {
-                let namespaces: LuaTable = lua.globals().get("_rift_highlight_namespaces")?;
-                if let Some(owned) = namespaces.get::<Option<LuaTable>>(owner.as_str())? {
-                    for ns in owned.pairs::<String, bool>() {
-                        let (ns, _) = ns?;
-                        sh.borrow_mut()
-                            .mutations
-                            .push(PluginMutation::ClearNsHighlights {
-                                buf: None,
-                                ns,
-                                owner: Some(owner.clone()),
-                            });
-                    }
-                    namespaces.set(owner.as_str(), LuaNil)?;
-                }
                 Self::stop_plugin_jobs(lua, &sh, &owner)?;
                 plugin_options_api::remove_owner(&sh, &owner);
                 #[cfg(feature = "lsp")]
@@ -1350,20 +1194,6 @@ impl LuaHost {
         for index in (3..=searchers.raw_len()).rev() {
             searchers.raw_set(index, LuaNil)?;
         }
-        Ok(())
-    }
-
-    fn register_package_path(lua: &Lua, api: &LuaTable) -> LuaResult<()> {
-        {
-            let f = lua.create_function(|lua, path: String| {
-                let path = path.replace('\\', "/");
-                let package: LuaTable = lua.globals().get("package")?;
-                let current: String = package.get("path")?;
-                package.set("path", format!("{current};{path}/?.lua"))
-            })?;
-            api.set("add_package_path", f)?;
-        }
-
         Ok(())
     }
 
@@ -1536,6 +1366,12 @@ impl LuaHost {
             &mut synced.user_settings,
             update.user_settings,
             keys.user_settings,
+        );
+        replace(
+            &mut s.clipboard_ring,
+            &mut synced.clipboard_ring,
+            update.clipboard_ring,
+            keys.clipboard_ring,
         );
         #[cfg(feature = "treesitter")]
         if let Some(syntax) = update.syntax {
@@ -2195,6 +2031,9 @@ mod plugin_tests;
 #[cfg(test)]
 #[path = "lua_services_tests.rs"]
 mod services_tests;
+
+#[path = "lua_clipboard.rs"]
+mod clipboard_api;
 
 #[cfg(all(test, feature = "lsp"))]
 #[path = "lua_lsp_tests.rs"]

@@ -1,6 +1,5 @@
 use super::{CursorCause, Edit, EditPolicy, EditSource};
 use crate::buffer::TextBuffer;
-use crate::character::Character;
 use crate::document::Document;
 
 #[derive(Debug)]
@@ -11,12 +10,6 @@ pub(crate) struct TextEdit {
 }
 
 pub(crate) enum BufferChange<'a> {
-    AppendLines(&'a [String]),
-    Insert(&'a str),
-    DeleteNear {
-        count: usize,
-        backward: bool,
-    },
     ReplaceLines {
         start: usize,
         end: usize,
@@ -25,9 +18,6 @@ pub(crate) enum BufferChange<'a> {
     Cursor {
         row: usize,
         col: usize,
-    },
-    Center {
-        row: usize,
     },
     ReplaceText(&'a [TextEdit]),
 }
@@ -111,60 +101,26 @@ impl BufferWriteTarget<'_> {
 }
 
 impl BufferChange<'_> {
-    pub(crate) fn apply(self, mut target: BufferTarget<'_>) -> Option<(usize, usize)> {
-        match self {
-            Self::Cursor { row, col } => {
-                target.set_cursor(target.buffer().line_col_position(row, col));
-            }
-            Self::Center { row } => {
-                let total = target.buffer().get_total_lines();
-                let row = row.min(total.saturating_sub(1));
-                target.set_cursor(target.buffer().line_col_position(row, 0));
-                return Some((row, total));
-            }
-            edit => {
-                let mut writer = match target {
-                    BufferTarget::Document(doc) => BufferWriteTarget::Document(doc.write().ok()?),
-                    BufferTarget::Snapshot(buffer, policy) if policy.check().is_ok() => {
-                        BufferWriteTarget::Snapshot(buffer, policy)
-                    }
-                    BufferTarget::Snapshot(..) => return None,
-                };
-                edit.apply_edit(&mut writer);
-            }
+    pub(crate) fn apply(self, mut target: BufferTarget<'_>) {
+        if let Self::Cursor { row, col } = self {
+            target.set_cursor(target.buffer().line_col_position(row, col));
+            return;
         }
-        None
+        let mut writer = match target {
+            BufferTarget::Document(doc) => {
+                let Ok(write) = doc.write() else { return };
+                BufferWriteTarget::Document(write)
+            }
+            BufferTarget::Snapshot(buffer, policy) if policy.check().is_ok() => {
+                BufferWriteTarget::Snapshot(buffer, policy)
+            }
+            BufferTarget::Snapshot(..) => return,
+        };
+        self.apply_edit(&mut writer);
     }
 
     fn apply_edit(self, target: &mut BufferWriteTarget<'_>) {
         match self {
-            Self::AppendLines(lines) => {
-                let capacity =
-                    lines.iter().map(String::len).sum::<usize>() + lines.len().saturating_sub(1);
-                let mut text = Vec::with_capacity(capacity);
-                for (index, line) in lines.iter().enumerate() {
-                    if index != 0 {
-                        text.push(Character::Newline);
-                    }
-                    text.extend(line.chars().map(Character::from));
-                }
-                target.edit(Edit::insert(target.buffer().len(), text));
-            }
-            Self::Insert(text) => {
-                target.edit(Edit::type_text(text));
-            }
-            Self::DeleteNear { count, backward } => {
-                for _ in 0..count {
-                    let edit = if backward {
-                        Edit::DeleteBackward
-                    } else {
-                        Edit::DeleteForward
-                    };
-                    if !target.edit(edit) {
-                        break;
-                    }
-                }
-            }
             Self::ReplaceLines { start, end, lines } => {
                 if let Some(edit) = target.buffer().line_replacement(start, end, lines) {
                     if target.edit(Edit::replace(edit.start..edit.end, edit.text)) {
@@ -173,7 +129,7 @@ impl BufferChange<'_> {
                 }
             }
             Self::ReplaceText(edits) => target.replace_all(edits),
-            Self::Cursor { .. } | Self::Center { .. } => {}
+            Self::Cursor { .. } => {}
         }
     }
 }

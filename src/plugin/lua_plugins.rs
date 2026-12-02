@@ -933,14 +933,17 @@ fn plugin_info(lua: &Lua, shared: &Shared, name: Option<String>) -> LuaResult<Lu
         "options",
         lua.create_sequence_from(plugin_options_api::owned_names(shared, &name))?,
     )?;
-    let namespaces = lua.create_table()?;
-    let owned: LuaTable = lua.globals().get("_rift_highlight_namespaces")?;
-    if let Some(owned) = owned.get::<Option<LuaTable>>(name.as_str())? {
-        for pair in owned.pairs::<String, LuaValue>() {
-            namespaces.push(pair?.0)?;
-        }
-    }
-    table.set("namespaces", namespaces)?;
+    let mut found: Vec<String> = shared
+        .borrow()
+        .bufs
+        .values()
+        .flat_map(|snap| snap.annotations.iter())
+        .filter(|view| view.plugin.as_deref() == Some(name.as_str()))
+        .filter_map(|view| view.namespace.as_deref().map(str::to_string))
+        .collect();
+    found.sort();
+    found.dedup();
+    table.set("namespaces", lua.create_sequence_from(found)?)?;
     Ok(table)
 }
 

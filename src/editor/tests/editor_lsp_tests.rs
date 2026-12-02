@@ -373,67 +373,6 @@ fn undo_sends_its_inverse_as_an_incremental_lsp_change() {
 
 #[cfg(feature = "lsp")]
 #[test]
-fn diagnostic_jump_lands_on_the_diagnostic_column() {
-    use crate::lsp::protocol::{LspDiagnostic, LspPosition, LspRange};
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("diag.rs");
-    std::fs::write(&path, "let x = 1;\nlet y = 2;\n").unwrap();
-
-    let mut editor = create_editor();
-    editor
-        .open_file(Some(path.display().to_string()), false)
-        .unwrap();
-    drain_jobs(&mut editor);
-
-    let diag = |line: u32, character: u32| LspDiagnostic {
-        range: LspRange {
-            start: LspPosition { line, character },
-            end: LspPosition {
-                line,
-                character: character + 1,
-            },
-        },
-        severity: Some(1),
-        message: "boom".to_string(),
-        source: None,
-    };
-    let key = crate::lsp::protocol::normalize_uri(&crate::lsp::protocol::path_to_uri(&path));
-    editor
-        .lsp_diagnostics
-        .insert(key, vec![diag(1, 4), diag(0, 8)]);
-
-    editor.execute_command_line(":lsp diag next");
-    let doc = editor.active_document();
-    assert_eq!(
-        (
-            doc.buffer().get_line(),
-            doc.buffer().cursor() - doc.buffer().line_index.get_line_start(0)
-        ),
-        (0, 8)
-    );
-
-    editor.lsp_diagnostic_next();
-    let doc = editor.active_document();
-    assert_eq!(
-        (
-            doc.buffer().get_line(),
-            doc.buffer().cursor() - doc.buffer().line_index.get_line_start(1)
-        ),
-        (1, 4)
-    );
-
-    #[cfg(feature = "plugins")]
-    {
-        let err = editor.plugin_host.lua_exec("rift.lsp.diagnostic_prev()");
-        assert!(err.is_none(), "{err:?}");
-        editor.apply_plugin_mutations();
-        let doc = editor.active_document();
-        assert_eq!((doc.buffer().get_line(), doc.buffer().cursor()), (0, 8));
-    }
-}
-
-#[cfg(feature = "lsp")]
-#[test]
 fn published_diagnostic_underlines_exactly_its_range_and_keeps_the_eol_message() {
     use crate::lsp::protocol::{LspDiagnostic, LspPosition, LspRange};
     let dir = tempfile::tempdir().unwrap();
@@ -588,8 +527,8 @@ fn lsp_jump_uses_opened_document_even_if_a_hook_redirects_focus() {
     let scratch = editor.active_document_id();
     let scratch_id = scratch.get();
     let error = editor.plugin_host.lua_exec(&format!(
-        "rift.on('BufEnter', function(ev) \
-           if ev.buf ~= {scratch_id} then rift.switch_buf({scratch_id}) end \
+        "rift.event.on('BufEnter', function(ev) \
+           if ev.buf ~= {scratch_id} then rift.buf({scratch_id}):show() end \
          end)"
     ));
     assert!(error.is_none(), "{error:?}");

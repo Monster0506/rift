@@ -5,9 +5,7 @@ use crate::document::DocumentId;
 use crate::plugin::lua_host::{
     BufAnnotations, BufEntry, BufMeta, BufUpdate, HistoryAvailability, SyncKeys,
 };
-use crate::plugin::{
-    AnnotationSpec, BufSyncKey, HighlightRange, HighlightSpec, PluginGeneration, PluginMutation,
-};
+use crate::plugin::{AnnotationSpec, BufSyncKey, PluginGeneration, PluginMutation};
 use crate::term::TerminalBackend;
 use std::hash::{Hash, Hasher};
 
@@ -15,11 +13,8 @@ use std::hash::{Hash, Hasher};
 struct LuaBufView<'a> {
     id: u64,
     name: std::borrow::Cow<'a, str>,
-    is_dirty: bool,
     is_current: bool,
-    kind: &'a str,
     path: Option<&'a std::path::Path>,
-    line_count: usize,
     is_read_only: bool,
 }
 
@@ -28,11 +23,8 @@ impl From<LuaBufView<'_>> for BufEntry {
         Self {
             id: usize::try_from(view.id).unwrap_or(usize::MAX),
             name: view.name.into_owned(),
-            is_dirty: view.is_dirty,
             is_current: view.is_current,
-            kind: view.kind.to_string(),
             path: view.path.map(|p| p.to_string_lossy().into_owned()),
-            line_count: view.line_count,
             is_read_only: view.is_read_only,
         }
     }
@@ -214,6 +206,8 @@ impl<T: TerminalBackend> Editor<T> {
         let buffer_vars = (keys.buffer_vars != synced.buffer_vars).then(|| self.lua_buffer_vars());
         let user_settings =
             (keys.user_settings != synced.user_settings).then(|| self.state.settings.clone());
+        let clipboard_ring =
+            (keys.clipboard_ring != synced.clipboard_ring).then(|| self.lua_clipboard_ring());
         #[cfg(feature = "treesitter")]
         let syntax = self.lua_syntax_snapshots();
 
@@ -236,9 +230,25 @@ impl<T: TerminalBackend> Editor<T> {
                 lsp_clients,
                 buffer_vars,
                 user_settings,
+                clipboard_ring,
                 #[cfg(feature = "treesitter")]
                 syntax,
             });
+    }
+
+    fn lua_clipboard_ring(&self) -> Vec<crate::plugin::lua_host::RingEntry> {
+        self.clipboard_ring
+            .entries()
+            .iter()
+            .map(|clip| {
+                let kind = match clip.kind() {
+                    crate::wrap::RangeKind::Charwise => "char",
+                    crate::wrap::RangeKind::Linewise => "line",
+                    crate::wrap::RangeKind::Blockwise => "block",
+                };
+                (clip.to_text(), kind)
+            })
+            .collect()
     }
 
     fn lua_sync_keys(&self) -> SyncKeys {
@@ -276,6 +286,7 @@ impl<T: TerminalBackend> Editor<T> {
         }
         SyncKeys {
             user_settings: Some(self.state.settings.revision()),
+            clipboard_ring: Some(self.clipboard_ring.revision()),
             buf_list: Some(fingerprint(self.lua_buf_views())),
             win_list: Some(layout.finish()),
             #[cfg(feature = "lsp")]
@@ -364,11 +375,8 @@ impl<T: TerminalBackend> Editor<T> {
         self.document_manager.tabs().map(move |doc| LuaBufView {
             id: doc.id.get(),
             name: doc.display_name(),
-            is_dirty: doc.is_dirty(),
             is_current: doc.id == active,
-            kind: doc.kind.kind_str(),
             path: doc.path(),
-            line_count: doc.buffer().get_total_lines(),
             is_read_only: doc.is_read_only(),
         })
     }
@@ -518,12 +526,8 @@ impl<T: TerminalBackend> Editor<T> {
                 let origin = envelope.origin;
                 if let Some(gen) = origin {
                     if !self.plugin_host.is_generation_active(gen) {
-                        match &envelope.mutation {
-                            PluginMutation::CreateBuffer { id, .. }
-                            | PluginMutation::CreateScratchBuf { id, .. } => {
-                                self.release_plugin_creation_ids([id.get()]);
-                            }
-                            _ => {}
+                        if let PluginMutation::CreateBuffer { id, .. } = &envelope.mutation {
+                            self.release_plugin_creation_ids([id.get()]);
                         }
                         continue;
                     }
@@ -561,7 +565,6 @@ impl<T: TerminalBackend> Editor<T> {
                 PluginMutation::UndoBreak { .. }
                     | PluginMutation::Notify { .. }
                     | PluginMutation::Log { .. }
-                    | PluginMutation::SetScroll(..)
                     | PluginMutation::SetWindowScroll { .. }
                     | PluginMutation::SetWindowCursor { .. }
                     | PluginMutation::SetBufferVar { .. }
@@ -583,31 +586,23 @@ impl<T: TerminalBackend> Editor<T> {
             | PluginMutation::Log { .. }
             | PluginMutation::OpenFloat(_)
             | PluginMutation::CloseFloat
-            | PluginMutation::SetCursorHoldDelay(_)
             | PluginMutation::ExecAction(_)
             | PluginMutation::SetOption { .. }
             | PluginMutation::SetSearchPattern(_)
+            | PluginMutation::Yank { .. }
+            | PluginMutation::SetSystemClipboard(_)
             | PluginMutation::RequestRedraw => self.apply_ui_mutation(mutation),
-            PluginMutation::AppendLines { .. }
-            | PluginMutation::InsertAtCursor { .. }
-            | PluginMutation::DeleteBefore { .. }
-            | PluginMutation::DeleteForward { .. }
-            | PluginMutation::ReplaceLines { .. }
-            | PluginMutation::ReplaceText { .. }
-            | PluginMutation::SetCursor { .. }
-            | PluginMutation::CenterOnLine { .. } => self.apply_buffer_change(&mutation),
-            PluginMutation::SetScroll(..)
-            | PluginMutation::SetWindowScroll { .. }
+            PluginMutation::ReplaceLines { .. } | PluginMutation::ReplaceText { .. } => {
+                self.apply_buffer_change(&mutation);
+            }
+            PluginMutation::SetWindowScroll { .. }
             | PluginMutation::SetWindowCursor { .. }
             | PluginMutation::SetWindowOption { .. }
-            | PluginMutation::SetLineEnding { .. }
             | PluginMutation::SetBufferVar { .. }
             | PluginMutation::SetSelection { .. } => self.apply_cursor_mutation(mutation),
             PluginMutation::MoveWindow { .. }
-            | PluginMutation::SwapWindows
             | PluginMutation::ExchangeWindows { .. }
             | PluginMutation::ResizeWindow { .. }
-            | PluginMutation::FocusPreviousWindow
             | PluginMutation::FocusWindow { .. }
             | PluginMutation::CloseWindow { .. }
             | PluginMutation::SetWindowBuffer { .. }
@@ -617,11 +612,9 @@ impl<T: TerminalBackend> Editor<T> {
             | PluginMutation::UndoGoto { .. } => self.apply_history_mutation(&mutation),
             PluginMutation::SaveBuffer { .. }
             | PluginMutation::SwitchToBuffer(_)
-            | PluginMutation::OpenFile { .. }
             | PluginMutation::OpenBuffer { .. }
             | PluginMutation::CloseBuffer { .. }
             | PluginMutation::ReloadBuffer { .. }
-            | PluginMutation::CreateScratchBuf { .. }
             | PluginMutation::CreateBuffer { .. }
             | PluginMutation::RegisterBufferKind { .. } => {
                 self.apply_buffer_mutation(mutation, origin);
@@ -654,9 +647,7 @@ impl<T: TerminalBackend> Editor<T> {
             PluginMutation::AddAnnotation { .. }
             | PluginMutation::UpdateAnnotation { .. }
             | PluginMutation::SetAnnotations { .. }
-            | PluginMutation::Unannotate { .. }
-            | PluginMutation::RemoveAnnotation { .. }
-            | PluginMutation::ClearAnnotations { .. } => {
+            | PluginMutation::Unannotate { .. } => {
                 self.apply_annotation_mutation(mutation);
             }
             PluginMutation::RegisterAnnotationAction { .. }
@@ -664,10 +655,7 @@ impl<T: TerminalBackend> Editor<T> {
             | PluginMutation::UnloadPlugin { .. } => {
                 self.apply_registry_mutation(mutation);
             }
-            PluginMutation::SetHighlightGroup { .. }
-            | PluginMutation::ResetHighlightGroups
-            | PluginMutation::AddNsHighlight { .. }
-            | PluginMutation::ClearNsHighlights { .. } => {
+            PluginMutation::SetHighlightGroup { .. } | PluginMutation::ResetHighlightGroups => {
                 self.apply_highlight_mutation(mutation);
             }
             PluginMutation::StartJob { .. }
@@ -707,9 +695,6 @@ impl<T: TerminalBackend> Editor<T> {
             }
             PluginMutation::OpenFloat(content) => self.popup.open(content),
             PluginMutation::CloseFloat => self.popup.close(),
-            PluginMutation::SetCursorHoldDelay(ms) => {
-                self.plugin_host.set_cursor_hold_delay_ms(ms);
-            }
             PluginMutation::ExecAction(action) => {
                 self.handle_action(&action);
             }
@@ -718,6 +703,22 @@ impl<T: TerminalBackend> Editor<T> {
             }
             PluginMutation::SetSearchPattern(pattern) => {
                 self.set_search_pattern(pattern.as_deref());
+            }
+            PluginMutation::Yank { text, kind } => {
+                let text = crate::clipboard::normalize_newlines(&text);
+                let chars = text
+                    .chars()
+                    .map(crate::character::Character::from)
+                    .collect();
+                self.yank(crate::clipboard::Clip::new(chars, kind));
+            }
+            PluginMutation::SetSystemClipboard(text) => {
+                if !crate::clipboard::write_system_clipboard_text(&text) {
+                    self.notify(
+                        crate::notification::NotificationType::Error,
+                        "system clipboard write failed".to_string(),
+                    );
+                }
             }
             PluginMutation::RequestRedraw => self.request_full_redraw(),
             _ => self.report_misrouted(),
@@ -765,23 +766,15 @@ impl<T: TerminalBackend> Editor<T> {
         if operation == "text edit" {
             self.open_plugin_undo_group(buf);
         }
-        let active = self.active_document_id() == buf;
         let Some(doc) = self.document_manager.get_document_mut(buf) else {
             self.drop_plugin_write(buf, operation);
             return;
         };
-        if let Some((row, total)) = change.apply(BufferTarget::Document(doc)) {
-            if active {
-                self.center_focused_view(row, total);
-            }
-        }
+        change.apply(BufferTarget::Document(doc));
     }
 
     fn apply_cursor_mutation(&mut self, mutation: PluginMutation) {
         match mutation {
-            PluginMutation::SetScroll(top, left) => {
-                self.scroll_window_view(self.split_tree.focused_window_id(), top, left);
-            }
             PluginMutation::SetWindowScroll {
                 win,
                 top,
@@ -797,9 +790,6 @@ impl<T: TerminalBackend> Editor<T> {
             }
             PluginMutation::SetWindowCursor { win, buf, chars } => {
                 self.set_window_cursor(crate::split::window::WindowId::new(win), buf, chars);
-            }
-            PluginMutation::SetLineEnding { buf, ending } => {
-                self.plugin_set_line_ending(buf, &ending);
             }
             PluginMutation::SetBufferVar { buf, key, value } => {
                 self.plugin_set_buffer_var(buf, key, value);
@@ -845,10 +835,6 @@ impl<T: TerminalBackend> Editor<T> {
                 direction,
                 delta,
             } => self.resize_window(crate::split::window::WindowId::new(win), direction, delta),
-            PluginMutation::SwapWindows => {
-                self.swap_windows();
-            }
-            PluginMutation::FocusPreviousWindow => self.focus_previous_window(),
             PluginMutation::FocusWindow { win } => {
                 self.focus_window(crate::split::window::WindowId::new(win));
             }
@@ -913,13 +899,7 @@ impl<T: TerminalBackend> Editor<T> {
             }
             PluginMutation::SwitchToBuffer(id) => self.plugin_switch_to_buffer(id),
             PluginMutation::OpenBuffer { id, path } => self.open_plugin_file(id, path),
-            PluginMutation::OpenFile { path, force } => {
-                self.open_file_from_input(Some(path), force);
-            }
             PluginMutation::CloseBuffer { buf, force } => self.plugin_close_buffer(buf, force),
-            PluginMutation::CreateScratchBuf { id, name, lines } => {
-                self.create_plugin_scratch(id, name, &lines);
-            }
             PluginMutation::ReloadBuffer { buf, force } => self.plugin_reload_buffer(buf, force),
             PluginMutation::CreateBuffer {
                 id,
@@ -957,24 +937,6 @@ impl<T: TerminalBackend> Editor<T> {
                 );
             }
             _ => self.report_misrouted(),
-        }
-    }
-
-    fn create_plugin_scratch(
-        &mut self,
-        id: crate::document::DocumentId,
-        name: String,
-        lines: &[String],
-    ) {
-        let Some(reservation) = self.claim_buffer_creation(id) else {
-            return;
-        };
-        if let Err(error) = self.create_scratch_buffer(reservation, name, lines) {
-            self.fail_plugin_creation(id, error.message.clone());
-            self.notify(
-                crate::notification::NotificationType::Error,
-                format!("create_scratch_buf failed: {}", error.message),
-            );
         }
     }
 
@@ -1237,9 +1199,7 @@ impl<T: TerminalBackend> Editor<T> {
             PluginMutation::AddAnnotation { buf, .. }
             | PluginMutation::UpdateAnnotation { buf, .. }
             | PluginMutation::SetAnnotations { buf, .. }
-            | PluginMutation::Unannotate { buf, .. }
-            | PluginMutation::RemoveAnnotation { buf, .. }
-            | PluginMutation::ClearAnnotations { buf, .. } => *buf,
+            | PluginMutation::Unannotate { buf, .. } => *buf,
             _ => {
                 self.report_misrouted();
                 return;
@@ -1311,12 +1271,6 @@ impl<T: TerminalBackend> Editor<T> {
                 namespace.as_deref(),
                 kind_prefix.as_deref(),
             ),
-            PluginMutation::RemoveAnnotation { id, .. } => {
-                doc.unannotate(crate::annotations::AnnotationId::new(id));
-            }
-            PluginMutation::ClearAnnotations { kind_prefix, .. } => {
-                doc.clear_annotations_by_kind(&kind_prefix);
-            }
             _ => {}
         }
     }
@@ -1349,17 +1303,6 @@ impl<T: TerminalBackend> Editor<T> {
                 self.state.settings.set_highlight_override(&name, style);
             }
             PluginMutation::ResetHighlightGroups => self.state.settings.clear_highlight_overrides(),
-            PluginMutation::AddNsHighlight {
-                buf,
-                ns,
-                owner,
-                range,
-                hl,
-                priority,
-            } => self.plugin_add_ns_highlight(buf, ns, owner, &range, hl, priority),
-            PluginMutation::ClearNsHighlights { buf, ns, owner } => {
-                self.plugin_clear_ns_highlights(buf, ns, owner);
-            }
             _ => self.report_misrouted(),
         }
     }
@@ -1373,17 +1316,6 @@ impl<T: TerminalBackend> Editor<T> {
         }
         let scope = buf.map_or(OptionScope::Global, OptionScope::Resolve);
         if let Err(err) = self.set_option(name, Some(value), scope) {
-            self.notify_error(err);
-        }
-    }
-
-    fn plugin_set_line_ending(&mut self, buf: DocumentId, ending: &str) {
-        if self.document_manager.get_document(buf).is_none() {
-            self.drop_plugin_write(buf, "set_line_ending");
-            return;
-        }
-        let ending = crate::document::LineEnding::from_name(ending).name();
-        if let Err(err) = self.set_option("line_ending", Some(ending), OptionScope::Local(buf)) {
             self.notify_error(err);
         }
     }
@@ -1542,86 +1474,6 @@ impl<T: TerminalBackend> Editor<T> {
                     matches!(&a.owner, crate::annotations::AnnotationOwner::Plugin(name) if &**name == owner)
                 });
             }
-        }
-    }
-
-    fn plugin_add_ns_highlight(
-        &mut self,
-        buf: DocumentId,
-        ns: String,
-        owner: Option<String>,
-        range: &HighlightRange,
-        hl: HighlightSpec,
-        priority: i32,
-    ) {
-        use crate::annotations::presentation::{FaceRef, Presentation};
-        let Some(doc) = self.document_manager.get_document_mut(buf) else {
-            self.drop_plugin_write(buf, "highlight.add");
-            return;
-        };
-        let bytes = highlight_bytes(doc.buffer(), range);
-        if bytes.is_empty() {
-            return;
-        }
-        let presentation = match hl {
-            HighlightSpec::Group(group) => Presentation::with_face(FaceRef::new(group)),
-            HighlightSpec::Style(style) => Presentation::with_style(style),
-        }
-        .with_priority(priority);
-        doc.annotations.add_ns_highlight(
-            &owned_namespace(ns, owner),
-            bytes.start,
-            bytes.end,
-            presentation,
-        );
-    }
-
-    fn plugin_clear_ns_highlights(
-        &mut self,
-        buf: Option<DocumentId>,
-        ns: String,
-        owner: Option<String>,
-    ) {
-        let ns = owned_namespace(ns, owner);
-        let ids: Vec<crate::document::DocumentId> = match buf {
-            Some(buf) => vec![buf],
-            None => self
-                .document_manager
-                .documents_iter()
-                .map(|d| d.id)
-                .collect(),
-        };
-        for id in ids {
-            if let Some(doc) = self.document_manager.get_document_mut(id) {
-                doc.annotations.clear_ns_highlights(&ns);
-            }
-        }
-    }
-}
-
-fn owned_namespace(ns: String, owner: Option<String>) -> String {
-    match owner {
-        Some(owner) => format!("{owner}\u{0}{ns}"),
-        None => ns,
-    }
-}
-
-fn highlight_bytes(
-    buffer: &crate::buffer::TextBuffer,
-    range: &HighlightRange,
-) -> std::ops::Range<usize> {
-    match range {
-        #[cfg(feature = "treesitter")]
-        HighlightRange::Bytes(r) => {
-            let len = buffer.byte_len();
-            r.start.min(len)..r.end.min(len)
-        }
-        HighlightRange::Points { start, end } => {
-            let at = |(row, col): (usize, usize)| {
-                let line = buffer.line_byte_range(row);
-                line.start + col.min(line.len())
-            };
-            at(*start)..at(*end)
         }
     }
 }

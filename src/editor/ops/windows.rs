@@ -558,43 +558,6 @@ impl<T: TerminalBackend> Editor<T> {
     }
 
     #[cfg(feature = "plugins")]
-    fn focused_viewport_mut(&mut self) -> &mut Viewport {
-        let id = self.split_tree.focused_window_id();
-        self.window_view_mut(id).expect("focused window must exist")
-    }
-
-    #[cfg(feature = "plugins")]
-    pub(in crate::editor) fn scroll_window_view(&mut self, id: WindowId, top: usize, left: usize) {
-        let visual = self.split_tree.get_window(id).and_then(|window| {
-            let doc = self.document_manager.get_document(window.document_id)?;
-            let width = self
-                .window_view(id)?
-                .visible_cols()
-                .saturating_sub(self.window_gutter_width(id, doc))
-                .max(1);
-            let (wrap_width, tab_width) = super::super::resolve_wrap_params(
-                doc,
-                window.options.wrap.as_ref(),
-                width,
-                self.state.settings.soft_wrap(),
-                self.state.settings.wrap_width(),
-            )?;
-            let buffer = doc.buffer();
-            let eol_rows = doc
-                .annotations
-                .trailing_adornment_lines(self.state.settings.lsp().virtual_text, |byte| {
-                    buffer.line_index.get_line_at(buffer.byte_to_char(byte))
-                });
-            let mut map =
-                crate::wrap::DisplayMap::empty(wrap_width, tab_width).with_eol_rows(eol_rows);
-            let line = top.min(buffer.get_total_lines().saturating_sub(1));
-            map.extend_to_char(buffer, buffer.line_col_position(line, 0));
-            Some(map.logical_to_first_visual(line))
-        });
-        self.set_window_scroll(id, top, left, visual.unwrap_or(top));
-    }
-
-    #[cfg(feature = "plugins")]
     pub(in crate::editor) fn set_window_scroll(
         &mut self,
         id: WindowId,
@@ -609,11 +572,6 @@ impl<T: TerminalBackend> Editor<T> {
                 left_col: left,
             });
         }
-    }
-
-    #[cfg(feature = "plugins")]
-    pub(in crate::editor) fn center_focused_view(&mut self, row: usize, total: usize) {
-        self.focused_viewport_mut().center_on(row, total);
     }
 
     pub(in crate::editor) fn follow_document_cursor(&mut self, id: WindowId) {

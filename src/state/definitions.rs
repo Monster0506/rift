@@ -97,6 +97,21 @@ const fn get_clipboard_size(s: &UserSettings) -> SettingValue {
     SettingValue::Integer(s.clipboard_ring_size)
 }
 
+fn set_cursor_hold_delay(
+    settings: &mut UserSettings,
+    value: &SettingValue,
+) -> Result<(), SettingError> {
+    match value {
+        &SettingValue::Integer(n) => {
+            settings.cursor_hold_delay_ms = n as u64;
+            Ok(())
+        }
+        _ => Err(SettingError::ValidationError(
+            "Expected integer".to_string(),
+        )),
+    }
+}
+
 fn set_poll_rate(settings: &mut UserSettings, value: &SettingValue) -> Result<(), SettingError> {
     match value {
         &SettingValue::Integer(n) => {
@@ -281,6 +296,10 @@ const fn get_cmd_window_min_width(s: &UserSettings) -> SettingValue {
 
 const fn get_cmd_window_height(s: &UserSettings) -> SettingValue {
     SettingValue::Integer(s.command_line_window.height)
+}
+
+fn get_cursor_hold_delay(s: &UserSettings) -> SettingValue {
+    SettingValue::Integer(usize::try_from(s.cursor_hold_delay_ms).unwrap_or(usize::MAX))
 }
 
 fn get_poll_rate(s: &UserSettings) -> SettingValue {
@@ -843,6 +862,18 @@ const SETTINGS: &[SettingDescriptor<UserSettings>] = &[
         set: set_clipboard_size,
         get: get_clipboard_size,
         effect: SettingEffect::ResizeClipboard,
+    },
+    SettingDescriptor {
+        name: "plugins.cursor_hold_delay",
+        aliases: &[],
+        description: "Idle time in milliseconds before the CursorHold event fires",
+        ty: SettingType::Integer {
+            min: Some(1),
+            max: Some(60000),
+        },
+        set: set_cursor_hold_delay,
+        get: get_cursor_hold_delay,
+        effect: SettingEffect::CursorHoldDelay,
     },
     SettingDescriptor {
         name: "editor.poll_rate",

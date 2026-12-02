@@ -102,12 +102,12 @@ fn lua_get_tab_width_and_expand_tabs_reflect_document_local_overrides() {
     editor.update_lua_state();
 
     let err = editor.plugin_host.lua_exec(
-        "assert(rift.get_tab_width() == 8, 'tab_width=' .. tostring(rift.get_tab_width()))",
+        "assert(rift.opt.get('tab_width') == 8, 'tab_width=' .. tostring(rift.opt.get('tab_width')))",
     );
     assert!(err.is_none(), "{err:?}");
 
     let err = editor.plugin_host.lua_exec(
-        "assert(rift.get_expand_tabs() == false, 'expand_tabs=' .. tostring(rift.get_expand_tabs()))",
+        "assert(rift.opt.get('expand_tab') == false, 'expand_tabs=' .. tostring(rift.opt.get('expand_tab')))",
     );
     assert!(err.is_none(), "{err:?}");
 }
@@ -141,7 +141,7 @@ fn lua_get_option_reads_every_registered_setting() {
             ["line_ending"] = "lf",
         }
         for name, want in pairs(expected) do
-            local got = rift.get_option(name)
+            local got = rift.opt.get(name)
             assert(got == want, name .. "=" .. tostring(got))
         end
         "#,
@@ -161,8 +161,8 @@ fn plugin_selection_options_recolor_selected_cells_and_read_back_after_resync() 
 
     let err = editor.plugin_host.lua_exec(
         r##"
-        rift.set_option("appearance.selection_background", "#ff0000")
-        rift.set_option("appearance.selection_foreground", "#ffffff")
+        rift.opt.set("appearance.selection_background", "#ff0000")
+        rift.opt.set("appearance.selection_foreground", "#ffffff")
         "##,
     );
     assert!(err.is_none(), "{err:?}");
@@ -201,7 +201,7 @@ fn plugin_selection_options_recolor_selected_cells_and_read_back_after_resync() 
     editor.update_lua_state();
     let err = editor.plugin_host.lua_exec(
         r##"
-        local bg = rift.get_option("appearance.selection_background")
+        local bg = rift.opt.get("appearance.selection_background")
         assert(bg == "#ff0000", "selection_background=" .. tostring(bg))
         "##,
     );
