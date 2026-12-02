@@ -664,6 +664,17 @@ impl<T: TerminalBackend> Editor<T> {
         if text.is_empty() {
             return;
         }
+        #[cfg(feature = "plugins")]
+        if self.wants_event("Paste")
+            && !matches!(
+                self.raise(crate::plugin::events::EventPayload::Paste {
+                    text: text.as_bytes().to_vec(),
+                }),
+                crate::plugin::events::SaveDecision::Proceed
+            )
+        {
+            return;
+        }
 
         let is_terminal_insert = self.current_mode == Mode::Insert
             && self.active_doc_is(super::super::document::Document::is_terminal);

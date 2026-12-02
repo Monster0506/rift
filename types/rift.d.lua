@@ -543,6 +543,27 @@ function Timer:is_valid() end
 ---@field win1 Win
 ---@field win2 Win
 
+---@class PluginEvent: EventBase
+---@field name string plugin name
+
+---@class JobExitEvent: EventBase
+---@field job Job
+---@field code integer -1 when the job failed to run
+
+---@class PasteEvent: EventBase
+---@field text string
+---@field cancel fun(): boolean
+
+---@class BufRenameEvent: EventBase
+---@field buf Buf
+---@field old? string
+---@field new string
+
+---@class FileTypeSetEvent: EventBase
+---@field buf Buf
+---@field old? string
+---@field new? string
+
 ---@class SyntaxUpdatedEvent: EventBase
 ---@field buf Buf
 ---@field lang string
@@ -579,6 +600,13 @@ function Timer:is_valid() end
 ---| "WinClosed"
 ---| "WinMoved"
 ---| "WinSwapped"
+---| "PluginLoaded"
+---| "PluginUnloaded"
+---| "PluginDisabled"
+---| "JobExit"
+---| "Paste"
+---| "BufRename"
+---| "FileTypeSet"
 ---| "SyntaxUpdated"
 ---| "LspServerConnected"
 ---| "LspServerReady"
@@ -704,6 +732,17 @@ function rift.map.set(modes, keys, rhs, opts) end
 ---@param keys string
 ---@param opts? MapOpts
 function rift.map.del(modes, keys, opts) end
+---@class MapRow
+---@field mode string
+---@field keys string
+---@field rhs string action id, or "function" for Lua callbacks
+---@field desc? string
+---@field owner string "default", "user" or a plugin name
+
+---@param mode? string
+---@param opts? table
+---@return MapRow[]
+function rift.map.list(mode, opts) end
 ---@param name string
 ---@param fn fun(args: string[])
 ---@param opts? table

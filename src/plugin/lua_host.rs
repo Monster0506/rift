@@ -1580,6 +1580,36 @@ impl LuaHost {
     }
 
     pub(super) fn deliver_job_event(&self, job: u64, event: PluginJobEvent) {
+        let exit = match &event {
+            PluginJobEvent::Exit(code) => Some(i64::from(*code)),
+            PluginJobEvent::Failed(_) => Some(-1),
+            PluginJobEvent::Output(..) => None,
+        };
+        let known = self
+            .lua
+            .globals()
+            .get::<LuaTable>("_rift_jobs")
+            .and_then(|jobs| jobs.contains_key(job))
+            .unwrap_or(false);
+        self.deliver_job_callback(job, event);
+        if let (true, Some(code)) = (known, exit) {
+            self.raise_job_exit(job, code);
+        }
+    }
+
+    fn raise_job_exit(&self, job: u64, code: i64) {
+        let result = self.call_budgeted(Self::AUTO_DISPATCH_BUDGET, || {
+            let ev = self.lua.create_table()?;
+            ev.set("job", jobs_api::job_value(&self.lua, job)?)?;
+            ev.set("code", code)?;
+            events_api::deliver(&self.lua, &self.shared, "JobExit", &ev)
+        });
+        if let Err(error) = result {
+            self.report_error(None, "JobExit", &error);
+        }
+    }
+
+    fn deliver_job_callback(&self, job: u64, event: PluginJobEvent) {
         let Ok(jobs) = self.lua.globals().get::<LuaTable>("_rift_jobs") else {
             return;
         };

@@ -106,6 +106,111 @@ fn remember_keymap(lua: &Lua, plugin: &str, mode: &str, keys: &str) -> LuaResult
     list.push(entry)
 }
 
+fn mode_short(mode: &str) -> Option<&'static str> {
+    context_mode(crate::keymap::KeyContext::from_mode(mode)?)
+}
+
+const fn context_mode(context: crate::keymap::KeyContext) -> Option<&'static str> {
+    use crate::keymap::KeyContext;
+    match context {
+        KeyContext::Global => Some("g"),
+        KeyContext::Normal => Some("n"),
+        KeyContext::Insert => Some("i"),
+        KeyContext::Command => Some("c"),
+        KeyContext::Search => Some("s"),
+        KeyContext::Terminal => Some("t"),
+        KeyContext::TerminalNormal => Some("tn"),
+        KeyContext::Visual => Some("v"),
+        KeyContext::OperatorPending => Some("o"),
+        KeyContext::Buffer(_) => None,
+    }
+}
+
+fn map_rows(lua: &Lua) -> LuaResult<LuaTable> {
+    if let Some(rows) = lua.globals().get::<Option<LuaTable>>("_rift_map_rows")? {
+        return Ok(rows);
+    }
+    let rows = lua.create_table()?;
+    lua.globals().set("_rift_map_rows", rows.clone())?;
+    Ok(rows)
+}
+
+fn record_map_row(
+    lua: &Lua,
+    mode: &str,
+    keys: &str,
+    action: &str,
+    desc: Option<&str>,
+    owner: Option<&str>,
+) -> LuaResult<()> {
+    let Some(short) = mode_short(mode) else {
+        return Ok(());
+    };
+    let row = lua.create_table()?;
+    row.set("mode", short)?;
+    row.set("keys", keys)?;
+    row.set(
+        "rhs",
+        if action.starts_with("plugin:mapfn#") {
+            "function"
+        } else {
+            action
+        },
+    )?;
+    row.set("desc", desc)?;
+    row.set("owner", owner.unwrap_or("user"))?;
+    map_rows(lua)?.set(format!("{short}\u{0}{keys}"), row)
+}
+
+fn forget_map_row(lua: &Lua, mode: &str, keys: &str) -> LuaResult<()> {
+    if let Some(short) = mode_short(mode) {
+        map_rows(lua)?.set(format!("{short}\u{0}{keys}"), LuaNil)?;
+    }
+    Ok(())
+}
+
+fn map_list(lua: &Lua, mode: Option<String>, opts: Option<LuaTable>) -> LuaResult<LuaTable> {
+    if let Some(opts) = opts {
+        if let Some(pair) = opts.pairs::<String, LuaValue>().next() {
+            return Err(error(format!(
+                "rift.map.list: option \"{}\" is not supported yet",
+                pair?.0
+            )));
+        }
+    }
+    let wanted = match mode {
+        Some(mode) => {
+            Some(mode_short(&mode).ok_or_else(|| error(format!("unknown mode \"{mode}\"")))?)
+        }
+        None => None,
+    };
+    let mut rows: Vec<(String, String, LuaTable)> = Vec::new();
+    for pair in map_rows(lua)?.pairs::<String, LuaTable>() {
+        let (_, row) = pair?;
+        rows.push((row.get("keys")?, row.get("mode")?, row));
+    }
+    for &(contexts, keys, action, desc) in crate::keymap::defaults::DEFAULT_BINDINGS {
+        for &context in contexts {
+            let Some(short) = context_mode(context) else {
+                continue;
+            };
+            if rows.iter().any(|(k, m, _)| k == keys && m == short) {
+                continue;
+            }
+            let row = lua.create_table()?;
+            row.set("mode", short)?;
+            row.set("keys", keys)?;
+            row.set("rhs", action)?;
+            row.set("desc", desc)?;
+            row.set("owner", "default")?;
+            rows.push((keys.to_string(), short.to_string(), row));
+        }
+    }
+    rows.retain(|(_, short, _)| wanted.is_none_or(|wanted| wanted == short));
+    rows.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+    lua.create_sequence_from(rows.into_iter().map(|(_, _, row)| row))
+}
+
 fn map_set(
     lua: &Lua,
     shared: &RefCell<LuaSharedState>,
@@ -115,11 +220,12 @@ fn map_set(
     let modes = validated_modes(modes)?;
     validated_keys(&keys)?;
     let mut kind: Option<String> = None;
+    let mut desc: Option<String> = None;
     if let Some(opts) = &opts {
         for pair in opts.pairs::<String, LuaValue>() {
             let (key, value) = pair?;
             match key.as_str() {
-                "desc" => {}
+                "desc" => desc = Some(String::from_lua(value, lua)?),
                 "kind" => kind = Some(String::from_lua(value, lua)?),
                 "buf" | "expr" | "nowait" => {
                     return Err(error(format!("map option \"{key}\" is not supported yet")));
@@ -161,6 +267,14 @@ fn map_set(
         if let Some(plugin) = &plugin {
             remember_keymap(lua, plugin, &mode, &keys)?;
         }
+        record_map_row(
+            lua,
+            &mode,
+            &keys,
+            &action,
+            desc.as_deref(),
+            plugin.as_deref(),
+        )?;
         shared.borrow_mut().mutations.push(PluginMutation::MapKey {
             mode,
             keys: keys.clone(),
@@ -202,6 +316,7 @@ fn map_del(
                 return Err(error(format!("no mapping of yours for {mode} {keys}")));
             }
         }
+        forget_map_row(lua, &mode, &keys)?;
         shared
             .borrow_mut()
             .mutations
@@ -534,6 +649,12 @@ fn register_map(
         "del",
         lua.create_function(move |lua, args: (LuaValue, String, Option<LuaTable>)| {
             map_del(lua, &sh, args)
+        })?,
+    )?;
+    map.set(
+        "list",
+        lua.create_function(|lua, (mode, opts): (Option<String>, Option<LuaTable>)| {
+            map_list(lua, mode, opts)
         })?,
     )?;
     api.set("map", map)?;

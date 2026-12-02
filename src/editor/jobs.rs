@@ -117,7 +117,20 @@ impl<T: TerminalBackend> Editor<T> {
         else {
             return false;
         };
+        #[cfg(feature = "plugins")]
+        let old = doc.syntax.as_ref().map(|s| s.language_name.clone());
         doc.set_syntax(syntax_for(&self.language_loader, loaded));
+        #[cfg(feature = "plugins")]
+        {
+            let new = doc.syntax.as_ref().map(|s| s.language_name.clone());
+            if old != new {
+                self.raise(crate::plugin::events::EventPayload::FileTypeSet {
+                    buf: doc_id,
+                    old,
+                    new,
+                });
+            }
+        }
         true
     }
 
@@ -131,8 +144,17 @@ impl<T: TerminalBackend> Editor<T> {
                 );
                 return;
             };
-            if let Some(doc) = self.document_manager.get_document_mut(doc_id) {
+            let changed = self.document_manager.get_document_mut(doc_id).map(|doc| {
+                let old = doc.syntax.as_ref().map(|s| s.language_name.clone());
                 doc.set_syntax(syntax_for(&self.language_loader, loaded));
+                (old, doc.syntax.as_ref().map(|s| s.language_name.clone()))
+            });
+            if let Some((old, new)) = changed.filter(|(old, new)| old != new) {
+                self.raise(crate::plugin::events::EventPayload::FileTypeSet {
+                    buf: doc_id,
+                    old,
+                    new,
+                });
             }
         } else if !self.attach_syntax_for_document(doc_id) {
             if let Some(doc) = self

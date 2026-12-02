@@ -164,7 +164,7 @@ fn control(lua: &Lua, id: u64, mutation: PluginMutation) -> LuaResult<bool> {
     LuaHost::queue_job_control(lua, &shared, id, mutation)
 }
 
-fn job_value(lua: &Lua, id: u64) -> LuaResult<LuaAnyUserData> {
+pub(super) fn job_value(lua: &Lua, id: u64) -> LuaResult<LuaAnyUserData> {
     interned(lua, REGISTRY_KEY, id, || JobHandle { id })
 }
 

@@ -436,9 +436,19 @@ impl<T: TerminalBackend> Editor<T> {
         let live = save.detached_history.is_none()
             && doc.matches_kind(save.kind)
             && doc.history.nodes.contains_key(&result.saved_seq);
+        #[cfg(feature = "plugins")]
+        let mut renamed = None;
         if live {
+            #[cfg(feature = "plugins")]
+            let old = doc.path().map(|p| p.to_string_lossy().into_owned());
             doc.mark_as_saved(result.saved_seq);
             doc.set_path(&result.path);
+            #[cfg(feature = "plugins")]
+            if let Some(new) = doc.path().map(|p| p.to_string_lossy().into_owned()) {
+                if old.as_deref() != Some(new.as_str()) {
+                    renamed = Some((doc.id, old, new));
+                }
+            }
         }
         if let Some(history) = &save.detached_history {
             let path = crate::fs_backend::backend().canonicalize(&result.path);
@@ -459,6 +469,10 @@ impl<T: TerminalBackend> Editor<T> {
             format!("Written to {}", result.path.display()),
         );
         self.deliver_save_post(result.document_id, Some(result.path), true);
+        #[cfg(feature = "plugins")]
+        if let Some((buf, old, new)) = renamed {
+            self.raise(crate::plugin::events::EventPayload::BufRename { buf, old, new });
+        }
         if let Some(save) = self.scheduler.running_file_saves.get_mut(&job) {
             if let Some(window) = save.quit.take() {
                 if live

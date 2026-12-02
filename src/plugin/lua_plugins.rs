@@ -840,10 +840,25 @@ pub(super) fn finish(lua: &Lua, shared: &Shared) -> Vec<String> {
         });
         if let Err(e) = result {
             errors.push(format!("lua: {}: {e}", p.path.display()));
+        } else {
+            announce(lua, shared, "PluginLoaded", &p.name);
         }
     }
     report_unknown_config(shared, &mut errors);
     errors
+}
+
+fn announce(lua: &Lua, shared: &Shared, event: &'static str, name: &str) {
+    let queue = || -> LuaResult<()> {
+        let ev = lua.create_table()?;
+        ev.set("name", name)?;
+        let sh = Rc::clone(shared);
+        let deliver =
+            lua.create_function(move |lua, ()| events_api::deliver(lua, &sh, event, &ev))?;
+        let rift: LuaTable = lua.globals().get("rift")?;
+        rift.get::<LuaFunction>("defer")?.call::<()>(deliver)
+    };
+    let _ = queue();
 }
 
 fn require_user(shared: &Shared, api: &str) -> LuaResult<()> {
@@ -878,6 +893,7 @@ fn unload_plugin(lua: &Lua, shared: &Shared, name: &str) -> LuaResult<()> {
         .plugins
         .records
         .retain(|record| record.name != name);
+    announce(lua, shared, "PluginUnloaded", name);
     Ok(())
 }
 
@@ -1120,6 +1136,7 @@ fn register_management(lua: &Lua, plugin: &LuaTable, shared: &Shared) -> LuaResu
                 .entry(name.clone())
                 .or_default()
                 .disabled = true;
+            announce(lua, &sh, "PluginDisabled", &name);
             LuaHost::stop_plugin_jobs(lua, &sh, &name)
         })?,
     )?;

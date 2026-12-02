@@ -194,6 +194,20 @@ pub(crate) enum EventPayload {
         range: Option<(EventPos, EventPos)>,
         text: Vec<u8>,
     },
+    Paste {
+        text: Vec<u8>,
+    },
+    BufRename {
+        buf: DocumentId,
+        old: Option<String>,
+        new: String,
+    },
+    #[cfg(feature = "treesitter")]
+    FileTypeSet {
+        buf: DocumentId,
+        old: Option<String>,
+        new: Option<String>,
+    },
     OptionSet {
         buf: Option<DocumentId>,
         name: &'static str,
@@ -405,6 +419,23 @@ impl EventPayload {
                 set_buf(lua, t, "buf", *buf)?;
                 set_path(t, path.as_deref())?;
             }
+            Self::BufRename { buf, old, new } => {
+                set_buf(lua, t, "buf", *buf)?;
+                if let Some(old) = old {
+                    t.set("old", old.as_str())?;
+                }
+                t.set("new", new.as_str())?;
+            }
+            #[cfg(feature = "treesitter")]
+            Self::FileTypeSet { buf, old, new } => {
+                set_buf(lua, t, "buf", *buf)?;
+                if let Some(old) = old {
+                    t.set("old", old.as_str())?;
+                }
+                if let Some(new) = new {
+                    t.set("new", new.as_str())?;
+                }
+            }
             #[cfg(feature = "treesitter")]
             Self::SyntaxUpdated { buf, lang } => {
                 set_buf(lua, t, "buf", *buf)?;
@@ -433,6 +464,9 @@ impl EventPayload {
                     t.set("pattern", pattern.as_str())?;
                 }
                 t.set("count", lua_int(*count))?;
+            }
+            Self::Paste { text } => {
+                t.set("text", lua.create_string(text)?)?;
             }
             Self::TextYank {
                 buf,
@@ -587,7 +621,10 @@ impl EventPayload {
 
     #[must_use]
     pub(crate) const fn is_cancelable(&self) -> bool {
-        matches!(self, Self::BufSavePre { .. } | Self::BufClosePre { .. })
+        matches!(
+            self,
+            Self::BufSavePre { .. } | Self::BufClosePre { .. } | Self::Paste { .. }
+        )
     }
 
     #[must_use]
@@ -607,6 +644,10 @@ impl EventPayload {
             Self::TextChanged { .. } => "TextChanged",
             Self::SearchChanged { .. } => "SearchChanged",
             Self::TextYank { .. } => "TextYank",
+            Self::Paste { .. } => "Paste",
+            Self::BufRename { .. } => "BufRename",
+            #[cfg(feature = "treesitter")]
+            Self::FileTypeSet { .. } => "FileTypeSet",
             Self::OptionSet { .. } => "OptionSet",
             Self::SelectionChanged { .. } => "SelectionChanged",
             #[cfg(feature = "treesitter")]
@@ -701,9 +742,21 @@ fn build_specs() -> Vec<EventSpec> {
         spec("WinClosed", "sync", &["win", "buf"]),
         spec("WinMoved", "sync", &["win"]),
         spec("WinSwapped", "sync", &["win1", "win2"]),
+        spec("PluginLoaded", "deferred", &["name"]),
+        spec("PluginUnloaded", "deferred", &["name"]),
+        spec("PluginDisabled", "deferred", &["name"]),
+        spec("JobExit", "deferred", &["job", "code"]),
+        spec("BufRename", "deferred", &["buf", "old", "new"]),
+        EventSpec {
+            cancelable: true,
+            ..spec("Paste", "sync", &["text"])
+        },
     ];
     #[cfg(feature = "treesitter")]
-    specs.push(spec("SyntaxUpdated", "coalesced", &["buf", "lang"]));
+    specs.extend([
+        spec("SyntaxUpdated", "coalesced", &["buf", "lang"]),
+        spec("FileTypeSet", "sync", &["buf", "old", "new"]),
+    ]);
     #[cfg(feature = "lsp")]
     specs.extend([
         spec("LspServerConnected", "sync", &["language", "server_name"]),
