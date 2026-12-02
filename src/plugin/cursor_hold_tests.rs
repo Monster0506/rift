@@ -19,6 +19,7 @@ fn recording_host(delay: Duration) -> (PluginHost, Holds) {
 fn move_cursor(host: &mut PluginHost, row: usize, col: usize) {
     host.dispatch(&EditorEvent::for_test(EventPayload::CursorMoved {
         buf: DocumentId::new(1),
+        win: None,
         row,
         col,
     }));
@@ -30,6 +31,7 @@ fn fire_due_cursor_hold(host: &mut PluginHost, now: crate::time::Instant) -> boo
     };
     host.dispatch(&EditorEvent::for_test(EventPayload::CursorHold {
         buf,
+        win: 1,
         row,
         col,
         now,

@@ -21,10 +21,9 @@ fn same_subject(a: &EventPayload, b: &EventPayload) -> bool {
     match (a, b) {
         (E::BufOpen { buf: x, .. }, E::BufOpen { buf: y, .. })
         | (E::TextChangedCoarse { buf: x }, E::TextChangedCoarse { buf: y })
-        | (E::SearchChanged { buf: x }, E::SearchChanged { buf: y })
-        | (E::TextYank { buf: x }, E::TextYank { buf: y })
+        | (E::SearchChanged { buf: x, .. }, E::SearchChanged { buf: y, .. })
         | (E::CursorMoved { buf: x, .. }, E::CursorMoved { buf: y, .. })
-        | (E::SelectionChanged { buf: x }, E::SelectionChanged { buf: y }) => x == y,
+        | (E::SelectionChanged { buf: x, .. }, E::SelectionChanged { buf: y, .. }) => x == y,
         #[cfg(feature = "treesitter")]
         (E::SyntaxUpdated { buf: x, .. }, E::SyntaxUpdated { buf: y, .. }) => x == y,
         #[cfg(feature = "lsp")]
@@ -36,10 +35,12 @@ fn same_subject(a: &EventPayload, b: &EventPayload) -> bool {
             E::LspProgress {
                 language: lx,
                 server_name: sx,
+                ..
             },
             E::LspProgress {
                 language: ly,
                 server_name: sy,
+                ..
             },
         ) => lx == ly && sx == sy,
         (E::WindowResized { .. }, E::WindowResized { .. }) => true,
@@ -116,6 +117,10 @@ impl<T: TerminalBackend> Editor<T> {
         self.raise(EventPayload::BufSavePre { buf, path })
     }
 
+    pub(crate) fn wants_event(&self, name: &str) -> bool {
+        self.plugin_host.wants_event(name)
+    }
+
     pub(in crate::editor) fn deliver_buffer_open(&mut self, id: crate::document::DocumentId) {
         if let Some(index) = self.frame_events.iter().position(
             |event| matches!(event.payload(), EventPayload::BufOpen { buf, .. } if *buf == id),
@@ -126,6 +131,9 @@ impl<T: TerminalBackend> Editor<T> {
     }
 
     pub(in crate::editor) fn raise_buf_open(&mut self, id: crate::document::DocumentId) {
+        if !self.wants_event("BufOpen") {
+            return;
+        }
         let Some(doc) = self.document_manager.get_document(id) else {
             return;
         };
@@ -138,11 +146,71 @@ impl<T: TerminalBackend> Editor<T> {
                 path.as_deref()
                     .and_then(|p| self.language_loader.language_name_for_file(p))
             });
+        let kind = doc.kind.kind_str().to_string();
         self.raise(EventPayload::BufOpen {
             buf: id,
             path,
             filetype,
+            kind,
         });
+    }
+
+    #[cfg(feature = "plugins")]
+    pub(in crate::editor) fn raise_buf_close(
+        &mut self,
+        id: crate::document::DocumentId,
+        removed: &crate::document::Document,
+    ) {
+        self.plugin_host.forget_buffer(id);
+        if !self.wants_event("BufClose") {
+            return;
+        }
+        self.raise(EventPayload::BufClose {
+            id,
+            path: removed.path().map(std::path::Path::to_path_buf),
+            name: removed.display_name().into_owned(),
+            kind: removed.kind.kind_str().to_string(),
+        });
+    }
+
+    #[cfg(feature = "plugins")]
+    pub(in crate::editor) fn window_for_event(
+        &self,
+        buf: crate::document::DocumentId,
+    ) -> Option<u64> {
+        let focused = self.split_tree.focused_window_id();
+        if self
+            .split_tree
+            .get_window(focused)
+            .is_some_and(|window| window.document_id == buf)
+        {
+            return Some(focused.get());
+        }
+        self.split_tree
+            .windows_for_document(buf)
+            .into_iter()
+            .map(crate::split::window::WindowId::get)
+            .min()
+    }
+
+    #[cfg(feature = "plugins")]
+    pub(in crate::editor) fn selection_views(
+        &self,
+        buf: crate::document::DocumentId,
+    ) -> Vec<crate::plugin::events::SelectionView> {
+        let Some(doc) = self.document_manager.get_document(buf) else {
+            return Vec::new();
+        };
+        let visual = self.current_mode.visual_range_kind();
+        let focused = doc.id == self.active_document_id();
+        super::super::plugin_ops::lua_buf_selection(doc, visual, focused)
+            .into_iter()
+            .map(|region| crate::plugin::events::SelectionView {
+                anchor: doc.buffer().char_to_row_byte_col(region.anchor),
+                head: doc.buffer().char_to_row_byte_col(region.cursor),
+                kind: region.kind,
+            })
+            .collect()
     }
 
     #[cfg(feature = "treesitter")]

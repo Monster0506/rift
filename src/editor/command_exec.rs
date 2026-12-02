@@ -119,15 +119,17 @@ impl<T: TerminalBackend> Editor<T> {
             if changes.text {
                 self.raise(EventPayload::TextChangedCoarse { buf });
             }
-            if let Some((row, col)) = changes.cursor {
+            if let (Some((row, col)), true) = (changes.cursor, self.wants_event("CursorMoved")) {
                 let col = self
                     .document_manager
                     .get_document(buf)
                     .map_or(col, |doc| doc.buffer().char_col_to_byte_col(row, col));
-                self.raise(EventPayload::CursorMoved { buf, row, col });
+                let win = self.window_for_event(buf);
+                self.raise(EventPayload::CursorMoved { buf, win, row, col });
             }
-            if changes.selection {
-                self.raise(EventPayload::SelectionChanged { buf });
+            if changes.selection && self.wants_event("SelectionChanged") {
+                let regions = self.selection_views(buf);
+                self.raise(EventPayload::SelectionChanged { buf, regions });
             }
         }
     }

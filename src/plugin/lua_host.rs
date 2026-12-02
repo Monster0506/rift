@@ -96,7 +96,7 @@ fn build_presentation(
     Ok(Some(pres))
 }
 
-fn setting_value_to_lua(
+pub(in crate::plugin) fn setting_value_to_lua(
     lua: &Lua,
     value: &crate::command_line::settings::descriptor::SettingValue,
 ) -> LuaResult<LuaValue> {
@@ -2099,7 +2099,7 @@ pub(super) mod handles_api;
 mod editor_api;
 
 #[path = "lua_windows.rs"]
-mod windows_api;
+pub(super) mod windows_api;
 
 #[path = "lua_options.rs"]
 mod options_api;

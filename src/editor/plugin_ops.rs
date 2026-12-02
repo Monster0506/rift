@@ -146,7 +146,7 @@ fn lua_buf_update(
     }
 }
 
-fn lua_buf_selection(
+pub(super) fn lua_buf_selection(
     doc: &crate::document::Document,
     visual: Option<crate::wrap::RangeKind>,
     focused: bool,

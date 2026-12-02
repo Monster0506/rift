@@ -3093,6 +3093,7 @@ fn test_event_filters_select_handlers_before_the_call() {
         buf: DocumentId::new(buf),
         path: Some(std::path::PathBuf::from(path)),
         filetype: Some(filetype.to_string()),
+        kind: "file".to_string(),
     };
     assert!(host.dispatch_event(&open(1, "main.rs", "rust")).is_empty());
     let err = host

@@ -20,6 +20,30 @@ use protocol::{
 };
 use serde_json::Value;
 
+#[cfg_attr(not(feature = "plugins"), allow(dead_code))]
+#[derive(Debug, Clone, Default)]
+pub struct ProgressReport {
+    pub token: String,
+    pub title: String,
+    pub message: Option<String>,
+    pub percentage: Option<u32>,
+}
+
+impl ProgressReport {
+    fn from_value(token: &str, value: &Value) -> Self {
+        let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_string);
+        Self {
+            token: token.trim_matches('"').to_string(),
+            title: text("title").unwrap_or_default(),
+            message: text("message"),
+            percentage: value
+                .get("percentage")
+                .and_then(Value::as_u64)
+                .and_then(|p| u32::try_from(p).ok()),
+        }
+    }
+}
+
 /// A processed LSP message delivered to the editor.
 #[derive(Debug)]
 pub(crate) enum LspMessage {
@@ -91,6 +115,7 @@ pub(crate) enum LspMessage {
     /// A $/progress update from the server (begin, report, or end).
     Progress {
         language: String,
+        report: ProgressReport,
     },
     #[cfg(feature = "plugins")]
     PluginResponse {
@@ -126,7 +151,7 @@ pub trait LspTarget {
     fn lsp_server_connected(&mut self, language: String, server_name: String);
     fn lsp_server_ready(&mut self, language: String);
     fn lsp_log_msg(&mut self, message: String);
-    fn lsp_progress(&mut self, language: String);
+    fn lsp_progress(&mut self, language: String, report: ProgressReport);
     #[cfg(feature = "plugins")]
     fn lsp_plugin_response(&mut self, token: u64, result: Result<Value, String>);
     #[cfg(feature = "plugins")]
@@ -160,7 +185,7 @@ impl LspMessage {
             } => editor.lsp_server_connected(language, server_name),
             Self::ServerReady { language } => editor.lsp_server_ready(language),
             Self::Log { message } => editor.lsp_log_msg(message),
-            Self::Progress { language } => editor.lsp_progress(language),
+            Self::Progress { language, report } => editor.lsp_progress(language, report),
             #[cfg(feature = "plugins")]
             Self::PluginResponse { token, result } => editor.lsp_plugin_response(token, result),
             #[cfg(feature = "plugins")]
@@ -1033,6 +1058,7 @@ impl LspManager {
         let token = params
             .get("token")
             .map_or_default(std::string::ToString::to_string);
+        let report = ProgressReport::from_value(&token, &val);
 
         let flychecks = self.flycheck_tokens.entry(lang.to_string()).or_default();
         let counter = self.indexing_tokens.entry(lang.to_string()).or_insert(0);
@@ -1048,6 +1074,7 @@ impl LspManager {
                 *self.indexing_started.entry(lang.to_string()).or_insert(0) += 1;
                 results.push(LspMessage::Progress {
                     language: lang.to_string(),
+                    report,
                 });
             }
             "report" => {
@@ -1056,6 +1083,7 @@ impl LspManager {
                 }
                 results.push(LspMessage::Progress {
                     language: lang.to_string(),
+                    report,
                 });
             }
             "end" => {
@@ -1066,6 +1094,7 @@ impl LspManager {
                 *self.indexing_ended.entry(lang.to_string()).or_insert(0) += 1;
                 results.push(LspMessage::Progress {
                     language: lang.to_string(),
+                    report,
                 });
                 // Start the idle timer: ServerReady fires after 600ms
                 // of no new begin events, guarding against token bursts.

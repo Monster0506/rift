@@ -146,7 +146,7 @@ impl<T: TerminalBackend> Editor<T> {
         if left == next || self.document_manager.get_document(left).is_none() {
             return;
         }
-        self.raise(crate::plugin::events::EventPayload::BufLeave { buf: left });
+        self.raise(crate::plugin::events::EventPayload::BufLeave { buf: left, next });
     }
 
     #[cfg(feature = "plugins")]
@@ -317,12 +317,14 @@ impl<T: TerminalBackend> Editor<T> {
                 self.show_in_window(window, replacement);
             }
         }
-        if self.document_manager.commit_removal(plan).is_none() {
+        let Some(removed) = self.document_manager.commit_removal(plan) else {
             return;
-        }
+        };
         self.buffer_kinds.decrement_open_count(kind_id);
 
         #[cfg(feature = "plugins")]
-        self.raise(crate::plugin::events::EventPayload::BufClose { buf: id });
+        self.raise_buf_close(id, &removed);
+        #[cfg(not(feature = "plugins"))]
+        drop(removed);
     }
 }

@@ -11,16 +11,31 @@ use crate::wrap::{MotionRange, RangeKind};
 pub(crate) const DEFAULT_RING_CAPACITY: usize = 10;
 const TOOLTIP_MAX_WIDTH: usize = 42;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) type ClipSpan = ((usize, usize), (usize, usize));
+
+#[derive(Debug, Clone)]
 pub(crate) struct Clip {
     text: Vec<Character>,
     kind: RangeKind,
+    span: Option<ClipSpan>,
 }
+
+impl PartialEq for Clip {
+    fn eq(&self, other: &Self) -> bool {
+        self.text == other.text && self.kind == other.kind
+    }
+}
+
+impl Eq for Clip {}
 
 impl Clip {
     #[must_use]
     pub(crate) const fn new(text: Vec<Character>, kind: RangeKind) -> Self {
-        Self { text, kind }
+        Self {
+            text,
+            kind,
+            span: None,
+        }
     }
 
     #[must_use]
@@ -30,7 +45,7 @@ impl Clip {
         } else {
             RangeKind::Charwise
         };
-        Self { text, kind }
+        Self::new(text, kind)
     }
 
     #[must_use]
@@ -41,6 +56,11 @@ impl Clip {
     #[must_use]
     pub(crate) const fn kind(&self) -> RangeKind {
         self.kind
+    }
+
+    #[must_use]
+    pub(crate) const fn span(&self) -> Option<ClipSpan> {
+        self.span
     }
 }
 
@@ -129,7 +149,14 @@ pub(crate) fn capture_target(buf: &TextBuffer, target: &Target) -> Clip {
         .chars(target.start..target.end)
         .chain(target.last_line.then_some(Character::Newline))
         .collect();
-    Clip::new(text, target.kind)
+    Clip {
+        text,
+        kind: target.kind,
+        span: Some((
+            buf.char_to_row_byte_col(target.start),
+            buf.char_to_row_byte_col(target.end),
+        )),
+    }
 }
 
 #[must_use]

@@ -657,7 +657,7 @@ fn assert_handler_saw_the_exchanged_panes(editor: &Editor<MockTerminal>) {
          local left, right = table.unpack(rift.windows.list()) \
          assert(left.id == old_right.id and left.buf == old_right.buf and left.col == old_left.col) \
          assert(right.id == old_left.id and right.buf == old_left.buf and right.col == old_right.col) \
-         assert(_G.seen_event.win1 == _G.before_focus and _G.seen_event.win2 == _G.before_previous) \
+         assert(_G.seen_event.win1.id == _G.before_focus and _G.seen_event.win2.id == _G.before_previous) \
          assert(_G.seen_focus == _G.before_previous and _G.seen_previous == _G.before_focus)",
     );
 }
@@ -1333,14 +1333,14 @@ fn window_lifecycle_hooks_see_the_completed_layout_change() {
         &editor,
         "rift.on('WinNew', function(ev) \
            for _, win in ipairs(rift.windows.list()) do \
-             if win.id == ev.win and win.buf == ev.buf then _G.opened = ev.win end \
+             if win.id == ev.win.id and win.buf == ev.buf then _G.opened = ev.win.id end \
            end \
          end) \
          rift.on('WinClosed', function(ev) \
            for _, win in ipairs(rift.windows.list()) do \
-             if win.id == ev.win then return end \
+             if win.id == ev.win.id then return end \
            end \
-           _G.closed = ev.win \
+           _G.closed = ev.win.id \
          end)",
     );
     editor.execute_command_line("vsplit");

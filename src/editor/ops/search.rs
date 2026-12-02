@@ -80,6 +80,8 @@ impl<T: TerminalBackend> Editor<T> {
         #[cfg(feature = "plugins")]
         self.raise(EventPayload::SearchChanged {
             buf: self.active_document_id(),
+            pattern: pattern.map(str::to_string),
+            count: self.state.search_matches.len(),
         });
     }
 

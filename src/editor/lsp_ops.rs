@@ -175,7 +175,7 @@ impl<T: TerminalBackend> LspTarget for Editor<T> {
         });
     }
 
-    fn lsp_progress(&mut self, language: String) {
+    fn lsp_progress(&mut self, language: String, report: crate::lsp::ProgressReport) {
         let name = self
             .lsp_manager
             .server_name(&language)
@@ -190,6 +190,10 @@ impl<T: TerminalBackend> LspTarget for Editor<T> {
         self.raise(crate::plugin::events::EventPayload::LspProgress {
             language,
             server_name: name,
+            token: report.token,
+            title: report.title,
+            message: report.message,
+            percentage: report.percentage,
         });
     }
 

@@ -157,7 +157,14 @@ impl<T: TerminalBackend> Editor<T> {
             return false;
         }
         if let Some((buf, row, col)) = self.plugin_host.take_due_cursor_hold(now) {
-            self.raise(crate::plugin::events::EventPayload::CursorHold { buf, row, col, now });
+            let win = self.split_tree.focused_window_id().get();
+            self.raise(crate::plugin::events::EventPayload::CursorHold {
+                buf,
+                win,
+                row,
+                col,
+                now,
+            });
             true
         } else {
             self.call_plugins(|editor| editor.plugin_host.fire_due_lua_timers(now))

@@ -1282,7 +1282,7 @@ impl PluginHost {
     /// [`Self::apply_mutation`].
     pub(crate) fn dispatch(&mut self, event: &EditorEvent) -> SaveDecision {
         let payload = event.payload();
-        if let EventPayload::CursorMoved { buf, row, col } = payload {
+        if let EventPayload::CursorMoved { buf, row, col, .. } = payload {
             self.cursor_hold
                 .on_cursor_move(*buf, *row, *col, crate::time::Instant::now());
         }
@@ -1335,6 +1335,12 @@ impl PluginHost {
     pub(crate) fn skip_event(&self, event: &EventPayload) {
         if let Some(lua) = self.active_lua() {
             lua.release_save_holds(event);
+        }
+    }
+
+    pub(crate) fn forget_buffer(&self, buf: DocumentId) {
+        if let Some(lua) = self.active_lua() {
+            lua.revoke_save_hold(buf);
         }
     }
 

@@ -443,18 +443,14 @@ impl LuaHost {
     }
 
     pub(in crate::plugin) fn release_save_holds(&self, event: &EventPayload) {
-        match event {
-            EventPayload::BufClose { buf } => self.revoke_save_hold(*buf),
-            EventPayload::EditorQuit => {
-                for (_, (_, request)) in self.shared.borrow_mut().save_holds.drain() {
-                    request.revoke();
-                }
+        if matches!(event, EventPayload::EditorQuit) {
+            for (_, (_, request)) in self.shared.borrow_mut().save_holds.drain() {
+                request.revoke();
             }
-            _ => {}
         }
     }
 
-    fn revoke_save_hold(&self, buf: DocumentId) {
+    pub(in crate::plugin) fn revoke_save_hold(&self, buf: DocumentId) {
         if let Some((_, request)) = self.shared.borrow_mut().save_holds.remove(&buf) {
             request.revoke();
         }

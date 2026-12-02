@@ -147,6 +147,7 @@ fn idle_frame_delivers_one_progress_event_per_server() {
     for language in ["rust", "python", "rust"] {
         crate::lsp::LspMessage::Progress {
             language: language.to_string(),
+            report: crate::lsp::ProgressReport::default(),
         }
         .apply(&mut editor);
     }
@@ -183,7 +184,9 @@ fn buffer_open_precedes_close_even_without_a_frame_between_them() {
     for name in ["BufOpen", "BufClose"] {
         let sink = lifecycle.clone();
         editor.plugin_host.on(name, move |event| {
-            if let EventPayload::BufOpen { buf, .. } | EventPayload::BufClose { buf } = event {
+            if let EventPayload::BufOpen { buf, .. } | EventPayload::BufClose { id: buf, .. } =
+                event
+            {
                 sink.lock().unwrap().push((name, *buf));
             }
         });

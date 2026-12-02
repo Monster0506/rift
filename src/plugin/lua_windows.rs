@@ -615,7 +615,7 @@ fn screen_pos(lua: &Lua, id: u64, pos: &LuaTable) -> LuaResult<Option<LuaTable>>
     Ok(Some(result))
 }
 
-fn win_value(lua: &Lua, id: u64) -> LuaResult<LuaAnyUserData> {
+pub(in crate::plugin) fn win_value(lua: &Lua, id: u64) -> LuaResult<LuaAnyUserData> {
     let cache =
         if let LuaValue::Table(table) = lua.named_registry_value::<LuaValue>(REGISTRY_KEY)? {
             table

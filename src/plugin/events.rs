@@ -1,8 +1,10 @@
 //! Editor events fired to the plugin host.
 
+use crate::command_line::settings::descriptor::SettingValue;
 use crate::document::DocumentId;
 use crate::mode::Mode;
 use crate::plugin::lua_value::lua_int;
+use crate::wrap::RangeKind;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, LazyLock, Weak};
 
@@ -76,6 +78,48 @@ impl SaveRequestId {
     }
 }
 
+pub(crate) type EventPos = (usize, usize);
+
+#[derive(Debug, Clone)]
+pub(crate) struct SelectionView {
+    pub(crate) anchor: EventPos,
+    pub(crate) head: EventPos,
+    pub(crate) kind: RangeKind,
+}
+
+fn set_buf(lua: &mlua::Lua, t: &mlua::Table, key: &str, buf: DocumentId) -> mlua::Result<()> {
+    t.set(
+        key,
+        super::lua_host::handles_api::buf_value(lua, buf.get())?,
+    )
+}
+
+fn set_win(lua: &mlua::Lua, t: &mlua::Table, key: &str, win: u64) -> mlua::Result<()> {
+    t.set(key, super::lua_host::windows_api::win_value(lua, win)?)
+}
+
+fn set_path(t: &mlua::Table, path: Option<&std::path::Path>) -> mlua::Result<()> {
+    if let Some(path) = path {
+        t.set("path", path.to_string_lossy().as_ref())?;
+    }
+    Ok(())
+}
+
+fn pos_table(lua: &mlua::Lua, (row, col): EventPos) -> mlua::Result<mlua::Table> {
+    let t = lua.create_table()?;
+    t.set("row", lua_int(row + 1))?;
+    t.set("col", lua_int(col))?;
+    Ok(t)
+}
+
+const fn range_kind_name(kind: RangeKind) -> &'static str {
+    match kind {
+        RangeKind::Charwise => "char",
+        RangeKind::Linewise => "line",
+        RangeKind::Blockwise => "block",
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) enum EventPayload {
     /// A new buffer was opened (or created). Fired after the document is ready.
@@ -85,11 +129,14 @@ pub(crate) enum EventPayload {
         path: Option<std::path::PathBuf>,
         /// Detected filetype, e.g. `"rust"`, `"python"`. `None` if unknown.
         filetype: Option<String>,
+        kind: String,
     },
 
-    /// A buffer was closed / removed from the tab list.
     BufClose {
-        buf: DocumentId,
+        id: DocumentId,
+        path: Option<std::path::PathBuf>,
+        name: String,
+        kind: String,
     },
 
     /// The focused buffer changed (tab switch, split focus, file open).
@@ -97,9 +144,9 @@ pub(crate) enum EventPayload {
         buf: DocumentId,
     },
 
-    /// The focused buffer is about to lose focus.
     BufLeave {
         buf: DocumentId,
+        next: DocumentId,
     },
 
     BufSavePre {
@@ -114,13 +161,22 @@ pub(crate) enum EventPayload {
 
     SearchChanged {
         buf: DocumentId,
+        pattern: Option<String>,
+        count: usize,
     },
     TextYank {
         buf: DocumentId,
+        regname: &'static str,
+        kind: RangeKind,
+        range: Option<(EventPos, EventPos)>,
+        text: Vec<u8>,
     },
     OptionSet {
         buf: Option<DocumentId>,
         name: &'static str,
+        scope: &'static str,
+        old: Option<SettingValue>,
+        new: Option<SettingValue>,
     },
 
     /// A buffer was reloaded from disk (e.g. after an external change).
@@ -136,6 +192,7 @@ pub(crate) enum EventPayload {
 
     SelectionChanged {
         buf: DocumentId,
+        regions: Vec<SelectionView>,
     },
 
     #[cfg(feature = "treesitter")]
@@ -147,6 +204,7 @@ pub(crate) enum EventPayload {
     /// The cursor moved. Row and col are 0-indexed.
     CursorMoved {
         buf: DocumentId,
+        win: Option<u64>,
         row: usize,
         col: usize,
     },
@@ -154,6 +212,7 @@ pub(crate) enum EventPayload {
     /// The cursor has been idle for the configured hold threshold.
     CursorHold {
         buf: DocumentId,
+        win: u64,
         row: usize,
         col: usize,
         now: crate::time::Instant,
@@ -196,6 +255,10 @@ pub(crate) enum EventPayload {
     LspProgress {
         language: String,
         server_name: String,
+        token: String,
+        title: String,
+        message: Option<String>,
+        percentage: Option<u32>,
     },
 
     #[cfg(feature = "lsp")]
@@ -249,72 +312,149 @@ impl EventPayload {
     /// Returns an error if the table cannot be created or a field cannot be set.
     pub(super) fn to_lua_table(&self, lua: &mlua::Lua) -> mlua::Result<mlua::Table> {
         let t = lua.create_table()?;
+        self.fill_buffer_fields(lua, &t)?;
+        self.fill_edit_fields(lua, &t)?;
+        self.fill_editor_fields(lua, &t)?;
+        self.fill_window_fields(lua, &t)?;
+        #[cfg(feature = "lsp")]
+        self.fill_lsp_fields(lua, &t)?;
+        Ok(t)
+    }
+
+    fn fill_buffer_fields(&self, lua: &mlua::Lua, t: &mlua::Table) -> mlua::Result<()> {
         match self {
             Self::BufOpen {
                 buf,
                 path,
                 filetype,
+                kind,
             } => {
-                t.set(
-                    "buf",
-                    super::lua_host::handles_api::buf_value(lua, buf.get())?,
-                )?;
-                if let Some(p) = path {
-                    t.set("path", p.to_string_lossy().as_ref())?;
-                }
+                set_buf(lua, t, "buf", *buf)?;
+                set_path(t, path.as_deref())?;
                 if let Some(ft) = filetype {
                     t.set("filetype", ft.as_str())?;
                 }
+                t.set("kind", kind.as_str())?;
+            }
+            Self::BufClose {
+                id,
+                path,
+                name,
+                kind,
+            } => {
+                set_buf(lua, t, "buf", *id)?;
+                t.set("id", lua_int(id.get()))?;
+                set_path(t, path.as_deref())?;
+                t.set("name", name.as_str())?;
+                t.set("kind", kind.as_str())?;
+            }
+            Self::BufLeave { buf, next } => {
+                set_buf(lua, t, "buf", *buf)?;
+                set_buf(lua, t, "next", *next)?;
+            }
+            Self::BufEnter { buf } | Self::BufReload { buf } => set_buf(lua, t, "buf", *buf)?,
+            Self::BufSavePre { buf, path } | Self::BufSavePost { buf, path } => {
+                set_buf(lua, t, "buf", *buf)?;
+                set_path(t, path.as_deref())?;
             }
             #[cfg(feature = "treesitter")]
             Self::SyntaxUpdated { buf, lang } => {
-                t.set(
-                    "buf",
-                    super::lua_host::handles_api::buf_value(lua, buf.get())?,
-                )?;
+                set_buf(lua, t, "buf", *buf)?;
                 if let Some(lang) = lang {
                     t.set("lang", lang.as_str())?;
                 }
             }
-            Self::BufClose { buf }
-            | Self::BufEnter { buf }
-            | Self::BufLeave { buf }
-            | Self::BufReload { buf }
-            | Self::TextChangedCoarse { buf }
-            | Self::SearchChanged { buf }
-            | Self::TextYank { buf }
-            | Self::SelectionChanged { buf } => {
-                t.set(
-                    "buf",
-                    super::lua_host::handles_api::buf_value(lua, buf.get())?,
-                )?;
-            }
-            Self::OptionSet { buf, name } => {
-                t.set("name", *name)?;
-                if let Some(buf) = buf {
-                    t.set(
-                        "buf",
-                        super::lua_host::handles_api::buf_value(lua, buf.get())?,
-                    )?;
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn fill_edit_fields(&self, lua: &mlua::Lua, t: &mlua::Table) -> mlua::Result<()> {
+        match self {
+            Self::TextChangedCoarse { buf } => set_buf(lua, t, "buf", *buf)?,
+            Self::SearchChanged {
+                buf,
+                pattern,
+                count,
+            } => {
+                set_buf(lua, t, "buf", *buf)?;
+                if let Some(pattern) = pattern {
+                    t.set("pattern", pattern.as_str())?;
                 }
+                t.set("count", lua_int(*count))?;
             }
-            Self::BufSavePre { buf, path } | Self::BufSavePost { buf, path } => {
-                t.set(
-                    "buf",
-                    super::lua_host::handles_api::buf_value(lua, buf.get())?,
-                )?;
-                if let Some(path) = path {
-                    t.set("path", path.to_string_lossy().as_ref())?;
+            Self::TextYank {
+                buf,
+                regname,
+                kind,
+                range,
+                text,
+            } => {
+                set_buf(lua, t, "buf", *buf)?;
+                t.set("regname", *regname)?;
+                t.set("kind", range_kind_name(*kind))?;
+                if let Some((start, stop)) = range {
+                    let range = lua.create_table()?;
+                    range.set("start", pos_table(lua, *start)?)?;
+                    range.set("stop", pos_table(lua, *stop)?)?;
+                    t.set("range", range)?;
                 }
+                t.set("text", lua.create_string(text)?)?;
             }
-            Self::CursorMoved { buf, row, col } | Self::CursorHold { buf, row, col, .. } => {
-                t.set(
-                    "buf",
-                    super::lua_host::handles_api::buf_value(lua, buf.get())?,
-                )?;
-                t.set("row", lua_int(*row + 1))?; // 1-indexed for Lua
+            Self::SelectionChanged { buf, regions } => {
+                set_buf(lua, t, "buf", *buf)?;
+                let list = lua.create_table()?;
+                for (index, region) in regions.iter().enumerate() {
+                    let entry = lua.create_table()?;
+                    entry.set("anchor", pos_table(lua, region.anchor)?)?;
+                    entry.set("head", pos_table(lua, region.head)?)?;
+                    entry.set("kind", range_kind_name(region.kind))?;
+                    list.set(index + 1, entry)?;
+                }
+                t.set("regions", list)?;
+            }
+            Self::CursorMoved { buf, win, row, col } => {
+                set_buf(lua, t, "buf", *buf)?;
+                if let Some(win) = win {
+                    set_win(lua, t, "win", *win)?;
+                }
+                t.set("row", lua_int(*row + 1))?;
                 t.set("col", lua_int(*col))?;
             }
+            Self::CursorHold {
+                buf, win, row, col, ..
+            } => {
+                set_buf(lua, t, "buf", *buf)?;
+                set_win(lua, t, "win", *win)?;
+                t.set("row", lua_int(*row + 1))?;
+                t.set("col", lua_int(*col))?;
+            }
+            Self::OptionSet {
+                buf,
+                name,
+                scope,
+                old,
+                new,
+            } => {
+                t.set("name", *name)?;
+                t.set("scope", *scope)?;
+                if let Some(buf) = buf {
+                    set_buf(lua, t, "buf", *buf)?;
+                }
+                if let Some(old) = old {
+                    t.set("old", super::lua_host::setting_value_to_lua(lua, old)?)?;
+                }
+                if let Some(new) = new {
+                    t.set("new", super::lua_host::setting_value_to_lua(lua, new)?)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn fill_editor_fields(&self, _lua: &mlua::Lua, t: &mlua::Table) -> mlua::Result<()> {
+        match self {
             Self::ModeChanged { from, to } => {
                 t.set("from", from.as_str())?;
                 t.set("to", to.as_str())?;
@@ -323,7 +463,33 @@ impl EventPayload {
                 t.set("rows", i64::from(*rows))?;
                 t.set("cols", i64::from(*cols))?;
             }
-            #[cfg(feature = "lsp")]
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn fill_window_fields(&self, lua: &mlua::Lua, t: &mlua::Table) -> mlua::Result<()> {
+        match self {
+            Self::WinEnter { win, buf }
+            | Self::WinLeave { win, buf }
+            | Self::WinNew { win, buf }
+            | Self::WinClosed { win, buf } => {
+                set_win(lua, t, "win", *win)?;
+                set_buf(lua, t, "buf", *buf)?;
+            }
+            Self::WinMoved { win } => set_win(lua, t, "win", *win)?,
+            Self::WinSwapped { win1, win2 } => {
+                set_win(lua, t, "win1", *win1)?;
+                set_win(lua, t, "win2", *win2)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "lsp")]
+    fn fill_lsp_fields(&self, _lua: &mlua::Lua, t: &mlua::Table) -> mlua::Result<()> {
+        match self {
             Self::LspServerConnected {
                 language,
                 server_name,
@@ -331,15 +497,29 @@ impl EventPayload {
             | Self::LspServerReady {
                 language,
                 server_name,
-            }
-            | Self::LspProgress {
-                language,
-                server_name,
             } => {
                 t.set("language", language.as_str())?;
                 t.set("server_name", server_name.as_str())?;
             }
-            #[cfg(feature = "lsp")]
+            Self::LspProgress {
+                language,
+                server_name,
+                token,
+                title,
+                message,
+                percentage,
+            } => {
+                t.set("language", language.as_str())?;
+                t.set("server_name", server_name.as_str())?;
+                t.set("token", token.as_str())?;
+                t.set("title", title.as_str())?;
+                if let Some(message) = message {
+                    t.set("message", message.as_str())?;
+                }
+                if let Some(percentage) = percentage {
+                    t.set("percentage", i64::from(*percentage))?;
+                }
+            }
             Self::LspDiagnosticsChanged {
                 uri,
                 error_count,
@@ -349,26 +529,9 @@ impl EventPayload {
                 t.set("error_count", lua_int(*error_count))?;
                 t.set("warning_count", lua_int(*warning_count))?;
             }
-            Self::EditorStart | Self::EditorQuit => {}
-            Self::WinEnter { win, buf }
-            | Self::WinLeave { win, buf }
-            | Self::WinNew { win, buf }
-            | Self::WinClosed { win, buf } => {
-                t.set("win", lua_int(*win))?;
-                t.set(
-                    "buf",
-                    super::lua_host::handles_api::buf_value(lua, buf.get())?,
-                )?;
-            }
-            Self::WinMoved { win } => {
-                t.set("win", lua_int(*win))?;
-            }
-            Self::WinSwapped { win1, win2 } => {
-                t.set("win1", lua_int(*win1))?;
-                t.set("win2", lua_int(*win2))?;
-            }
+            _ => {}
         }
-        Ok(t)
+        Ok(())
     }
 
     #[must_use]

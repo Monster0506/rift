@@ -23,6 +23,8 @@ impl<T: TerminalBackend> Editor<T> {
                     .then_some(id)
             }
         };
+        #[cfg(feature = "plugins")]
+        let old = self.option_value(name, local);
         let applied = if let Some(id) = local {
             let doc = self.document_manager.get_document_mut(id).ok_or_else(|| {
                 RiftError::new(
@@ -51,10 +53,37 @@ impl<T: TerminalBackend> Editor<T> {
             }
         }
         #[cfg(feature = "plugins")]
-        self.raise(EventPayload::OptionSet {
-            buf: local,
-            name: applied.0,
-        });
+        {
+            let new = self.option_value(name, local);
+            self.raise(EventPayload::OptionSet {
+                buf: local,
+                name: applied.0,
+                scope: if local.is_some() { "buf" } else { "global" },
+                old,
+                new,
+            });
+        }
         Ok(())
+    }
+
+    #[cfg(feature = "plugins")]
+    fn option_value(
+        &self,
+        name: &str,
+        local: Option<crate::document::DocumentId>,
+    ) -> Option<crate::command_line::settings::descriptor::SettingValue> {
+        let resolver =
+            SettingsResolver::new(self.document_settings_registry, self.settings_registry);
+        match local {
+            Some(id) => {
+                let doc = self.document_manager.get_document(id)?;
+                resolver.get(name, doc.options(), &self.state.settings)
+            }
+            None => resolver.get(
+                name,
+                &crate::document::definitions::DocumentOptions::default(),
+                &self.state.settings,
+            ),
+        }
     }
 }
