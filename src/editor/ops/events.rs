@@ -62,9 +62,7 @@ fn delivered_at_frame(payload: &EventPayload) -> bool {
         #[cfg(feature = "treesitter")]
         EventPayload::SyntaxUpdated { .. } => true,
         #[cfg(feature = "terminal_emulation")]
-        EventPayload::TermOpen { .. }
-        | EventPayload::TermOutput { .. }
-        | EventPayload::TermExit { .. } => true,
+        EventPayload::TermOpen { .. } | EventPayload::TermOutput { .. } => true,
         _ => is_lsp_frame_event(payload),
     }
 }

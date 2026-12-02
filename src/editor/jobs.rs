@@ -503,25 +503,24 @@ impl<T: TerminalBackend> JobTarget for Editor<T> {
     #[cfg(feature = "terminal_emulation")]
     fn apply_terminal_exit(&mut self, token: AsyncToken, code: Option<i32>) {
         let doc_id = token.doc_id();
-        if self
-            .document_manager
-            .get_document_by_handle(token.handle)
-            .is_none()
-        {
-            return;
-        }
+        #[cfg(feature = "plugins")]
+        self.raise(crate::plugin::events::EventPayload::TermExit { buf: doc_id, code });
+        #[cfg(not(feature = "plugins"))]
+        let _ = code;
         if self.active_document_id() == doc_id {
             self.set_mode(crate::mode::Mode::Normal);
         }
-        self.notify(
-            crate::notification::NotificationType::Info,
-            code.map_or_else(
-                || "Terminal exited".to_string(),
-                |code| format!("Terminal exited with code {code}"),
-            ),
-        );
-        #[cfg(feature = "plugins")]
-        self.raise(crate::plugin::events::EventPayload::TermExit { buf: doc_id, code });
+        if let Err(e) = self.close_buffer(doc_id, crate::document::manager::RemovalIntent::Force) {
+            self.notify(
+                crate::notification::NotificationType::Error,
+                format!("Failed to close terminal: {e}"),
+            );
+        } else {
+            self.notify(
+                crate::notification::NotificationType::Info,
+                "Terminal closed".to_string(),
+            );
+        }
     }
 
     fn apply_completion(

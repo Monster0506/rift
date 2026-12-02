@@ -930,7 +930,7 @@ fn build_specs() -> Vec<EventSpec> {
             "coalesced",
             &["buf", "history", "total_scrolled", "epoch"],
         ),
-        spec("TermExit", "deferred", &["buf", "code"]),
+        spec("TermExit", "sync", &["buf", "code"]),
     ]);
     #[cfg(feature = "lsp")]
     specs.extend([
