@@ -315,6 +315,19 @@ impl<T: TerminalBackend> Editor<T> {
                 from: old_mode,
                 to: mode,
             });
+            let buf = self.active_document_id();
+            if old_mode == Mode::Insert {
+                self.raise(crate::plugin::events::EventPayload::InsertLeave {
+                    buf,
+                    mode: old_mode.as_str(),
+                });
+            }
+            if mode == Mode::Insert {
+                self.raise(crate::plugin::events::EventPayload::InsertEnter {
+                    buf,
+                    mode: mode.as_str(),
+                });
+            }
         }
     }
 }

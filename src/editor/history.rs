@@ -47,12 +47,23 @@ impl<T: TerminalBackend> Editor<T> {
             }
             changed = true;
         }
+        #[cfg(feature = "plugins")]
+        let seq = self
+            .document_manager
+            .get_document(doc_id)
+            .map_or(0, |doc| doc.history.current_seq());
         let active = doc_id == self.active_document_id();
         if active && self.current_mode.is_visual() {
             self.set_mode(Mode::Normal);
         }
         if changed {
             self.finish_history_syntax(doc_id);
+            #[cfg(feature = "plugins")]
+            self.raise(crate::plugin::events::EventPayload::UndoRedo {
+                buf: doc_id,
+                direction: if undo { "undo" } else { "redo" },
+                seq,
+            });
         } else if active {
             self.notify(crate::notification::NotificationType::Info, limit_message);
         }

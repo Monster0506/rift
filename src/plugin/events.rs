@@ -139,6 +139,29 @@ pub(crate) enum EventPayload {
         kind: String,
     },
 
+    BufClosePre {
+        buf: DocumentId,
+        path: Option<std::path::PathBuf>,
+        name: String,
+        dirty: bool,
+    },
+
+    InsertEnter {
+        buf: DocumentId,
+        mode: &'static str,
+    },
+
+    InsertLeave {
+        buf: DocumentId,
+        mode: &'static str,
+    },
+
+    UndoRedo {
+        buf: DocumentId,
+        direction: &'static str,
+        seq: u64,
+    },
+
     /// The focused buffer changed (tab switch, split focus, file open).
     BufEnter {
         buf: DocumentId,
@@ -186,8 +209,9 @@ pub(crate) enum EventPayload {
 
     /// Coarse change notification for a modified buffer.
     /// Cheap to fire for tools that only need change awareness.
-    TextChangedCoarse {
+    TextChanged {
         buf: DocumentId,
+        changedtick: u64,
     },
 
     SelectionChanged {
@@ -348,6 +372,30 @@ impl EventPayload {
                 t.set("name", name.as_str())?;
                 t.set("kind", kind.as_str())?;
             }
+            Self::BufClosePre {
+                buf,
+                path,
+                name,
+                dirty,
+            } => {
+                set_buf(lua, t, "buf", *buf)?;
+                set_path(t, path.as_deref())?;
+                t.set("name", name.as_str())?;
+                t.set("dirty", *dirty)?;
+            }
+            Self::InsertEnter { buf, mode } | Self::InsertLeave { buf, mode } => {
+                set_buf(lua, t, "buf", *buf)?;
+                t.set("mode", *mode)?;
+            }
+            Self::UndoRedo {
+                buf,
+                direction,
+                seq,
+            } => {
+                set_buf(lua, t, "buf", *buf)?;
+                t.set("direction", *direction)?;
+                t.set("seq", lua_int(*seq))?;
+            }
             Self::BufLeave { buf, next } => {
                 set_buf(lua, t, "buf", *buf)?;
                 set_buf(lua, t, "next", *next)?;
@@ -371,7 +419,10 @@ impl EventPayload {
 
     fn fill_edit_fields(&self, lua: &mlua::Lua, t: &mlua::Table) -> mlua::Result<()> {
         match self {
-            Self::TextChangedCoarse { buf } => set_buf(lua, t, "buf", *buf)?,
+            Self::TextChanged { buf, changedtick } => {
+                set_buf(lua, t, "buf", *buf)?;
+                t.set("changedtick", lua_int(*changedtick))?;
+            }
             Self::SearchChanged {
                 buf,
                 pattern,
@@ -536,7 +587,7 @@ impl EventPayload {
 
     #[must_use]
     pub(crate) const fn is_cancelable(&self) -> bool {
-        matches!(self, Self::BufSavePre { .. })
+        matches!(self, Self::BufSavePre { .. } | Self::BufClosePre { .. })
     }
 
     #[must_use]
@@ -544,12 +595,16 @@ impl EventPayload {
         match self {
             Self::BufOpen { .. } => "BufOpen",
             Self::BufClose { .. } => "BufClose",
+            Self::BufClosePre { .. } => "BufClosePre",
+            Self::InsertEnter { .. } => "InsertEnter",
+            Self::InsertLeave { .. } => "InsertLeave",
+            Self::UndoRedo { .. } => "UndoRedo",
             Self::BufEnter { .. } => "BufEnter",
             Self::BufLeave { .. } => "BufLeave",
             Self::BufSavePre { .. } => "BufSavePre",
             Self::BufSavePost { .. } => "BufSavePost",
             Self::BufReload { .. } => "BufReload",
-            Self::TextChangedCoarse { .. } => "TextChangedCoarse",
+            Self::TextChanged { .. } => "TextChanged",
             Self::SearchChanged { .. } => "SearchChanged",
             Self::TextYank { .. } => "TextYank",
             Self::OptionSet { .. } => "OptionSet",
@@ -607,10 +662,14 @@ static SPECS: LazyLock<Vec<EventSpec>> = LazyLock::new(build_specs);
 
 fn build_specs() -> Vec<EventSpec> {
     let mut specs = vec![
-        spec("BufOpen", "coalesced", &["buf", "path", "filetype"]),
-        spec("BufClose", "sync", &["buf"]),
+        spec("BufOpen", "coalesced", &["buf", "path", "filetype", "kind"]),
+        EventSpec {
+            cancelable: true,
+            ..spec("BufClosePre", "sync", &["buf", "path", "name", "dirty"])
+        },
+        spec("BufClose", "sync", &["buf", "id", "path", "name", "kind"]),
         spec("BufEnter", "sync", &["buf"]),
-        spec("BufLeave", "sync", &["buf"]),
+        spec("BufLeave", "sync", &["buf", "next"]),
         EventSpec {
             cancelable: true,
             holdable: true,
@@ -618,12 +677,19 @@ fn build_specs() -> Vec<EventSpec> {
         },
         spec("BufSavePost", "sync", &["buf", "path"]),
         spec("BufReload", "sync", &["buf"]),
-        spec("TextChangedCoarse", "coalesced", &["buf"]),
-        spec("SearchChanged", "coalesced", &["buf"]),
-        spec("TextYank", "coalesced", &["buf"]),
-        spec("OptionSet", "sync", &["name", "buf"]),
-        spec("SelectionChanged", "coalesced", &["buf"]),
-        spec("CursorMoved", "coalesced", &["buf", "row", "col"]),
+        spec("TextChanged", "coalesced", &["buf", "changedtick"]),
+        spec("UndoRedo", "sync", &["buf", "direction", "seq"]),
+        spec("InsertEnter", "sync", &["buf", "mode"]),
+        spec("InsertLeave", "sync", &["buf", "mode"]),
+        spec("SearchChanged", "coalesced", &["buf", "pattern", "count"]),
+        spec(
+            "TextYank",
+            "coalesced",
+            &["buf", "regname", "kind", "range", "text"],
+        ),
+        spec("OptionSet", "sync", &["name", "scope", "old", "new", "buf"]),
+        spec("SelectionChanged", "coalesced", &["buf", "regions"]),
+        spec("CursorMoved", "coalesced", &["win", "buf", "row", "col"]),
         spec("CursorHold", "sync", &["buf", "row", "col"]),
         spec("ModeChanged", "sync", &["from", "to"]),
         spec("EditorStart", "sync", &[]),

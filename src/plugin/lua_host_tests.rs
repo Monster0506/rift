@@ -186,15 +186,16 @@ fn test_runaway_handler_cannot_remove_the_budget_hook() {
         &host,
         "runaway.lua",
         r"
-        rift.on('TextChangedCoarse', function(_ev)
+        rift.on('TextChanged', function(_ev)
             pcall(function() debug.sethook() end)
             while true do end
         end)
     ",
     );
     let started = std::time::Instant::now();
-    let errors = host.dispatch_event(&EventPayload::TextChangedCoarse {
+    let errors = host.dispatch_event(&EventPayload::TextChanged {
         buf: crate::document::DocumentId::new(1),
+        changedtick: 0,
     });
     assert!(started.elapsed() < std::time::Duration::from_secs(2));
     assert_eq!(errors.len(), 1);
@@ -2249,15 +2250,16 @@ fn test_dispatch_event_aborts_a_runaway_handler_past_its_time_budget() {
         &host,
         "runaway.lua",
         r"
-        rift.on('TextChangedCoarse', function(_ev)
+        rift.on('TextChanged', function(_ev)
             while true do end
         end)
     ",
     );
 
     let started = std::time::Instant::now();
-    let errors = host.dispatch_event(&EventPayload::TextChangedCoarse {
+    let errors = host.dispatch_event(&EventPayload::TextChanged {
         buf: crate::document::DocumentId::new(1),
+        changedtick: 0,
     });
     let elapsed = started.elapsed();
 
@@ -2267,7 +2269,7 @@ fn test_dispatch_event_aborts_a_runaway_handler_past_its_time_budget() {
     );
     assert_eq!(errors.len(), 1, "the aborted handler must report an error");
     assert!(
-        errors[0].starts_with("[runaway:TextChangedCoarse] ") && errors[0].contains("time budget"),
+        errors[0].starts_with("[runaway:TextChanged] ") && errors[0].contains("time budget"),
         "error should name the plugin and explain the abort: {:?}",
         errors[0]
     );
@@ -2280,15 +2282,16 @@ fn test_dispatch_event_does_not_abort_a_fast_handler() {
     assert!(host
         .exec(
             r"
-            rift.on('TextChangedCoarse', function(_ev)
+            rift.on('TextChanged', function(_ev)
                 rift.notify('info', 'fast handler ran')
             end)
         "
         )
         .is_none());
 
-    let errors = host.dispatch_event(&EventPayload::TextChangedCoarse {
+    let errors = host.dispatch_event(&EventPayload::TextChanged {
         buf: crate::document::DocumentId::new(1),
+        changedtick: 0,
     });
     assert!(errors.is_empty(), "unexpected errors: {errors:?}");
     let mutations = host.drain_mutations();
@@ -2424,13 +2427,14 @@ fn load_named(dir: &std::path::Path, host: &LuaHost, file: &str, src: &str) -> S
     name
 }
 
-const SPIN_ON_BUF_1: &str = "rift.on('TextChangedCoarse', function(ev)
+const SPIN_ON_BUF_1: &str = "rift.on('TextChanged', function(ev)
     if ev.buf.id == 1 then while true do end end
 end)";
 
 fn coarse(host: &LuaHost, buf: u64) -> Vec<String> {
-    host.dispatch_event(&EventPayload::TextChangedCoarse {
+    host.dispatch_event(&EventPayload::TextChanged {
         buf: crate::document::DocumentId::new(buf),
+        changedtick: 0,
     })
 }
 
@@ -2456,7 +2460,7 @@ fn test_plugin_disabled_after_three_budget_overruns_while_others_run() {
         dir.path(),
         &host,
         "steady.lua",
-        "rift.on('TextChangedCoarse', function() rift.notify('info', 'steady') end)",
+        "rift.on('TextChanged', function() rift.notify('info', 'steady') end)",
     );
 
     for _ in 0..2 {
@@ -2529,7 +2533,7 @@ fn test_fast_handler_never_accumulates_failures() {
         dir.path(),
         &host,
         "fast.lua",
-        "rift.on('TextChangedCoarse', function() local n = 0 for i = 1, 1000 do n = n + i end end)",
+        "rift.on('TextChanged', function() local n = 0 for i = 1, 1000 do n = n + i end end)",
     );
     for _ in 0..10 {
         assert!(coarse(&host, 1).is_empty());

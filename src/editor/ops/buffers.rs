@@ -172,6 +172,14 @@ impl<T: TerminalBackend> Editor<T> {
         }
         let plan = self.document_manager.prepare_removal(id, intent)?;
         #[cfg(feature = "plugins")]
+        if let Some(reason) = self.raise_buf_close_pre(id) {
+            return Err(RiftError::new(
+                ErrorType::Execution,
+                "CLOSE_CANCELLED",
+                reason,
+            ));
+        }
+        #[cfg(feature = "plugins")]
         self.scheduler.held_saves.remove(&id);
         let (handle, kind_id, descriptor) = {
             let document = self.document_manager.get_document(id).ok_or_else(|| {

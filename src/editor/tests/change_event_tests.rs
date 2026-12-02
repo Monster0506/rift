@@ -30,7 +30,7 @@ fn ex_undo_and_redo_raise_text_changed() {
         .edit(Edit::type_text("x"), EditSource::User)
         .unwrap();
     editor.update_and_render().unwrap();
-    let seen = record(&mut editor, "TextChangedCoarse");
+    let seen = record(&mut editor, "TextChanged");
 
     editor.execute_command_line("undo");
     editor.update_and_render().unwrap();
@@ -60,7 +60,7 @@ fn history_keys_report_the_same_boundaries_as_ex_commands() {
 fn plugin_edits_and_moves_raise_text_changed_and_cursor_moved() {
     let mut editor = settled("one\ntwo");
     let buf = editor.active_document().id;
-    let texts = record(&mut editor, "TextChangedCoarse");
+    let texts = record(&mut editor, "TextChanged");
     let moves = record(&mut editor, "CursorMoved");
 
     editor
@@ -114,7 +114,7 @@ fn two_buffers_changed_in_one_frame_each_raise_text_changed() {
         .unwrap();
     editor.open_buffer(second, crate::document::manager::Placement::Background);
     editor.update_and_render().unwrap();
-    let seen = record(&mut editor, "TextChangedCoarse");
+    let seen = record(&mut editor, "TextChanged");
 
     for id in [first, second_id] {
         editor
@@ -131,7 +131,7 @@ fn two_buffers_changed_in_one_frame_each_raise_text_changed() {
         .unwrap()
         .iter()
         .filter_map(|event| match event {
-            EventPayload::TextChangedCoarse { buf } => Some(*buf),
+            EventPayload::TextChanged { buf, .. } => Some(*buf),
             _ => None,
         })
         .collect();

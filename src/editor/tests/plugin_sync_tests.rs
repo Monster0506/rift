@@ -1360,7 +1360,7 @@ fn ghost_preview_is_painted_without_reaching_plugin_callbacks() {
     let mut editor = lua_editor("red blue\n");
     lua_ok(
         &editor,
-        "rift.on('TextChangedCoarse', function(ev) _G.seen = rift.get_lines(1, 1)[1] end)",
+        "rift.on('TextChanged', function(ev) _G.seen = rift.get_lines(1, 1)[1] end)",
     );
     editor.handle_action(&Action::Editor(EditorAction::Operator(
         OperatorType::Delete,

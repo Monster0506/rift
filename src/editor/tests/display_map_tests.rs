@@ -408,7 +408,7 @@ fn test_text_changed_coarse_fires_once_per_render() {
     let c = count.clone();
     editor
         .plugin_host
-        .on("TextChangedCoarse", move |_| *c.lock().unwrap() += 1);
+        .on("TextChanged", move |_| *c.lock().unwrap() += 1);
 
     editor.current_mode = Mode::Insert;
     for _ in 0..5 {
@@ -418,21 +418,21 @@ fn test_text_changed_coarse_fires_once_per_render() {
     assert_eq!(
         *count.lock().unwrap(),
         0,
-        "TextChangedCoarse must not fire inside execute_buffer_command"
+        "TextChanged must not fire inside execute_buffer_command"
     );
 
     editor.update_and_render().unwrap();
     assert_eq!(
         *count.lock().unwrap(),
         1,
-        "TextChangedCoarse must fire exactly once per render cycle"
+        "TextChanged must fire exactly once per render cycle"
     );
 
     editor.update_and_render().unwrap();
     assert_eq!(
         *count.lock().unwrap(),
         1,
-        "TextChangedCoarse must not fire on a render with no pending changes"
+        "TextChanged must not fire on a render with no pending changes"
     );
 }
 

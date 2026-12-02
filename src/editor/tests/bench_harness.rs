@@ -422,7 +422,7 @@ fn plugin_sync_cost_per_keystroke() {
         for i = 1, 30 do
             rift.register_command("bench_cmd_" .. i, function() end, "bench command " .. i)
         end
-        rift.on("TextChangedCoarse", function() end)
+        rift.on("TextChanged", function() end)
         rift.on("CursorMoved", function() end)
         for _, b in ipairs(rift.get_buf_list()) do
             rift.set_buffer_var(b.id, "bench", "value " .. b.id)

@@ -20,7 +20,7 @@ fn same_subject(a: &EventPayload, b: &EventPayload) -> bool {
     use EventPayload as E;
     match (a, b) {
         (E::BufOpen { buf: x, .. }, E::BufOpen { buf: y, .. })
-        | (E::TextChangedCoarse { buf: x }, E::TextChangedCoarse { buf: y })
+        | (E::TextChanged { buf: x, .. }, E::TextChanged { buf: y, .. })
         | (E::SearchChanged { buf: x, .. }, E::SearchChanged { buf: y, .. })
         | (E::CursorMoved { buf: x, .. }, E::CursorMoved { buf: y, .. })
         | (E::SelectionChanged { buf: x, .. }, E::SelectionChanged { buf: y, .. }) => x == y,
@@ -51,7 +51,7 @@ fn same_subject(a: &EventPayload, b: &EventPayload) -> bool {
 fn delivered_at_frame(payload: &EventPayload) -> bool {
     match payload {
         EventPayload::BufOpen { .. }
-        | EventPayload::TextChangedCoarse { .. }
+        | EventPayload::TextChanged { .. }
         | EventPayload::SearchChanged { .. }
         | EventPayload::TextYank { .. }
         | EventPayload::CursorMoved { .. }
@@ -171,6 +171,29 @@ impl<T: TerminalBackend> Editor<T> {
             name: removed.display_name().into_owned(),
             kind: removed.kind.kind_str().to_string(),
         });
+    }
+
+    #[cfg(feature = "plugins")]
+    pub(in crate::editor) fn raise_buf_close_pre(
+        &mut self,
+        id: crate::document::DocumentId,
+    ) -> Option<String> {
+        if !self.wants_event("BufClosePre") {
+            return None;
+        }
+        let doc = self.document_manager.get_document(id)?;
+        let payload = EventPayload::BufClosePre {
+            buf: id,
+            path: doc.path().map(std::path::Path::to_path_buf),
+            name: doc.display_name().into_owned(),
+            dirty: doc.is_dirty(),
+        };
+        match self.raise(payload) {
+            SaveDecision::Cancel(reason) => {
+                Some(reason.unwrap_or_else(|| "buffer close cancelled".to_string()))
+            }
+            _ => None,
+        }
     }
 
     #[cfg(feature = "plugins")]

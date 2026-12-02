@@ -117,7 +117,11 @@ impl<T: TerminalBackend> Editor<T> {
             use crate::plugin::events::EventPayload;
 
             if changes.text {
-                self.raise(EventPayload::TextChangedCoarse { buf });
+                let changedtick = self
+                    .document_manager
+                    .get_document(buf)
+                    .map_or(0, |doc| doc.buffer().revision());
+                self.raise(EventPayload::TextChanged { buf, changedtick });
             }
             if let (Some((row, col)), true) = (changes.cursor, self.wants_event("CursorMoved")) {
                 let col = self
