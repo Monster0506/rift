@@ -7,6 +7,11 @@ mod lua_state;
 pub(crate) mod ui;
 
 mod api_decl;
+#[cfg(test)]
+mod api_render;
+#[cfg(test)]
+mod api_render_tests;
+mod api_table;
 pub(crate) mod lua_host;
 
 mod lua_value;
