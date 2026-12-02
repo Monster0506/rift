@@ -177,6 +177,9 @@ fn test_runaway_handler_cannot_remove_the_budget_hook() {
     let errors = host.dispatch_event(&EventPayload::TextChanged {
         buf: crate::document::DocumentId::new(1),
         changedtick: 0,
+        source: None,
+        changes: Vec::new(),
+        truncated: false,
     });
     assert!(started.elapsed() < std::time::Duration::from_secs(2));
     assert_eq!(errors.len(), 1);
@@ -1540,6 +1543,9 @@ fn test_dispatch_event_aborts_a_runaway_handler_past_its_time_budget() {
     let errors = host.dispatch_event(&EventPayload::TextChanged {
         buf: crate::document::DocumentId::new(1),
         changedtick: 0,
+        source: None,
+        changes: Vec::new(),
+        truncated: false,
     });
     let elapsed = started.elapsed();
 
@@ -1572,6 +1578,9 @@ fn test_dispatch_event_does_not_abort_a_fast_handler() {
     let errors = host.dispatch_event(&EventPayload::TextChanged {
         buf: crate::document::DocumentId::new(1),
         changedtick: 0,
+        source: None,
+        changes: Vec::new(),
+        truncated: false,
     });
     assert!(errors.is_empty(), "unexpected errors: {errors:?}");
     let mutations = host.drain_mutations();
@@ -1701,6 +1710,9 @@ fn coarse(host: &LuaHost, buf: u64) -> Vec<String> {
     host.dispatch_event(&EventPayload::TextChanged {
         buf: crate::document::DocumentId::new(buf),
         changedtick: 0,
+        source: None,
+        changes: Vec::new(),
+        truncated: false,
     })
 }
 
@@ -2853,11 +2865,18 @@ fn header_methods(class: &str) -> Vec<String> {
 fn header_methods_exist_on_the_live_handles() {
     let host = make_host();
     open_bufs(&host, &[1]);
+    host.update_state(StateUpdate {
+        buf_id: 1,
+        creation_ids: (100..108).collect(),
+        ..Default::default()
+    });
     for (class, create) in [
         ("Buf", "rift.buf(1)"),
         ("Timer", "rift.timer.start(1000, function() end)"),
         ("Job", "rift.job.start{ cmd = 'x' }"),
         ("Float", "rift.ui.float{ lines = { 'a' } }"),
+        #[cfg(feature = "terminal_emulation")]
+        ("Term", "rift.term.open{ cmd = 'x' }"),
     ] {
         let names = header_methods(class);
         assert!(!names.is_empty(), "{class} declares no methods");
@@ -3498,4 +3517,18 @@ fn plugin_info_and_unload_track_registration_ownership() {
         mutation,
         PluginMutation::UnloadPlugin { owner } if owner == "drop"
     )));
+}
+
+#[cfg(not(feature = "terminal_emulation"))]
+#[test]
+fn terminal_functions_stay_declared_but_raise_without_terminal_emulation() {
+    let host = make_host();
+    for call in ["rift.term.open{}", "rift.term.of(1)", "rift.term.list()"] {
+        let error = host.exec(call).expect("must raise");
+        assert!(
+            error.contains("not supported: terminal emulation is not compiled in"),
+            "{call}: {error}"
+        );
+    }
+    assert!(host.drain_mutations().is_empty());
 }

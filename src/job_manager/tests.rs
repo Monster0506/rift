@@ -595,7 +595,7 @@ fn terminal_listeners_do_not_starve_short_jobs_or_swallow_child_exit() {
     let (terminal, tx) = &terminals[0];
     tx.send(TerminalEvent::Wakeup).unwrap();
     tx.send(TerminalEvent::Wakeup).unwrap();
-    tx.send(TerminalEvent::ChildExit(0)).unwrap();
+    tx.send(TerminalEvent::ChildExit(Some(0))).unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let mut saw_output = false;
     loop {

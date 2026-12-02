@@ -2,13 +2,13 @@ use super::*;
 
 #[test]
 fn new_always_errs() {
-    let result = Terminal::new(24, 80, None);
+    let result = Terminal::new(24, 80, TerminalSpec::shell(None));
     assert!(result.is_err());
 }
 
 #[test]
 fn new_errs_regardless_of_shell_cmd() {
-    let result = Terminal::new(1, 1, Some("bash".to_string()));
+    let result = Terminal::new(1, 1, TerminalSpec::shell(Some("bash".to_string())));
     assert!(result.is_err());
 }
 

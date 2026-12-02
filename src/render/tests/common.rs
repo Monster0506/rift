@@ -59,6 +59,8 @@ pub(super) fn create_default_statusdrawstate() -> StatusDrawState {
         lsp_error_color: None,
         lsp_warn_color: None,
         is_remote: false,
+        #[cfg(feature = "plugins")]
+        plugin_items: Vec::new(),
     }
 }
 

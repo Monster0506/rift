@@ -53,10 +53,14 @@ mod plugin_search_tests;
 mod plugin_settings_tests;
 #[cfg(feature = "plugins")]
 mod plugin_sync_tests;
+#[cfg(all(feature = "plugins", feature = "terminal_emulation"))]
+mod plugin_term_tests;
 #[cfg(feature = "plugins")]
 mod plugin_timer_tests;
 #[cfg(all(feature = "treesitter", feature = "plugins"))]
 mod plugin_treesitter_tests;
+#[cfg(feature = "plugins")]
+mod plugin_ui_tests;
 mod region_bank_ops_tests;
 mod region_bank_selection_tests;
 mod register_kind_tests;

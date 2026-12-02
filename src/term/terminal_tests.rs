@@ -163,3 +163,176 @@ fn snapshot_rejects_scrollback_saturation_without_changing_history() {
     feed(&term, b"seven\r\n");
     assert_eq!(read_term_screen(&term, 2).4.scroll_since(saturated), None);
 }
+
+fn metered(rows: u16, cols: u16, limit: usize) -> (TerminalLive, pty_loop::Feeder) {
+    let (tx, _rx) = mpsc::channel();
+    let dims = TermDims {
+        rows: rows as usize,
+        cols: cols as usize,
+    };
+    let config = Config {
+        scrolling_history: limit + pty_loop::HISTORY_HEADROOM,
+        ..Config::default()
+    };
+    let term = Arc::new(FairMutex::new(Term::new(
+        config,
+        &dims,
+        TerminalListener(tx),
+    )));
+    let meter = Arc::new(Meter::new());
+    (
+        TerminalLive {
+            term,
+            meter: Arc::clone(&meter),
+            history_limit: limit,
+        },
+        pty_loop::Feeder::new(meter, limit),
+    )
+}
+
+fn push(live: &TerminalLive, feeder: &mut pty_loop::Feeder, bytes: &[u8]) {
+    feeder.feed(&mut live.term.lock(), bytes);
+}
+
+#[test]
+fn scrolled_lines_keep_counting_after_the_history_limit_evicts() {
+    let (live, mut feeder) = metered(3, 20, 5);
+    let mut last = 0;
+    for chunk in 0..10 {
+        for line in 0..10 {
+            push(
+                &live,
+                &mut feeder,
+                format!("l{}\r\n", chunk * 10 + line).as_bytes(),
+            );
+        }
+        let counters = live.counters();
+        assert!(counters.total_scrolled >= last);
+        assert!(counters.history <= 5);
+        last = counters.total_scrolled;
+    }
+    let counters = live.counters();
+    assert_eq!(counters.total_scrolled, 98);
+    assert_eq!(counters.history, 5);
+    assert_eq!(counters.epoch, 0);
+}
+
+#[test]
+fn a_burst_longer_than_the_whole_grid_is_still_counted_exactly() {
+    let (live, mut feeder) = metered(3, 20, 5);
+    push(&live, &mut feeder, &vec![b'\n'; 20_000]);
+    let counters = live.counters();
+    assert_eq!(counters.total_scrolled, 20_000 - 2);
+    assert_eq!(counters.history, 5);
+    assert_eq!(counters.epoch, 0);
+}
+
+#[test]
+fn clear_reset_and_alternate_screen_change_the_epoch_without_touching_the_count() {
+    let (live, mut feeder) = metered(3, 20, 5);
+    push(&live, &mut feeder, &[b'\n'; 30]);
+    let scrolled = live.counters().total_scrolled;
+    assert_eq!(live.counters().epoch, 0);
+
+    push(&live, &mut feeder, b"\x1b[?1049h");
+    assert_eq!(live.counters().epoch, 1);
+    assert_eq!(live.counters().history, 0);
+    push(&live, &mut feeder, b"\x1b[?1049l");
+    assert_eq!(live.counters().epoch, 2);
+    assert_eq!(live.counters().total_scrolled, scrolled);
+    assert_eq!(live.counters().history, 5);
+
+    push(&live, &mut feeder, b"\x1b[3J");
+    assert_eq!(live.counters().epoch, 3);
+    assert_eq!(live.counters().history, 0);
+    assert_eq!(live.counters().total_scrolled, scrolled);
+
+    push(&live, &mut feeder, &[b'\n'; 4]);
+    push(&live, &mut feeder, b"\x1bc");
+    assert_eq!(live.counters().epoch, 4);
+    assert_eq!(live.counters().total_scrolled, scrolled + 4);
+}
+
+#[cfg(feature = "plugins")]
+#[test]
+fn lines_read_history_and_screen_without_moving_the_viewport() {
+    let (live, mut feeder) = metered(3, 20, 5);
+    for line in 0..100 {
+        push(&live, &mut feeder, format!("l{line}\r\n").as_bytes());
+    }
+    live.term.lock().grid_mut().scroll_display(Scroll::Delta(2));
+    let info = live.info();
+    assert_eq!((info.history, info.rows, info.lines()), (5, 3, 8));
+    assert_eq!(info.cursor, (8, 0));
+    let rows = live.lines(1, None, 5000).unwrap();
+    let texts: Vec<&str> = rows.iter().map(|row| row.text.as_str()).collect();
+    assert_eq!(texts, ["l93", "l94", "l95", "l96", "l97", "l98", "l99", ""]);
+    assert_eq!(live.term.lock().grid().display_offset(), 2);
+    assert_eq!(live.lines(-2, Some(-1), 5000).unwrap().len(), 2);
+}
+
+#[cfg(feature = "plugins")]
+#[test]
+fn lines_report_colors_attributes_wraps_and_the_cursor_byte_column() {
+    use crate::color::Color;
+    let (live, mut feeder) = metered(4, 12, 10);
+    push(
+        &live,
+        &mut feeder,
+        "\x1b[1;31mred\x1b[0m plain \x1b[48;2;1;2;3mb\x1b[0m\r\nabcdefghijklmn\r\n日本 $ "
+            .as_bytes(),
+    );
+    let rows = live.lines(1, Some(4), 10).unwrap();
+    assert_eq!(rows[0].text, "red plain b");
+    assert!(!rows[0].wrapped);
+    assert_eq!(rows[0].spans.len(), 2);
+    let red = &rows[0].spans[0];
+    assert_eq!((red.start, red.stop), (0, 3));
+    assert_eq!(red.fg, Some(Color::DarkRed));
+    assert_eq!(red.bg, None);
+    assert!(red.attrs.is_bold() && !red.attrs.is_italic());
+    let shaded = &rows[0].spans[1];
+    assert_eq!((shaded.start, shaded.stop), (10, 11));
+    assert_eq!(shaded.bg, Some(Color::Rgb { r: 1, g: 2, b: 3 }));
+    assert_eq!(rows[1].text, "abcdefghijkl");
+    assert!(rows[1].wrapped);
+    assert_eq!(rows[2].text, "mn");
+    assert!(!rows[2].wrapped);
+    assert_eq!(rows[3].text, "日本 $ ");
+    let info = live.info();
+    assert_eq!(info.cursor, (4, "日本 $ ".len()));
+}
+
+#[cfg(feature = "plugins")]
+#[test]
+fn lines_reject_out_of_range_and_oversized_requests() {
+    let (live, mut feeder) = metered(3, 20, 5);
+    push(&live, &mut feeder, b"a\r\nb");
+    assert!(matches!(
+        live.lines(0, None, 10),
+        Err(reads::TermReadError::OutOfRange { .. })
+    ));
+    assert!(matches!(
+        live.lines(1, Some(4), 10),
+        Err(reads::TermReadError::OutOfRange { lines: 3, .. })
+    ));
+    assert!(matches!(
+        live.lines(1, None, 2),
+        Err(reads::TermReadError::TooMany { rows: 3, limit: 2 })
+    ));
+    assert!(live.lines(2, Some(1), 2).unwrap().is_empty());
+}
+
+#[cfg(feature = "plugins")]
+#[test]
+fn resizing_a_live_terminal_invalidates_cached_history() {
+    let program = if cfg!(windows) { "cmd" } else { "sh" };
+    let (mut terminal, _events) =
+        Terminal::new(10, 40, TerminalSpec::shell(Some(program.to_string()))).unwrap();
+    let live = terminal.live();
+    let before = live.counters().epoch;
+    terminal.resize(12, 30);
+    let info = live.info();
+    assert!(info.counters.epoch > before);
+    assert_eq!((info.rows, info.cols), (12, 30));
+}

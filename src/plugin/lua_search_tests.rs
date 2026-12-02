@@ -46,13 +46,6 @@ fn ui_size_reports_the_synced_window_size_and_redraw_is_queued() {
 }
 
 #[test]
-fn ui_messages_is_not_supported_yet() {
-    let host = make_host();
-    let error = exec_err(&host, "rift.ui.messages({}, function() end)");
-    assert!(error.contains("not supported yet"), "{error}");
-}
-
-#[test]
 fn search_set_pattern_rejects_misuse_without_queueing() {
     let host = make_host();
     assert!(exec_err(&host, "rift.search.set_pattern('')").contains("pattern is empty"));
