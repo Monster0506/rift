@@ -151,11 +151,6 @@ fn define_rejects_misuse() {
             "needs a default",
         ),
         (
-            "win.lua",
-            r#"{ name = "win.x", type = "integer", default = 1, scope = "win" }"#,
-            "not supported yet",
-        ),
-        (
             "enum.lua",
             r#"{ name = "enum.x", type = "enum", default = "a" }"#,
             "needs choices",

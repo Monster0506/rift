@@ -1080,6 +1080,61 @@ fn window_diagnostic_options_change_only_the_target_view() {
 }
 
 #[test]
+fn plugin_defined_window_options_keep_a_value_per_window() {
+    let mut editor = lua_editor("one\ntwo");
+    do_vsplit(&mut editor);
+    editor.update_lua_state();
+    let code = [
+        OTHER_WINDOW,
+        "rift.opt.define{ name = 'user.margin', type = 'integer', default = 2, scope = 'win', desc = 'margin' }
+         rift.opt.on_change('user.margin', function(ev) _G.changed = ev end)
+         rift.opt.set('user.margin', 7, { win = other })
+         assert(rift.opt.get('user.margin', { win = other }) == 7)
+         assert(rift.opt.get('user.margin', { win = current }) == 2)
+         assert(rift.opt.get('user.margin') == 2)
+         assert(other:opt('user.margin') == 7 and current:opt('user.margin') == 2)
+         local ev = _G.changed
+         assert(ev.scope == 'win' and ev.win == other and ev.old == 2 and ev.new == 7)
+         current:set_opt('user.margin', 4)
+         assert(rift.opt.get('user.margin') == 4 and other:opt('user.margin') == 7)
+         rift.opt.set('user.margin', 9, { scope = 'global' })
+         assert(rift.opt.get('user.margin', { win = other }) == 7)
+         assert(rift.opt.get('user.margin', { win = current }) == 4)
+         rift.opt.reset('user.margin', { win = other })
+         assert(rift.opt.get('user.margin', { win = other }) == 9)
+         local ok, err = pcall(rift.opt.set, 'user.margin', 1, { buf = rift.buf() })
+         assert(not ok and tostring(err):find('win%-local'), tostring(err))
+         local rows = rift.opt.list{ scope = 'win', prefix = 'user.' }
+         assert(#rows == 1 and rows[1].name == 'user.margin' and rows[1].scope == 'win')",
+    ]
+    .join(" ");
+    lua_ok(&editor, &code);
+}
+
+#[test]
+fn plugin_defined_window_option_values_are_dropped_when_the_window_closes() {
+    let mut editor = lua_editor("one\ntwo");
+    do_vsplit(&mut editor);
+    editor.update_lua_state();
+    let code = [
+        OTHER_WINDOW,
+        "_G.other = other
+         rift.opt.define{ name = 'user.margin', type = 'integer', default = 2, scope = 'win', desc = 'margin' }
+         rift.opt.set('user.margin', 7, { win = other })
+         other:close()",
+    ]
+    .join(" ");
+    lua_ok(&editor, &code);
+    editor.apply_plugin_mutations();
+    editor.update_lua_state();
+    lua_ok(
+        &editor,
+        "local ok, err = pcall(rift.opt.get, 'user.margin', { win = _G.other })
+         assert(not ok and tostring(err):find('no open window'), tostring(err))",
+    );
+}
+
+#[test]
 fn window_local_number_hides_the_line_number_gutter_when_rendered() {
     let mut editor = lua_editor("one\n");
     let before = render_ascii(&mut editor);
