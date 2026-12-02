@@ -323,3 +323,23 @@ fn parse_and_captures_at_cover_strings_and_injected_layers() {
         "#,
     );
 }
+
+#[test]
+fn filetype_set_fires_once_when_a_grammar_is_first_attached() {
+    let mut editor = create_editor();
+    load_text(&mut editor, RUST);
+    editor.plugin_host.mark_lua_used();
+    lua(
+        &mut editor,
+        "_G.seen = {}
+         rift.event.on('FileTypeSet', function(ev)
+           _G.seen[#_G.seen + 1] = tostring(ev.old) .. '>' .. tostring(ev.new)
+         end)",
+    );
+    lua(&mut editor, "rift.treesitter.start(nil, 'rust')");
+    lua(&mut editor, "rift.treesitter.start(nil, 'rust')");
+    lua(
+        &mut editor,
+        "assert(#_G.seen == 1 and _G.seen[1] == 'nil>rust', table.concat(_G.seen, ','))",
+    );
+}

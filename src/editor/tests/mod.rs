@@ -30,6 +30,8 @@ mod plugin_clipboard_tests;
 #[cfg(feature = "plugins")]
 mod plugin_edit_tests;
 #[cfg(feature = "plugins")]
+mod plugin_event_tests;
+#[cfg(feature = "plugins")]
 mod plugin_identity_tests;
 #[cfg(feature = "plugins")]
 mod plugin_job_handle_tests;

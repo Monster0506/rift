@@ -2891,3 +2891,104 @@ fn header_methods_exist_on_the_live_handles() {
         assert!(error.is_none(), "{class}: {error:?}");
     }
 }
+
+#[test]
+fn map_list_reports_defaults_and_user_maps_and_filters_by_mode() {
+    let host = make_host();
+    let setup = host.exec("rift.map.set('n', 'zz', 'editor:save', { desc = 'save it' })");
+    assert!(setup.is_none(), "{setup:?}");
+    let check = host.exec(
+        r"
+        local mine, default
+        for _, row in ipairs(rift.map.list('n')) do
+            assert(row.mode == 'n', row.mode)
+            if row.keys == 'zz' then mine = row end
+            if row.keys == 'gd' then default = row end
+        end
+        assert(mine and mine.rhs == 'editor:save' and mine.desc == 'save it' and mine.owner == 'user')
+        assert(default and default.owner == 'default' and default.rhs == 'lsp:definition')
+        for _, row in ipairs(rift.map.list('i')) do assert(row.keys ~= 'zz') end
+        rift.map.del('n', 'zz')
+        for _, row in ipairs(rift.map.list('n')) do assert(row.keys ~= 'zz') end
+        ",
+    );
+    assert!(check.is_none(), "{check:?}");
+}
+
+#[test]
+fn map_list_user_map_hides_the_default_it_replaces_and_rejects_unknown_modes() {
+    let host = make_host();
+    let setup = host.exec("rift.map.set('n', 'gd', 'editor:save', { desc = 'mine' })");
+    assert!(setup.is_none(), "{setup:?}");
+    let check = host.exec(
+        r"
+        local seen = 0
+        for _, row in ipairs(rift.map.list('n')) do
+            if row.keys == 'gd' then
+                seen = seen + 1
+                assert(row.owner == 'user' and row.rhs == 'editor:save')
+            end
+        end
+        assert(seen == 1, seen)
+        local ok, err = pcall(rift.map.list, 'nonsense')
+        assert(not ok and tostring(err):find('unknown mode'), tostring(err))
+        ",
+    );
+    assert!(check.is_none(), "{check:?}");
+}
+
+#[test]
+fn plugin_lifecycle_events_fire_deferred_with_the_plugin_name() {
+    let host = make_host();
+    let setup = host.exec(
+        "_G.seen = {}
+         for _, name in ipairs({ 'PluginLoaded', 'PluginUnloaded' }) do
+             rift.event.on(name, function(ev) _G.seen[#_G.seen + 1] = name .. ':' .. ev.name end)
+         end",
+    );
+    assert!(setup.is_none(), "{setup:?}");
+    let dir = tempfile::tempdir().expect("tempdir failed");
+    let (path, name) = plugin_path(dir.path(), "lifecycle.lua");
+    std::fs::write(&path, "_G.ran = true").expect("write failed");
+    assert!(host.load_file(&path).is_none());
+    assert!(host.finish_loading().is_empty());
+    assert!(host.exec("assert(#_G.seen == 0)").is_none());
+    host.fire_due_timers(crate::time::Instant::now() + 60_000 * MS);
+    assert!(host
+        .exec(&format!(
+            "assert(_G.seen[1] == 'PluginLoaded:{name}', table.concat(_G.seen, ','))"
+        ))
+        .is_none());
+    assert!(host
+        .exec(&format!("rift.plugin.unload({name:?})"))
+        .is_none());
+    host.fire_due_timers(crate::time::Instant::now() + 60_000 * MS);
+    assert!(host
+        .exec(&format!(
+            "assert(_G.seen[2] == 'PluginUnloaded:{name}', table.concat(_G.seen, ','))"
+        ))
+        .is_none());
+}
+
+#[test]
+fn job_exit_event_fires_after_on_exit_with_the_handle_and_code() {
+    let host = make_host();
+    let setup = host.exec(
+        "_G.order = {}
+         rift.event.on('JobExit', function(ev)
+             _G.order[#_G.order + 1] = 'event:' .. ev.code
+             _G.event_job = ev.job
+         end)
+         _G.job = rift.job.start{ cmd = 'x', on_exit = function(code)
+             _G.order[#_G.order + 1] = 'exit:' .. code
+         end }",
+    );
+    assert!(setup.is_none(), "{setup:?}");
+    let id: i64 = host.lua.load("return _G.job.id").eval().expect("job id");
+    host.deliver_job_event(u64::try_from(id).unwrap(), PluginJobEvent::Exit(3));
+    let check = host.exec(
+        "assert(table.concat(_G.order, ',') == 'exit:3,event:3', table.concat(_G.order, ','))
+         assert(_G.event_job == _G.job)",
+    );
+    assert!(check.is_none(), "{check:?}");
+}

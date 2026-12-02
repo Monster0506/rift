@@ -136,3 +136,26 @@ fn cursor_hold_delay_is_a_setting_that_reaches_the_option_api() {
 
     assert_eq!(editor.state.settings.cursor_hold_delay_ms(), 50);
 }
+
+#[test]
+fn paste_event_carries_the_text_and_can_cancel_the_paste() {
+    let mut editor = lua_editor("");
+    lua_ok(
+        &editor,
+        "_G.pasted = {}
+         rift.event.on('Paste', function(ev)
+           _G.pasted[#_G.pasted + 1] = ev.text
+           if ev.text == 'blocked' then ev.cancel() end
+         end)",
+    );
+    feed_keys(&mut editor, "i");
+
+    editor.handle_paste("kept");
+    editor.handle_paste("blocked");
+
+    assert_eq!(editor.active_document().buffer().to_string(), "kept");
+    lua_ok(
+        &editor,
+        "assert(#_G.pasted == 2 and _G.pasted[1] == 'kept' and _G.pasted[2] == 'blocked')",
+    );
+}
