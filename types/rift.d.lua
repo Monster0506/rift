@@ -442,6 +442,8 @@ function Term:lines(first, last, opts) end
 
 ---@class NotifyOpts
 ---@field title? string
+---@field timeout_ms? integer how long the notification stays; replaces the default lifetime
+---@field id? string a notification with the same id replaces the earlier one
 
 ---@class EventHandlerOpts
 ---@field priority? integer
