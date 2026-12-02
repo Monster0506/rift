@@ -916,7 +916,7 @@ dependencies = [
 
 [[package]]
 name = "monster-rift"
-version = "0.7.8"
+version = "0.8.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
