@@ -161,12 +161,7 @@ fn select(
     let mut prompt = String::new();
     let mut format = None;
     if let Some(opts) = opts {
-        reject_unknown(opts, WHAT, &["prompt", "format", "preview"])?;
-        if !opts.get::<LuaValue>("preview")?.is_nil() {
-            return Err(error(format!(
-                "{WHAT} option \"preview\" is not supported yet"
-            )));
-        }
+        reject_unknown(opts, WHAT, &["prompt", "format"])?;
         prompt = opt_string(opts, WHAT, "prompt")?.unwrap_or_default();
         format = match opts.get::<LuaValue>("format")? {
             LuaValue::Nil => None,

@@ -8,7 +8,7 @@ use super::{
     options_api, plugin_options_api, setting_value_to_lua, BufSnapshot, LuaSharedState, WinEntry,
 };
 use crate::document::ops::{BufferChange, BufferTarget};
-use crate::plugin::lua_value::lua_int;
+use crate::plugin::lua_value::{lua_int, no_extra_args};
 use crate::plugin::PluginMutation;
 use crate::split::window::WindowOption;
 use crate::state::UserSettings;
@@ -104,22 +104,14 @@ fn add_layout_methods<M: mlua::UserDataMethods<WinHandle>>(methods: &mut M) {
         let id = split(lua, this.id, &opts)?;
         win_value(lua, id)
     });
-    methods.add_method("focus", |lua, this, callback: Option<LuaFunction>| {
-        reject_callback(callback.as_ref(), "w:focus")?;
+    methods.add_method("focus", |lua, this, extra: mlua::Variadic<LuaValue>| {
+        no_extra_args(&extra)?;
         queue(lua, this.id, PluginMutation::FocusWindow { win: this.id })
     });
-    methods.add_method(
-        "close",
-        |lua, this, (opts, callback): (Option<LuaTable>, Option<LuaFunction>)| {
-            reject_callback(callback.as_ref(), "w:close")?;
-            if opts.is_some_and(|t| t.pairs::<LuaValue, LuaValue>().next().is_some()) {
-                return Err(LuaError::RuntimeError(
-                    "w:close options are not supported yet".into(),
-                ));
-            }
-            queue(lua, this.id, PluginMutation::CloseWindow { win: this.id })
-        },
-    );
+    methods.add_method("close", |lua, this, extra: mlua::Variadic<LuaValue>| {
+        no_extra_args(&extra)?;
+        queue(lua, this.id, PluginMutation::CloseWindow { win: this.id })
+    });
     methods.add_method("set_buf", |lua, this, buf: handles_api::BufArg| {
         let shared = state_rc(lua)?;
         if shared.borrow().snapshot(buf.0).is_none() {
@@ -139,8 +131,8 @@ fn add_layout_methods<M: mlua::UserDataMethods<WinHandle>>(methods: &mut M) {
     });
     methods.add_method(
         "move",
-        |lua, this, (dir, callback): (String, Option<LuaFunction>)| {
-            reject_callback(callback.as_ref(), "w:move")?;
+        |lua, this, (dir, extra): (String, mlua::Variadic<LuaValue>)| {
+            no_extra_args(&extra)?;
             let direction = parse_direction(&dir)?;
             queue(
                 lua,
@@ -154,8 +146,8 @@ fn add_layout_methods<M: mlua::UserDataMethods<WinHandle>>(methods: &mut M) {
     );
     methods.add_method(
         "exchange",
-        |lua, this, (other, callback): (Option<WinArg>, Option<LuaFunction>)| {
-            reject_callback(callback.as_ref(), "w:exchange")?;
+        |lua, this, (other, extra): (Option<WinArg>, mlua::Variadic<LuaValue>)| {
+            no_extra_args(&extra)?;
             let second = match other {
                 Some(WinArg(id)) => id,
                 None => state_rc(lua)?
@@ -178,8 +170,8 @@ fn add_layout_methods<M: mlua::UserDataMethods<WinHandle>>(methods: &mut M) {
     );
     methods.add_method(
         "resize",
-        |lua, this, (opts, callback): (LuaTable, Option<LuaFunction>)| {
-            reject_callback(callback.as_ref(), "w:resize")?;
+        |lua, this, (opts, extra): (LuaTable, mlua::Variadic<LuaValue>)| {
+            no_extra_args(&extra)?;
             resize(lua, this.id, &opts)
         },
     );
@@ -347,15 +339,6 @@ impl WinEntry {
             map.logical_to_first_visual(top)
         })
     }
-}
-
-fn reject_callback(callback: Option<&LuaFunction>, name: &str) -> LuaResult<()> {
-    if callback.is_some() {
-        return Err(LuaError::RuntimeError(format!(
-            "{name} callbacks are not supported yet"
-        )));
-    }
-    Ok(())
 }
 
 fn queue(lua: &Lua, id: u64, mutation: PluginMutation) -> LuaResult<()> {
@@ -732,21 +715,23 @@ pub(super) fn register(
         Ok(LuaValue::Nil)
     })?;
     let nav_sh = Rc::clone(shared);
-    let navigate = lua.create_function(move |_, dir: String| {
-        let direction = parse_direction(&dir)?;
-        nav_sh
-            .borrow_mut()
-            .mutations
-            .push(PluginMutation::ExecAction(crate::action::Action::Editor(
-                crate::action::EditorAction::SplitWindow {
-                    direction: crate::split::tree::SplitDirection::Horizontal,
-                    subcommand: crate::command_line::commands::types::SplitSubcommand::Navigate(
-                        direction,
-                    ),
-                },
-            )));
-        Ok(())
-    })?;
+    let navigate =
+        lua.create_function(move |_, (dir, extra): (String, mlua::Variadic<LuaValue>)| {
+            no_extra_args(&extra)?;
+            let direction = parse_direction(&dir)?;
+            nav_sh
+                .borrow_mut()
+                .mutations
+                .push(PluginMutation::ExecAction(crate::action::Action::Editor(
+                    crate::action::EditorAction::SplitWindow {
+                        direction: crate::split::tree::SplitDirection::Horizontal,
+                        subcommand: crate::command_line::commands::types::SplitSubcommand::Navigate(
+                            direction,
+                        ),
+                    },
+                )));
+            Ok(())
+        })?;
     let equalize_sh = Rc::clone(shared);
     let equalize = lua.create_function(move |_, ()| {
         equalize_sh

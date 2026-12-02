@@ -133,6 +133,10 @@ pub(crate) struct NotificationManager {
     /// `MESSAGE_LOG_CAPACITY` entries.
     message_log: VecDeque<MessageEntry>,
     last_render_time: Option<Instant>,
+    #[cfg(feature = "plugins")]
+    failures: u64,
+    #[cfg(feature = "plugins")]
+    last_failure: Option<String>,
 }
 
 impl NotificationManager {
@@ -144,6 +148,10 @@ impl NotificationManager {
             generation: 0,
             message_log: VecDeque::new(),
             last_render_time: None,
+            #[cfg(feature = "plugins")]
+            failures: 0,
+            #[cfg(feature = "plugins")]
+            last_failure: None,
         }
     }
 
@@ -153,6 +161,11 @@ impl NotificationManager {
 
     fn add(&mut self, kind: NotificationType, message: impl Into<String>, ttl: Option<Duration>) {
         let message: String = message.into();
+        #[cfg(feature = "plugins")]
+        if matches!(kind, NotificationType::Warning | NotificationType::Error) {
+            self.failures += 1;
+            self.last_failure = Some(message.clone());
+        }
         self.push_log_entry(MessageEntry::Notification {
             time: SystemTime::now(),
             kind,
@@ -161,6 +174,19 @@ impl NotificationManager {
         self.notifications
             .push(Notification::new(kind, message, ttl));
         self.generation += 1;
+    }
+
+    #[cfg(feature = "plugins")]
+    pub(crate) const fn failure_mark(&self) -> u64 {
+        self.failures
+    }
+
+    #[cfg(feature = "plugins")]
+    pub(crate) fn failure_since(&self, mark: u64) -> Option<String> {
+        if self.failures == mark {
+            return None;
+        }
+        self.last_failure.clone()
     }
 
     #[cfg(feature = "plugins")]

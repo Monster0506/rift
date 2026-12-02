@@ -164,7 +164,10 @@ fn job_start_rejects_misuse() {
     assert!(exec_err(&host, "rift.job.start{ args = {} }").contains("cmd is required"));
     assert!(
         exec_err(&host, "rift.job.start{ cmd = 'x', no_undo_group = true }")
-            .contains("no_undo_group is not supported yet")
+            .contains("unknown field")
+    );
+    assert!(
+        exec_err(&host, "rift.job.shell('x', { no_undo_group = true })").contains("unknown field")
     );
     assert!(started_jobs(&host).is_empty());
 }

@@ -12,6 +12,16 @@ pub(super) fn lua_index(value: i64) -> usize {
     usize::try_from(value.max(0)).unwrap_or(usize::MAX)
 }
 
+pub(super) fn no_extra_args(args: &mlua::Variadic<mlua::Value>) -> mlua::Result<()> {
+    if args.is_empty() {
+        Ok(())
+    } else {
+        Err(mlua::Error::RuntimeError(
+            "invalid arguments: too many arguments".into(),
+        ))
+    }
+}
+
 pub(super) fn interned<T: mlua::UserData + 'static>(
     lua: &mlua::Lua,
     key: &str,

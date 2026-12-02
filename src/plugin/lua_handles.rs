@@ -8,7 +8,7 @@ use crate::buffer::TextBuffer;
 use crate::character::Character;
 use crate::document::ops::TextEdit;
 use crate::document::DocumentId;
-use crate::plugin::lua_value::{lua_index, lua_int, value_from_lua, value_into_lua};
+use crate::plugin::lua_value::{lua_index, lua_int, no_extra_args, value_from_lua, value_into_lua};
 
 #[path = "lua_find.rs"]
 mod find;
@@ -70,14 +70,16 @@ fn add_read_methods<M: mlua::UserDataMethods<BufHandle>>(methods: &mut M) {
 fn add_history_methods<M: mlua::UserDataMethods<BufHandle>>(methods: &mut M) {
     methods.add_method(
         "undo",
-        |lua, this, (count, callback): (Option<i64>, Option<LuaFunction>)| {
-            step_history(lua, this.id, count, callback.as_ref(), false)
+        |lua, this, (count, extra): (Option<i64>, mlua::Variadic<LuaValue>)| {
+            no_extra_args(&extra)?;
+            step_history(lua, this.id, count, false)
         },
     );
     methods.add_method(
         "redo",
-        |lua, this, (count, callback): (Option<i64>, Option<LuaFunction>)| {
-            step_history(lua, this.id, count, callback.as_ref(), true)
+        |lua, this, (count, extra): (Option<i64>, mlua::Variadic<LuaValue>)| {
+            no_extra_args(&extra)?;
+            step_history(lua, this.id, count, true)
         },
     );
     methods.add_method("undo_break", |lua, this, ()| {
@@ -92,12 +94,8 @@ fn add_history_methods<M: mlua::UserDataMethods<BufHandle>>(methods: &mut M) {
     });
     methods.add_method(
         "undo_goto",
-        |lua, this, (seq, callback): (i64, Option<LuaFunction>)| {
-            if callback.is_some() {
-                return Err(LuaError::RuntimeError(
-                    "b:undo_goto callbacks are not supported yet".into(),
-                ));
-            }
+        |lua, this, (seq, extra): (i64, mlua::Variadic<LuaValue>)| {
+            no_extra_args(&extra)?;
             let seq = u64::try_from(seq)
                 .map_err(|_| LuaError::RuntimeError("sequence out of range".into()))?;
             queue_history(
@@ -150,8 +148,9 @@ fn add_text_methods<M: mlua::UserDataMethods<BufHandle>>(methods: &mut M) {
     methods.add_method("pos", |lua, this, offset: i64| pos_at(lua, this.id, offset));
     methods.add_method(
         "close",
-        |lua, this, (opts, callback): (Option<LuaTable>, Option<LuaFunction>)| {
-            close(lua, this.id, opts, callback.as_ref())
+        |lua, this, (opts, extra): (Option<LuaTable>, mlua::Variadic<LuaValue>)| {
+            no_extra_args(&extra)?;
+            close(lua, this.id, opts)
         },
     );
 }
@@ -206,14 +205,16 @@ fn add_file_methods<M: mlua::UserDataMethods<BufHandle>>(methods: &mut M) {
     );
     methods.add_method(
         "save",
-        |lua, this, (opts, callback): (Option<LuaTable>, Option<LuaFunction>)| {
-            save(lua, this.id, opts, callback.as_ref())
+        |lua, this, (opts, extra): (Option<LuaTable>, mlua::Variadic<LuaValue>)| {
+            no_extra_args(&extra)?;
+            save(lua, this.id, opts)
         },
     );
     methods.add_method(
         "reload",
-        |lua, this, (opts, callback): (Option<LuaTable>, Option<LuaFunction>)| {
-            reload(lua, this.id, opts, callback.as_ref())
+        |lua, this, (opts, extra): (Option<LuaTable>, mlua::Variadic<LuaValue>)| {
+            no_extra_args(&extra)?;
+            reload(lua, this.id, opts)
         },
     );
 }
@@ -246,9 +247,6 @@ fn add_annotation_methods<M: mlua::UserDataMethods<BufHandle>>(methods: &mut M) 
             annotate_api::decorate(lua, this.id, &ns, &range, &how, opts.as_ref())
         },
     );
-    methods.add_method("sign", |lua, this, _opts: LuaMultiValue| {
-        unsupported(lua, this.id, "b:sign")
-    });
 }
 
 #[cfg(feature = "lsp")]
@@ -502,9 +500,6 @@ fn span(buffer: &TextBuffer, range: &LuaTable) -> LuaResult<Span> {
                 stop: (stop.0, 0),
             })
         }
-        "block" => Err(LuaError::RuntimeError(
-            "range kind \"block\" is not supported yet".into(),
-        )),
         other => Err(LuaError::RuntimeError(format!(
             "unknown range kind \"{other}\""
         ))),
@@ -686,9 +681,28 @@ fn selection_text(lua: &Lua, id: u64) -> LuaResult<LuaTable> {
         let out = lua.create_table()?;
         for (i, region) in snap.selection.iter().enumerate() {
             if region.kind == crate::wrap::RangeKind::Blockwise {
-                return Err(LuaError::RuntimeError(
-                    "block selection text is not supported yet".into(),
-                ));
+                let (anchor_row, anchor_col) =
+                    row_char_col(&snap.buffer, char_pos(&snap.buffer, region.anchor))?;
+                let (head_row, head_col) =
+                    row_char_col(&snap.buffer, char_pos(&snap.buffer, region.cursor))?;
+                let left = anchor_col.min(head_col);
+                let width = anchor_col.max(head_col) - left + 1;
+                let mut text = String::new();
+                for row in anchor_row.min(head_row)..=anchor_row.max(head_row) {
+                    if row != anchor_row.min(head_row) {
+                        text.push('\n');
+                    }
+                    text.extend(
+                        snap.buffer
+                            .iter_at(snap.buffer.line_col_position(row, 0))
+                            .map(Character::to_char_lossy)
+                            .take_while(|&ch| ch != '\n')
+                            .skip(left)
+                            .take(width),
+                    );
+                }
+                out.set(i + 1, text)?;
+                continue;
             }
             let (start, end) = region.buffer_span(&snap.buffer);
             out.set(i + 1, text_of(&snap.buffer, start..end))?;
@@ -724,19 +738,7 @@ fn queue_history(
     Ok(())
 }
 
-fn step_history(
-    lua: &Lua,
-    id: u64,
-    count: Option<i64>,
-    callback: Option<&LuaFunction>,
-    redo: bool,
-) -> LuaResult<()> {
-    if callback.is_some() {
-        return Err(LuaError::RuntimeError(format!(
-            "b:{} callbacks are not supported yet",
-            if redo { "redo" } else { "undo" }
-        )));
-    }
+fn step_history(lua: &Lua, id: u64, count: Option<i64>, redo: bool) -> LuaResult<()> {
     let count = match count {
         None => 1,
         Some(count) => u64::try_from(count)
@@ -894,17 +896,7 @@ fn pos_at(lua: &Lua, id: u64, offset: i64) -> LuaResult<LuaTable> {
     })
 }
 
-fn close(
-    lua: &Lua,
-    id: u64,
-    opts: Option<LuaTable>,
-    callback: Option<&LuaFunction>,
-) -> LuaResult<()> {
-    if callback.is_some() {
-        return Err(LuaError::RuntimeError(
-            "b:close callbacks are not supported yet".into(),
-        ));
-    }
+fn close(lua: &Lua, id: u64, opts: Option<LuaTable>) -> LuaResult<()> {
     let force = match opts {
         Some(table) => table.get::<Option<bool>>("force")?.unwrap_or(false),
         None => false,
@@ -947,22 +939,6 @@ fn queue_open(lua: &Lua, id: u64, what: &str, mutation: PluginMutation) -> LuaRe
         return Err(LuaError::RuntimeError(format!("buffer {id} is closed")));
     }
     state.mutations.push(mutation);
-    Ok(())
-}
-
-fn unsupported(lua: &Lua, id: u64, name: &str) -> LuaResult<()> {
-    is_open(lua, id)?;
-    Err(LuaError::RuntimeError(format!(
-        "{name} is not supported yet"
-    )))
-}
-
-fn unsupported_callback(what: &str, callback: Option<&LuaFunction>) -> LuaResult<()> {
-    if callback.is_some() {
-        return Err(LuaError::RuntimeError(format!(
-            "{what} callbacks are not supported yet"
-        )));
-    }
     Ok(())
 }
 
@@ -1162,13 +1138,7 @@ fn file_options(
     Ok((force, path, no_hooks))
 }
 
-fn save(
-    lua: &Lua,
-    id: u64,
-    opts: Option<LuaTable>,
-    callback: Option<&LuaFunction>,
-) -> LuaResult<()> {
-    unsupported_callback("b:save", callback)?;
+fn save(lua: &Lua, id: u64, opts: Option<LuaTable>) -> LuaResult<()> {
     let (force, path, no_hooks) = file_options(lua, opts, "b:save", true)?;
     queue_open(
         lua,
@@ -1183,13 +1153,7 @@ fn save(
     )
 }
 
-fn reload(
-    lua: &Lua,
-    id: u64,
-    opts: Option<LuaTable>,
-    callback: Option<&LuaFunction>,
-) -> LuaResult<()> {
-    unsupported_callback("b:reload", callback)?;
+fn reload(lua: &Lua, id: u64, opts: Option<LuaTable>) -> LuaResult<()> {
     let (force, _, _) = file_options(lua, opts, "b:reload", false)?;
     queue_open(
         lua,
@@ -1278,7 +1242,7 @@ const TEXT_OBJECT_MODIFIERS: [(&str, char); 4] = [
     ("around_loose", 'A'),
 ];
 
-const TEXT_OBJECT_KINDS: [(&str, char); 22] = [
+const TEXT_OBJECT_KINDS: [(&str, char); 15] = [
     ("word", 'w'),
     ("bigword", 'W'),
     ("double_quote", '"'),
@@ -1294,13 +1258,6 @@ const TEXT_OBJECT_KINDS: [(&str, char); 22] = [
     ("sentence", 's'),
     ("line", 'l'),
     ("buffer", 'g'),
-    ("function_call", 'f'),
-    ("argument", 'a'),
-    ("function", 'F'),
-    ("class", 'c'),
-    ("block", 'o'),
-    ("tag", 't'),
-    ("number", 'd'),
 ];
 
 fn text_object_notation(spec: &str) -> LuaResult<String> {
@@ -1332,13 +1289,18 @@ fn resolve_textobject(
     let notation = text_object_notation(spec)?;
     let parsed = crate::action::table::parse_text_object(&notation)
         .ok_or_else(|| LuaError::RuntimeError(format!("{API}: unknown text object \"{spec}\"")))?;
-    #[cfg(feature = "treesitter")]
-    let needs_tree = crate::text_objects::requires_treesitter(parsed.kind);
-    #[cfg(not(feature = "treesitter"))]
-    let needs_tree = false;
-    if needs_tree {
+    if matches!(
+        parsed.kind,
+        crate::text_objects::ObjectKind::FunctionCall
+            | crate::text_objects::ObjectKind::Argument
+            | crate::text_objects::ObjectKind::FunctionDef
+            | crate::text_objects::ObjectKind::Class
+            | crate::text_objects::ObjectKind::Block
+            | crate::text_objects::ObjectKind::Tag
+            | crate::text_objects::ObjectKind::Number
+    ) {
         return Err(LuaError::RuntimeError(format!(
-            "{API}: \"{spec}\" is not supported yet (it needs a syntax tree)"
+            "{API}: unknown text object \"{spec}\""
         )));
     }
     let mut scratch = read_open(lua, id, |_, snap| Ok(snap.buffer.clone()))?;

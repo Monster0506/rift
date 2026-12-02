@@ -86,16 +86,13 @@ fn repeating_timer_handle_stays_valid_until_stopped() {
 }
 
 #[test]
-fn timer_start_rejects_undo_group_opt_out_and_bad_arguments() {
+fn timer_start_rejects_bad_arguments() {
     let host = make_host();
-    let error = exec_err(
+    assert!(exec_err(
         &host,
-        "rift.timer.start(1, function() end, { no_undo_group = true })",
-    );
-    assert!(
-        error.contains("no_undo_group is not supported yet"),
-        "{error}"
-    );
+        "rift.timer.start(1, function() end, { no_undo_group = true })"
+    )
+    .contains("unknown field"));
     assert_eq!(host.next_timer_deadline(), None);
     assert!(exec_err(&host, "rift.timer.start(1, 'nope')").contains("function"));
 }

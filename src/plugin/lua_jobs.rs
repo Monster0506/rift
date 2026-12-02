@@ -22,6 +22,19 @@ impl LuaHost {
         job.set(
             "start",
             lua.create_function(move |lua, opts: LuaTable| {
+                super::annotate_api::check_fields(
+                    &opts,
+                    &[
+                        "cmd",
+                        "args",
+                        "cwd",
+                        "env",
+                        "on_stdout",
+                        "on_stderr",
+                        "on_exit",
+                    ],
+                    "rift.job.start",
+                )?;
                 let program = opts.get::<Option<String>>("cmd")?.ok_or_else(|| {
                     LuaError::RuntimeError("rift.job.start: cmd is required".into())
                 })?;
@@ -41,6 +54,11 @@ impl LuaHost {
                     Some(opts) => opts,
                     None => lua.create_table()?,
                 };
+                super::annotate_api::check_fields(
+                    &opts,
+                    &["cwd", "env", "on_stdout", "on_stderr", "on_exit"],
+                    "rift.job.shell",
+                )?;
                 Self::spawn_handle(lua, &sh, JobCommand::Shell(line), &opts)
             })?,
         )?;
@@ -205,11 +223,6 @@ impl LuaHost {
         command: JobCommand,
         opts: &LuaTable,
     ) -> LuaResult<LuaAnyUserData> {
-        if opts.get::<Option<bool>>("no_undo_group")?.unwrap_or(false) {
-            return Err(LuaError::RuntimeError(
-                "job option no_undo_group is not supported yet".into(),
-            ));
-        }
         let owner = shared.borrow().current_plugin.clone();
         let jobs: LuaTable = lua.globals().get("_rift_jobs")?;
         let running = jobs

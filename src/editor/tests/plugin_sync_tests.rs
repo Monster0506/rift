@@ -391,8 +391,8 @@ fn set_selection_is_read_back_and_banked_in_the_document() {
 }
 
 #[test]
-fn set_selection_rejects_positions_outside_the_buffer_and_block_text() {
-    let editor = lua_editor("one two\n");
+fn set_selection_rejects_positions_outside_the_buffer_and_reads_block_text() {
+    let editor = lua_editor("one two\nshort\nabcde\n");
     lua_ok(
         &editor,
         "local ok, err = pcall(function() \
@@ -404,8 +404,11 @@ fn set_selection_rejects_positions_outside_the_buffer_and_block_text() {
         &editor,
         "local b = rift.buf() \
          b:set_selection({ { anchor = { row = 1, col = 0 }, head = { row = 1, col = 2 }, kind = 'block' } }) \
-         local ok, err = pcall(function() return b:selection_text() end) \
-         assert(not ok and tostring(err):find('not supported yet'), tostring(err))",
+         local t = b:selection_text() \
+         assert(#t == 1 and t[1] == 'one') \
+         b:set_selection({ { anchor = { row = 3, col = 3 }, head = { row = 1, col = 1 }, kind = 'block' } }) \
+         t = b:selection_text() \
+         assert(#t == 1 and t[1] == 'ne \\nhor\\nbcd', t[1])",
     );
 }
 
@@ -447,7 +450,7 @@ fn mode_set_visual_keeps_the_cursor_as_the_anchor() {
 }
 
 #[test]
-fn mode_set_rejects_unenterable_unknown_names_and_callbacks() {
+fn mode_set_rejects_unenterable_and_unknown_names() {
     let editor = lua_editor("one\n");
     lua_ok(
         &editor,
@@ -456,9 +459,7 @@ fn mode_set_rejects_unenterable_unknown_names_and_callbacks() {
          ok, err = pcall(rift.mode.set, 'rename') \
          assert(not ok and tostring(err):find('rename cannot be entered'), tostring(err)) \
          ok, err = pcall(rift.mode.set, 'bogus') \
-         assert(not ok and tostring(err):find('unknown mode'), tostring(err)) \
-         ok, err = pcall(rift.mode.set, 'normal', function() end) \
-         assert(not ok and tostring(err):find('not supported yet'), tostring(err))",
+         assert(not ok and tostring(err):find('unknown mode'), tostring(err))",
     );
 }
 
@@ -662,6 +663,7 @@ fn win_navigate_moves_focus_and_rejects_invalid_directions() {
         &editor,
         "_G.before_navigation = rift.win().id \
          assert(not pcall(rift.win.navigate, 'diagonal')) \
+         assert(not pcall(rift.win.navigate, 'right', function() end)) \
          rift.win.navigate('left')",
     );
     editor.apply_plugin_mutations();
@@ -764,11 +766,11 @@ fn window_queued_operations_reject_callbacks_and_options() {
         &editor,
         "local w = rift.win() \
          local ok, err = pcall(w.focus, w, function() end) \
-         assert(not ok and tostring(err):find('not supported yet'), tostring(err)) \
+         assert(not ok and tostring(err):find('invalid arguments'), tostring(err)) \
          ok, err = pcall(w.close, w, { force = true }) \
-         assert(not ok and tostring(err):find('not supported yet'), tostring(err)) \
+         assert(not ok and tostring(err):find('invalid arguments'), tostring(err)) \
          ok, err = pcall(w.close, w, nil, function() end) \
-         assert(not ok and tostring(err):find('not supported yet'), tostring(err))",
+         assert(not ok and tostring(err):find('invalid arguments'), tostring(err))",
     );
 }
 
@@ -866,7 +868,7 @@ fn window_resize_rejects_bad_options() {
            assert(not pcall(w.resize, w, bad)) \
          end \
          local ok, err = pcall(w.resize, w, { width = 10 }, function() end) \
-         assert(not ok and tostring(err):find('not supported yet'), tostring(err))",
+         assert(not ok and tostring(err):find('invalid arguments'), tostring(err))",
     );
 }
 
@@ -1310,7 +1312,7 @@ fn buffer_history_methods_reject_bad_arguments() {
            assert(not ok and tostring(err):find('count out of range'), tostring(err)) \
          end \
          local ok, err = pcall(b.undo, b, 1, function() end) \
-         assert(not ok and tostring(err):find('not supported yet'), tostring(err)) \
+         assert(not ok and tostring(err):find('invalid arguments'), tostring(err)) \
          ok, err = pcall(b.undo_goto, b, -3) \
          assert(not ok and tostring(err):find('sequence out of range'), tostring(err))",
     );

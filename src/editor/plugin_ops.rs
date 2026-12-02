@@ -523,6 +523,8 @@ impl<T: TerminalBackend> Editor<T> {
                 break;
             }
             self.plugin_mutation_rounds = Some(self.plugin_mutation_rounds.unwrap_or(0) + 1);
+            let mut applied = 0_usize;
+            let mut failures: Vec<(usize, String)> = Vec::new();
             for envelope in envelopes {
                 let origin = envelope.origin;
                 if envelope.callback_start {
@@ -543,10 +545,24 @@ impl<T: TerminalBackend> Editor<T> {
                         continue;
                     }
                 }
+                if let PluginMutation::Completion { id, span } = envelope.mutation {
+                    let first = applied.saturating_sub(span);
+                    let error = failures
+                        .iter()
+                        .find(|(index, _)| *index >= first)
+                        .map(|(_, message)| message.as_str());
+                    self.call_plugins(|editor| editor.plugin_host.complete_callback(id, error));
+                    continue;
+                }
                 let source = origin.and_then(|gen| self.plugin_host.text_change_source(gen));
+                let mark = self.state.notifications.failure_mark();
                 crate::document::ops::with_text_change_source(source, || {
                     self.apply_plugin_mutation(envelope.mutation, origin);
                 });
+                if let Some(message) = self.state.notifications.failure_since(mark) {
+                    failures.push((applied, message));
+                }
+                applied += 1;
             }
             self.close_plugin_undo_groups();
         }
@@ -606,6 +622,7 @@ impl<T: TerminalBackend> Editor<T> {
             | PluginMutation::ExecAction(_)
             | PluginMutation::SetOption { .. }
             | PluginMutation::SetSearchPattern(_)
+            | PluginMutation::Yank { .. }
             | PluginMutation::SetSystemClipboard(_)
             | PluginMutation::RequestRedraw => self.apply_ui_mutation(mutation),
             PluginMutation::UiPrompt { .. }
@@ -642,6 +659,7 @@ impl<T: TerminalBackend> Editor<T> {
                 self.apply_buffer_mutation(mutation, origin);
             }
             PluginMutation::ResumeSave { request } => self.resume_save(&request),
+            PluginMutation::Completion { .. } => self.report_misrouted(),
             PluginMutation::MapKey { .. }
             | PluginMutation::UnmapKey { .. }
             | PluginMutation::MapKeyKind { .. }
@@ -746,6 +764,14 @@ impl<T: TerminalBackend> Editor<T> {
             }
             PluginMutation::SetSearchPattern(pattern) => {
                 self.set_search_pattern(pattern.as_deref());
+            }
+            PluginMutation::Yank { text, kind } => {
+                let text = crate::clipboard::normalize_newlines(&text);
+                let chars = text
+                    .chars()
+                    .map(crate::character::Character::from)
+                    .collect();
+                self.yank(crate::clipboard::Clip::new(chars, kind));
             }
             PluginMutation::SetSystemClipboard(text) => {
                 if !crate::clipboard::write_system_clipboard_text(&text) {

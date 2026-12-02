@@ -1,7 +1,8 @@
 ---@alias Level "debug"|"info"|"warn"|"error"|"success"
----@alias Mode "normal"|"insert"|"visual"|"visual_line"|"visual_block"|"command"|"replace"|"search"
+---@alias ModeSet "normal"|"insert"|"visual"|"visual_line"|"visual_block"|"command"|"replace"|"search"
+---@alias Mode ModeSet|"rename"|"operator_pending"
 ---@alias RangeKind "char"|"line"|"block"
----@alias OptValue string|number|boolean
+---@alias OptValue string|number|boolean|table
 
 ---@class Pos
 ---@field row integer 1-based row
@@ -10,7 +11,7 @@
 ---@class Range
 ---@field start Pos
 ---@field stop Pos
----@field kind? RangeKind
+---@field kind? "char"|"line"
 
 ---@class Edit
 ---@field range Range
@@ -41,39 +42,41 @@
 ---@field buf Buf
 ---@field row integer
 ---@field col integer
----@field rows integer
----@field cols integer
----@field focused boolean
+---@field height integer
+---@field width integer
+---@field current boolean
 ---@field top integer
 ---@field left integer
 
 ---@class Annotation
 ---@field id integer
 ---@field kind string
+---@field owner string
+---@field plugin? string
 ---@field ns? string
 ---@field range? Range
 ---@field pos? Pos
----@field line? integer
----@field payload? table
+---@field row? integer
+---@field payload? any
 ---@field visible boolean
 ---@field interactive boolean
 
----@class AnnotateOpts
+---@class AnnotationEntryOpts
 ---@field kind string
----@field ns? string
----@field line? integer
+---@field row? integer
 ---@field pos? Pos
 ---@field range? Range
 ---@field payload? table
 ---@field visible? boolean
----@field stickiness? string
----@field actions? { verb: string, default?: boolean }[]
+---@field stickiness? "persist"|"delete"
+---@field actions? (string|{ verb: string, default?: boolean })[]
 ---@field face? string
----@field fg? string
----@field bg? string
----@field bold? boolean
----@field italic? boolean
----@field underline? boolean
+---@field style? table
+---@field adornment? { text?: string, placement?: "leading"|"trailing"|"overlay"|"conceal", face?: string, style?: table }
+---@field priority? integer
+
+---@class AnnotateOpts: AnnotationEntryOpts
+---@field ns? string
 
 ---@class AnnotationFilter
 ---@field id? integer
@@ -86,10 +89,14 @@
 ---@field limit? integer
 ---@field regex? boolean
 ---@field ignore_case? boolean
+---@field whole_word? boolean
+---@field range? Range
 
 ---@class FindMatch
----@field range Range
+---@field start Pos
+---@field stop Pos
 ---@field text string
+---@field captures table<integer, string>
 
 ---@class CloseOpts
 ---@field force? boolean
@@ -103,14 +110,21 @@
 ---@field force? boolean
 
 ---@class SplitOpts
----@field direction "left"|"right"|"up"|"down"
+---@field dir "left"|"right"|"up"|"down"
 ---@field buf? Buf|integer
 ---@field focus? boolean
 ---@field size? integer
 
 ---@class ResizeOpts
----@field direction? "horizontal"|"vertical"
----@field delta? integer
+---@field width? integer
+---@field height? integer
+
+---@class UndoNode
+---@field seq integer
+---@field parent? integer
+---@field time integer
+---@field current boolean
+---@field saved boolean
 
 ---@class Buf
 ---@field id integer
@@ -149,7 +163,8 @@ function Buf:insert(pos, text) end
 ---@param range Range
 function Buf:delete(range) end
 ---@param pos? Pos
----@return string
+---@return string?
+---@return Range?
 function Buf:word_at(pos) end
 ---@param pos Pos
 ---@return integer
@@ -187,54 +202,49 @@ function Buf:resolve_motion(name, opts) end
 ---@return Range?
 function Buf:resolve_textobject(spec, opts) end
 ---@param count? integer
----@param callback? fun()
-function Buf:undo(count, callback) end
+function Buf:undo(count) end
 ---@param count? integer
----@param callback? fun()
-function Buf:redo(count, callback) end
+function Buf:redo(count) end
 function Buf:undo_break() end
 ---@param seq integer
----@param callback? fun()
-function Buf:undo_goto(seq, callback) end
+function Buf:undo_goto(seq) end
 function Buf:undo_join() end
----@param callback? fun()
+---@param callback fun(err: string?, nodes: UndoNode[]?)
 function Buf:undo_tree(callback) end
 ---@return Region[]
 function Buf:selection() end
----@return string
+---@return string[]
 function Buf:selection_text() end
 ---@param regions Region[]
 function Buf:set_selection(regions) end
 ---@param win? Win|integer
 function Buf:show(win) end
 ---@param opts? CloseOpts
----@param callback? fun()
-function Buf:close(opts, callback) end
+function Buf:close(opts) end
 ---@param opts? SaveOpts
----@param callback? fun()
-function Buf:save(opts, callback) end
+function Buf:save(opts) end
 ---@param opts? ReloadOpts
----@param callback? fun()
-function Buf:reload(opts, callback) end
+function Buf:reload(opts) end
 ---@param opts AnnotateOpts
 ---@return integer id
 function Buf:annotate(opts) end
 ---@param filter? AnnotationFilter
 ---@return Annotation[]
 function Buf:annotations(filter) end
----@param filter? AnnotationFilter
+---@param filter { id?: integer, ns?: string, kind?: string }
 ---@return integer removed
 function Buf:unannotate(filter) end
 ---@param id integer
 ---@param patch table
 function Buf:update_annotation(id, patch) end
 ---@param ns string
----@param list AnnotateOpts[]
+---@param list AnnotationEntryOpts[]
 function Buf:set_annotations(ns, list) end
 ---@param ns string
 ---@param range Range|TSNode
 ---@param how string|table highlight group name or style table
 ---@param opts? { priority?: integer }
+---@return integer id
 function Buf:decorate(ns, range, how, opts) end
 ---@param pos Pos
 ---@param client integer|{ id: integer }
@@ -270,8 +280,7 @@ function Win:set_scroll(top, left) end
 ---@return integer last
 function Win:visible_range() end
 ---@param pos Pos
----@return integer row
----@return integer col
+---@return { row: integer, col: integer }?
 function Win:screen_pos(pos) end
 ---@param row? integer
 function Win:center(row) end
@@ -284,29 +293,18 @@ function Win:set_opt(name, value) end
 ---@param opts SplitOpts
 ---@return Win
 function Win:split(opts) end
----@param callback? fun()
-function Win:focus(callback) end
----@param opts? CloseOpts
----@param callback? fun()
-function Win:close(opts, callback) end
+function Win:focus() end
+function Win:close() end
 ---@param dir "left"|"right"|"up"|"down"
----@param callback? fun()
-function Win:move(dir, callback) end
+function Win:move(dir) end
 ---@param other? Win|integer
----@param callback? fun()
-function Win:exchange(other, callback) end
+function Win:exchange(other) end
 ---@param opts ResizeOpts
----@param callback? fun()
-function Win:resize(opts, callback) end
+function Win:resize(opts) end
 
 ---@class FloatOpts
 ---@field title? string
----@field lines? string[]
----@field width? integer
----@field height? integer
----@field row? integer
----@field col? integer
----@field border? string|string[]
+---@field lines string[]
 
 ---@class Float
 local Float = {}
@@ -317,13 +315,15 @@ function Float:close() end
 function Float:update(opts) end
 
 ---@class JobOpts
----@field cmd? string
----@field args? string[]
 ---@field cwd? string
 ---@field env? table<string, string>
 ---@field on_stdout? fun(lines: string[])
 ---@field on_stderr? fun(lines: string[])
 ---@field on_exit? fun(code: integer)
+
+---@class JobStartOpts: JobOpts
+---@field cmd string
+---@field args? string[]
 
 ---@class JobInfo
 ---@field id integer
@@ -444,7 +444,14 @@ function Term:lines(first, last, opts) end
 
 ---@class EventHandlerOpts
 ---@field priority? integer
----@field filter? table
+---@field buf? Buf|integer
+---@field win? Win|integer
+---@field pattern? string
+---@field filetype? string
+---@field kind? string
+---@field name? string
+---@field mode? Mode
+---@field source? string
 ---@field group? string
 ---@field once? boolean
 
@@ -453,11 +460,8 @@ function Term:lines(first, last, opts) end
 ---@field run fun(ctx: table)
 ---@field desc? string
 ---@field args? table
----@field keys? table
----@field command? string
----@field kind? string
----@field touches? string[]
----@field repeatable? boolean
+---@field keys? { modes: string|string[], keys: string, kind?: string }[]
+---@field command? { name: string, complete?: "file"|"dir"|"path"|"int"|"range"|"word"|"bool"|"color" }
 
 ---@class MapOpts
 ---@field desc? string
@@ -476,14 +480,23 @@ function Term:lines(first, last, opts) end
 ---@field vars? table<string, any>
 
 ---@class Diagnostic
----@field row integer
----@field col integer
----@field end_row? integer
----@field end_col? integer
----@field severity "error"|"warn"|"info"|"hint"
+---@field range Range
+---@field severity 1|2|3|4|"error"|"warning"|"warn"|"info"|"hint"
 ---@field message string
 ---@field source? string
 ---@field code? string|integer
+---@field related? table
+
+---@class DiagnosticEntry
+---@field buf integer
+---@field id? integer
+---@field ns? string
+---@field range Range
+---@field severity integer
+---@field message string
+---@field source? string
+---@field code? string|integer
+---@field related? table
 
 ---@class LspClient
 ---@field id integer
@@ -493,7 +506,6 @@ function Term:lines(first, last, opts) end
 ---@field capabilities string[]
 ---@field state string
 ---@field encoding string
----@field buffers integer[]
 
 ---@class PluginInfo
 ---@field status "active"|"disabled"|"failed"
@@ -526,7 +538,7 @@ function Term:lines(first, last, opts) end
 
 ---@class StatusOpts
 ---@field id string unique per plugin; registering the same id again replaces the item
----@field place? "left"|"right" default "left"; "winbar" raises (no winbar exists)
+---@field place? "left"|"right" default "left"
 ---@field priority? integer higher priority sits closer to its edge; default 0
 ---@field render fun(ctx: StatusContext): string? runs when the item is dirty; nil or "" hides it
 ---@field style? { fg?: string, bg?: string, bold?: boolean, italic?: boolean, underline?: boolean }
@@ -543,11 +555,11 @@ function StatusItem:is_valid() end
 ---@class InputOpts
 ---@field prompt? string
 ---@field default? string
----@field complete? string[]|fun(text: string): string[] candidates for Tab
+---@field complete? string[]|fun(text: string): string[]? candidates for Tab
 
 ---@class SelectOpts
 ---@field prompt? string
----@field format? fun(item: any): string
+---@field format? fun(item: any): string|number
 
 ---@class MessagesOpts
 ---@field limit? integer most recent N entries
@@ -565,7 +577,7 @@ function StatusItem:is_valid() end
 ---@field silent? boolean
 
 ---@class EventBase
----@field name string
+---@field name? string
 
 ---@class BufOpenEvent: EventBase
 ---@field buf Buf
@@ -578,7 +590,8 @@ function StatusItem:is_valid() end
 ---@field path? string
 ---@field name? string
 ---@field dirty boolean
----@field cancel fun(): boolean
+---@field cancel fun(reason?: string): boolean
+---@field cancelled boolean
 
 ---@class BufCloseEvent: EventBase
 ---@field buf Buf
@@ -598,7 +611,8 @@ function StatusItem:is_valid() end
 ---@field buf Buf
 ---@field path? string
 ---@field hold fun(): (fun(): boolean)?
----@field cancel fun(): boolean
+---@field cancel fun(reason?: string): boolean
+---@field cancelled boolean
 ---@field set_path fun(path: string)
 
 ---@class BufSavePostEvent: EventBase
@@ -633,6 +647,7 @@ function StatusItem:is_valid() end
 ---@class CmdlineExecutePreEvent: EventBase
 ---@field line string
 ---@field cancel fun(reason?: string): boolean
+---@field cancelled boolean
 
 ---@class DiagnosticsChangedEvent: EventBase
 ---@field buf Buf
@@ -674,13 +689,14 @@ function StatusItem:is_valid() end
 ---@field regions Region[]
 
 ---@class CursorMovedEvent: EventBase
----@field win Win
+---@field win? Win
 ---@field buf Buf
 ---@field row integer
 ---@field col integer
 
 ---@class CursorHoldEvent: EventBase
 ---@field buf Buf
+---@field win Win
 ---@field row integer
 ---@field col integer
 
@@ -725,7 +741,8 @@ function StatusItem:is_valid() end
 
 ---@class PasteEvent: EventBase
 ---@field text string
----@field cancel fun(): boolean
+---@field cancel fun(reason?: string): boolean
+---@field cancelled boolean
 
 ---@class BufRenameEvent: EventBase
 ---@field buf Buf
@@ -739,11 +756,23 @@ function StatusItem:is_valid() end
 
 ---@class SyntaxUpdatedEvent: EventBase
 ---@field buf Buf
----@field lang string
+---@field lang? string
 
 ---@class LspServerEvent: EventBase
 ---@field language string
 ---@field server_name string
+
+---@class TextYankEvent: EventBase
+---@field buf Buf
+---@field kind RangeKind
+---@field range? Range
+---@field text string
+
+---@class LspProgressEvent: LspServerEvent
+---@field token string
+---@field title string
+---@field message? string
+---@field percentage? integer
 
 ---@alias EventName
 ---| "BufOpen"
@@ -759,6 +788,7 @@ function StatusItem:is_valid() end
 ---| "InsertEnter"
 ---| "InsertLeave"
 ---| "SearchChanged"
+---| "TextYank"
 ---| "OptionSet"
 ---| "SelectionChanged"
 ---| "CursorMoved"
@@ -867,6 +897,7 @@ rift = {}
 ---@field content string
 ---@field old_lineno? integer
 ---@field new_lineno? integer
+---@field no_newline boolean
 
 ---@class GitHunk
 ---@field root string

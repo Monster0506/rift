@@ -184,17 +184,21 @@ fn fs_path_helpers_follow_the_documented_conventions() {
 }
 
 #[test]
-fn fs_chdir_and_watch_raise_not_supported() {
+fn fs_chdir_reports_errors_and_watch_is_absent() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.txt");
+    std::fs::write(&file, "x").unwrap();
     let host = host();
     run(
         &host,
-        "for _, call in ipairs({
-           function() rift.fs.chdir('.') end,
-           function() rift.fs.watch('.', function() end) end,
-         }) do
-           local ok, err = pcall(call)
-           assert(not ok and tostring(err):find('not supported yet'), tostring(err))
-         end",
+        &format!(
+            "local ok = pcall(rift.fs.chdir, {})
+             assert(not ok)
+             local ok = pcall(rift.fs.chdir, 'no-such-directory-here')
+             assert(not ok)
+             assert(rift.fs.watch == nil)",
+            lua_path(&file)
+        ),
     );
 }
 

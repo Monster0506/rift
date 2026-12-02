@@ -20,19 +20,13 @@ pub(super) fn register(
         "set_pattern",
         lua.create_function(
             move |_, (pattern, callback): (Option<String>, Option<LuaFunction>)| {
-                if callback.is_some() {
-                    return Err(LuaError::RuntimeError(
-                        "rift.search.set_pattern callbacks are not supported yet".into(),
-                    ));
-                }
                 if pattern.as_deref() == Some("") {
                     return Err(LuaError::RuntimeError(
                         "rift.search.set_pattern: pattern is empty; pass nil to clear".into(),
                     ));
                 }
                 sh.borrow_mut()
-                    .mutations
-                    .push(PluginMutation::SetSearchPattern(pattern));
+                    .queue_completing(PluginMutation::SetSearchPattern(pattern), callback);
                 Ok(())
             },
         )?,

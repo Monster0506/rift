@@ -1,5 +1,6 @@
 use super::LuaSharedState;
 use crate::plugin::PluginMutation;
+use crate::wrap::RangeKind;
 use mlua::prelude::*;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -15,6 +16,19 @@ fn entry_table(lua: &Lua, text: &str, kind: &str) -> LuaResult<LuaTable> {
     entry.set("text", text)?;
     entry.set("kind", kind)?;
     Ok(entry)
+}
+
+fn parse_kind(kind: Option<&str>, text: &str) -> LuaResult<RangeKind> {
+    match kind {
+        Some("char") => Ok(RangeKind::Charwise),
+        Some("line") => Ok(RangeKind::Linewise),
+        Some("block") => Ok(RangeKind::Blockwise),
+        Some(other) => Err(error(format!(
+            "rift.clipboard.yank: unknown kind \"{other}\"; expected char, line or block"
+        ))),
+        None if text.ends_with('\n') => Ok(RangeKind::Linewise),
+        None => Ok(RangeKind::Charwise),
+    }
 }
 
 fn register_system(lua: &Lua, shared: &Shared) -> LuaResult<LuaTable> {
@@ -80,6 +94,19 @@ fn register_ring(lua: &Lua, shared: &Shared) -> LuaResult<LuaTable> {
                 rows.push(entry_table(lua, text, kind)?)?;
             }
             Ok(rows)
+        })?,
+    )?;
+    let sh = Rc::clone(shared);
+    clipboard.set(
+        "yank",
+        lua.create_function(move |_, (text, kind): (String, Option<String>)| {
+            let kind = parse_kind(kind.as_deref(), &text)?;
+            if !text.is_empty() {
+                sh.borrow_mut()
+                    .mutations
+                    .push(PluginMutation::Yank { text, kind });
+            }
+            Ok(())
         })?,
     )?;
     clipboard.set("system", register_system(lua, shared)?)?;

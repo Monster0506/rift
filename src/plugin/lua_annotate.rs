@@ -110,7 +110,6 @@ fn check_adornment(opts: &LuaTable) -> LuaResult<()> {
     };
     match adornment.get::<Option<String>>("placement")?.as_deref() {
         None | Some("leading" | "trailing" | "overlay" | "conceal") => Ok(()),
-        Some("gutter") => Err(error("adornment placement \"gutter\" is not supported yet")),
         Some(other) => Err(error(format!(
             "unknown adornment placement \"{other}\": use leading, trailing, overlay or conceal"
         ))),

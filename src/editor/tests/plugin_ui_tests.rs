@@ -146,10 +146,7 @@ fn status_rejects_winbar_unknown_options_and_quota_overflow() {
         &mut editor,
         "rift.ui.status{ id = 'w', place = 'winbar', render = function() return 'w' end }",
     );
-    assert!(
-        err.contains("winbar") && err.contains("not supported yet"),
-        "{err}"
-    );
+    assert!(err.contains("unknown place \"winbar\""), "{err}");
 
     let err = lua_err(
         &mut editor,
@@ -346,10 +343,7 @@ fn select_rejects_table_items_without_format() {
         &mut editor,
         "rift.ui.select({ 'a' }, { preview = true }, function() end)",
     );
-    assert!(
-        err.contains("preview") && err.contains("not supported yet"),
-        "{err}"
-    );
+    assert!(err.contains("unknown option \"preview\""), "{err}");
 }
 
 #[test]

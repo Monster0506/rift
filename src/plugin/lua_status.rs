@@ -232,9 +232,6 @@ fn parse_place(value: Option<&str>) -> LuaResult<PluginStatusPlace> {
     match value {
         None | Some("left") => Ok(PluginStatusPlace::Left),
         Some("right") => Ok(PluginStatusPlace::Right),
-        Some("winbar") => Err(error(
-            "rift.ui.status place \"winbar\" is not supported yet: there is no winbar",
-        )),
         Some(other) => Err(error(format!(
             "rift.ui.status: unknown place \"{other}\"; expected left or right"
         ))),

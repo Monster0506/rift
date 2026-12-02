@@ -10,7 +10,6 @@ type Shared = Rc<RefCell<LuaSharedState>>;
 const API_LEVEL: i64 = 1;
 const OVERRIDES_KEY: &str = "rift.overrides";
 const LOG_LEVELS: [&str; 4] = ["debug", "info", "warn", "error"];
-const FILETYPE_UNSUPPORTED: [&str; 4] = ["filename", "glob", "shebang", "content"];
 
 fn error(message: impl Into<String>) -> LuaError {
     LuaError::RuntimeError(message.into())
@@ -251,13 +250,7 @@ fn register_filetype(lua: &Lua, api: &LuaTable, shared: &Shared) -> LuaResult<()
     filetype.set(
         "register",
         lua.create_function(move |_, spec: LuaTable| {
-            for key in FILETYPE_UNSUPPORTED {
-                if !spec.get::<LuaValue>(key)?.is_nil() {
-                    return Err(error(format!(
-                        "rift.filetype.register: matcher \"{key}\" is not supported yet"
-                    )));
-                }
-            }
+            super::annotate_api::check_fields(&spec, &["lang", "ext"], "rift.filetype.register")?;
             let lang: String = spec
                 .get::<Option<String>>("lang")?
                 .ok_or_else(|| error("rift.filetype.register needs lang"))?;
@@ -304,12 +297,7 @@ fn register_filetype_queries(lua: &Lua, filetype: &LuaTable, shared: &Shared) ->
     let sh = Rc::clone(shared);
     filetype.set(
         "detect",
-        lua.create_function(move |_, (path, lines): (String, Option<LuaValue>)| {
-            if lines.is_some_and(|lines| !lines.is_nil()) {
-                return Err(error(
-                    "rift.filetype.detect: content-based detection is not supported yet",
-                ));
-            }
+        lua.create_function(move |_, path: String| {
             Ok(sh
                 .borrow()
                 .language_loader
@@ -327,7 +315,7 @@ fn register_filetype_queries(lua: &Lua, filetype: &LuaTable, shared: &Shared) ->
 fn register_filetype_queries(lua: &Lua, filetype: &LuaTable, _shared: &Shared) -> LuaResult<()> {
     filetype.set(
         "detect",
-        lua.create_function(|_, _: LuaMultiValue| -> LuaResult<Option<String>> { Ok(None) })?,
+        lua.create_function(|_, _path: String| -> LuaResult<Option<String>> { Ok(None) })?,
     )?;
     filetype.set("list", lua.create_function(|lua, ()| lua.create_table())?)
 }

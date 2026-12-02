@@ -8,21 +8,11 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-const ACTION_FIELDS: [&str; 10] = [
-    "id",
-    "run",
-    "desc",
-    "args",
-    "keys",
-    "command",
-    "kind",
-    "touches",
-    "repeatable",
-    "no_undo_group",
-];
+const ACTION_FIELDS: [&str; 6] = ["id", "run", "desc", "args", "keys", "command"];
 
-const NARGS: [&str; 5] = ["0", "1", "*", "?", "+"];
-const COMPLETE_TYPES: [&str; 2] = ["file", "dir"];
+const COMPLETE_TYPES: [&str; 8] = [
+    "file", "dir", "path", "int", "range", "word", "bool", "color",
+];
 
 fn error(message: impl Into<String>) -> LuaError {
     LuaError::RuntimeError(message.into())
@@ -435,16 +425,12 @@ fn action_run(
     shared: &RefCell<LuaSharedState>,
     (id, args, callback): (String, Option<LuaTable>, Option<LuaFunction>),
 ) -> LuaResult<()> {
-    if callback.is_some() {
-        return Err(error("rift.action.run callbacks are not supported yet"));
-    }
     let full = action_with_args(id, args.as_ref())?;
     let action = resolve_action(lua, "rift.action.run", &full)?;
     let parsed = parse_action("rift.action.run", &action)?;
     shared
         .borrow_mut()
-        .mutations
-        .push(PluginMutation::ExecAction(parsed));
+        .queue_completing(PluginMutation::ExecAction(parsed), callback);
     Ok(())
 }
 
@@ -568,27 +554,12 @@ fn command_spec(lua: &Lua, spec: &LuaTable) -> LuaResult<(String, Option<String>
         let (key, value) = pair?;
         match key.as_str() {
             "name" => name = Some(String::from_lua(value, lua)?),
-            "nargs" => {
-                let nargs = String::from_lua(value, lua)?;
-                if !NARGS.contains(&nargs.as_str()) {
-                    return Err(error(format!("invalid nargs \"{nargs}\"")));
-                }
-            }
             "complete" => {
                 let kind = String::from_lua(value, lua)?;
                 if !COMPLETE_TYPES.contains(&kind.as_str()) {
-                    return Err(error(format!(
-                        "command completion \"{kind}\" is not supported yet"
-                    )));
+                    return Err(error(format!("unknown command completion \"{kind}\"")));
                 }
                 complete = Some(kind);
-            }
-            "bang" | "range" | "count" => {
-                if bool::from_lua(value, lua)? {
-                    return Err(error(format!(
-                        "command option \"{key}\" is not supported yet"
-                    )));
-                }
             }
             other => return Err(error(format!("unknown command option \"{other}\""))),
         }
@@ -604,30 +575,9 @@ fn action_register(
     spec: &LuaTable,
 ) -> LuaResult<()> {
     for pair in spec.pairs::<String, LuaValue>() {
-        let (key, value) = pair?;
+        let (key, _) = pair?;
         if !ACTION_FIELDS.contains(&key.as_str()) {
             return Err(error(format!("unknown action field \"{key}\"")));
-        }
-        match key.as_str() {
-            "kind" => {
-                if String::from_lua(value, lua)? != "action" {
-                    return Err(error(
-                        "action kinds other than \"action\" are not supported yet",
-                    ));
-                }
-            }
-            "touches" | "repeatable" | "no_undo_group" => {
-                let set = match value {
-                    LuaValue::Boolean(flag) => flag,
-                    other => !other.is_nil(),
-                };
-                if set {
-                    return Err(error(format!(
-                        "action field \"{key}\" is not supported yet"
-                    )));
-                }
-            }
-            _ => {}
         }
     }
     let id: String = spec
@@ -804,13 +754,9 @@ fn register_cmd(lua: &Lua, api: &LuaTable, shared: &Rc<RefCell<LuaSharedState>>)
     cmd.set(
         "run",
         lua.create_function(move |_, (line, callback): (String, Option<LuaFunction>)| {
-            if callback.is_some() {
-                return Err(error("rift.cmd.run callbacks are not supported yet"));
-            }
             let action = parse_action("rift.cmd.run", &format!("editor:run:{line}"))?;
             sh.borrow_mut()
-                .mutations
-                .push(PluginMutation::ExecAction(action));
+                .queue_completing(PluginMutation::ExecAction(action), callback);
             Ok(())
         })?,
     )?;

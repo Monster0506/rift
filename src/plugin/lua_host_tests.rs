@@ -376,7 +376,6 @@ fn test_buf_annotate_rejects_misuse_without_queueing() {
             raises(function() b:annotate{{ kind = prefix .. 'x', row = 1 }} end, 'reserved prefix')
         end
         raises(function() b:annotate{{ kind = 'md.x', row = 1, owner = 'lsp' }} end, 'unknown field \"owner\"')
-        raises(function() b:annotate{{ kind = 'md.x', row = 1, adornment = {{ text = 'x', placement = 'gutter' }} }} end, 'not supported yet')
         raises(function() b:annotate{{ kind = 'md.x', row = 1, adornment = {{ text = 'x', placement = 'sideways' }} }} end, 'unknown adornment placement')
         raises(function() b:annotate{{ kind = 'md.x' }} end, 'exactly one of')
         raises(function() b:annotate{{ kind = 'md.x', row = 1, pos = {{ row = 1, col = 0 }} }} end, 'exactly one of')
@@ -657,16 +656,6 @@ fn test_buf_decorate_annotates_with_a_group_or_a_style() {
 }
 
 #[test]
-fn test_buf_sign_is_not_supported_yet() {
-    let host = annotated_host(&["one"], vec![]);
-    let err = host
-        .exec("rift.buf():sign{ row = 1, text = '>' }")
-        .expect("b:sign must raise");
-    assert!(err.contains("not supported yet"), "{err}");
-    assert!(host.drain_mutations().is_empty());
-}
-
-#[test]
 fn test_annotation_on_action_binds_functions_action_ids_and_commands() {
     use crate::action::{Action, EditorAction};
     let host = make_host();
@@ -837,7 +826,6 @@ fn test_diagnostic_rejects_misuse() {
         raises(function() rift.diagnostic.clear('lsp:rust') end, 'reserved for language servers')
         raises(function() rift.diagnostic.get{{ bogus = 1 }} end, 'unknown field')
         raises(function() rift.diagnostic.get{{ severity = 'loud' }} end, 'unknown severity')
-        raises(function() rift.diagnostic.next{{ buf = 2 }} end, 'not supported yet')
         "
     );
     let err = host.exec(&code);
@@ -850,7 +838,7 @@ fn test_diagnostic_next_and_prev_queue_the_lsp_actions() {
     use crate::action::{Action, EditorAction};
     let host = annotated_host(&["one"], vec![]);
     assert!(host
-        .exec("rift.diagnostic.next() rift.diagnostic.prev{ buf = 1 }")
+        .exec("rift.diagnostic.next() rift.diagnostic.prev()")
         .is_none());
     let actions: Vec<_> = host
         .drain_mutations()
@@ -1054,23 +1042,19 @@ fn test_ui_float_update_close_and_replacement() {
 }
 
 #[test]
-fn test_ui_float_rejects_unsupported_and_invalid_options() {
+fn test_ui_float_rejects_unknown_and_invalid_options() {
     let host = make_host();
     for (call, expected) in [
         (
             "rift.ui.float({ lines = { 'a' }, border = 'single' })",
-            "not supported yet",
+            "unknown option \"border\"",
         ),
         (
             "rift.ui.float({ lines = { 'a' }, focus = true })",
-            "not supported yet",
+            "unknown option \"focus\"",
         ),
         ("rift.ui.float({})", "needs lines"),
         ("rift.ui.float({ lines = 'a' })", "lines"),
-        (
-            "rift.ui.float({ lines = { 'a' } }):focus()",
-            "not supported yet",
-        ),
     ] {
         let error = host
             .exec(call)
@@ -2551,24 +2535,24 @@ fn test_action_register_rejects_bad_specs() {
         ),
         (
             "{ id = 'user.a', run = f, touches = {'x'} }",
-            "not supported yet",
+            "unknown action field",
         ),
         (
             "{ id = 'user.a', run = f, kind = 'motion' }",
-            "not supported yet",
+            "unknown action field",
         ),
         ("{ id = 'user.', run = f }", "must start with"),
         (
             "{ id = 'user.a', run = f, command = { name = 'A', bang = true } }",
-            "not supported yet",
+            "unknown command option",
         ),
         (
-            "{ id = 'user.a', run = f, command = { name = 'A', nargs = 'x' } }",
-            "invalid nargs",
+            "{ id = 'user.a', run = f, command = { name = 'A', nargs = '*' } }",
+            "unknown command option",
         ),
         (
-            "{ id = 'user.a', run = f, command = { name = 'A', complete = 'color' } }",
-            "not supported yet",
+            "{ id = 'user.a', run = f, command = { name = 'A', complete = 'unknown' } }",
+            "unknown command completion",
         ),
     ] {
         let call = format!("local f = function() end; rift.action.register{spec}");
@@ -2587,7 +2571,7 @@ fn test_action_run_receives_a_context_and_registers_commands_and_keys() {
     let host = make_host();
     let spec = "rift.action.register{ id = 'user.hello', desc = 'say hi',\n\
         run = function(ctx) _G.args = ctx.args; _G.mode = ctx.mode end,\n\
-        command = { name = 'Hello', nargs = '*' },\n\
+        command = { name = 'Hello' },\n\
         keys = { { modes = 'n', keys = 'zh' } } }";
     assert!(host.exec(spec).is_none());
     assert_eq!(
@@ -2617,10 +2601,6 @@ fn test_action_run_queues_builtin_and_plugin_actions_and_rejects_the_rest() {
     assert!(host.exec("rift.action.run('user.x')").is_none());
     assert_eq!(exec_actions(&host), 1);
     assert!(host.exec("rift.action.run('no.such')").is_some());
-    let error = host
-        .exec("rift.action.run('editor:save', nil, function() end)")
-        .expect("callbacks are unsupported");
-    assert!(error.contains("not supported yet"), "{error}");
     let error = host
         .exec("rift.action.run('editor:save', {{}})")
         .expect("table arguments are invalid");
@@ -2685,14 +2665,13 @@ fn test_cmd_register_list_and_run() {
     assert!(host.exec("rift.cmd.run('write')").is_none());
     assert_eq!(exec_actions(&host), 1);
     for (call, expected) in [
-        ("rift.cmd.run('write', function() end)", "not supported yet"),
         (
             "rift.cmd.register('a b', function() end)",
             "invalid command name",
         ),
         (
             "rift.cmd.register('X', function() end, { bang = true })",
-            "not supported yet",
+            "unknown command option",
         ),
         (
             "rift.cmd.register('X', function() end, { bogus = 1 })",
@@ -2743,14 +2722,14 @@ fn test_buffer_save_and_reload_reject_bad_options_and_callbacks() {
     open_bufs(&host, &[1]);
     for (call, expected) in [
         ("rift.buf(1):save({ bogus = 1 })", "unknown b:save option"),
-        ("rift.buf(1):save(nil, function() end)", "not supported yet"),
+        ("rift.buf(1):save(nil, function() end)", "invalid arguments"),
         (
             "rift.buf(1):reload({ path = 'x' })",
             "unknown b:reload option",
         ),
         (
             "rift.buf(1):reload(nil, function() end)",
-            "not supported yet",
+            "invalid arguments",
         ),
     ] {
         let error = host
@@ -3075,7 +3054,7 @@ fn resolve_textobject_rejects_unknown_names_and_tree_only_objects() {
         ),
         (
             "rift.buf():resolve_textobject('inner:function')",
-            "syntax tree",
+            "unknown object",
         ),
     ] {
         let error = host.exec(code).expect("must raise");

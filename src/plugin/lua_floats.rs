@@ -5,10 +5,6 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 const REGISTRY_KEY: &str = "rift.float_handles";
-const UNSUPPORTED: [&str; 11] = [
-    "row", "col", "width", "height", "anchor", "relative", "border", "style", "on_close", "buf",
-    "enter",
-];
 
 pub(super) struct FloatHandle {
     id: u64,
@@ -41,20 +37,7 @@ fn float_value(lua: &Lua, id: u64) -> LuaResult<LuaValue> {
 }
 
 fn content(opts: &LuaTable, fallback_title: Option<&str>) -> LuaResult<PopupContent> {
-    for key in UNSUPPORTED {
-        if !opts.get::<LuaValue>(key)?.is_nil() {
-            return Err(error(format!(
-                "rift.ui.float option \"{key}\" is not supported yet"
-            )));
-        }
-    }
-    for key in ["focus", "keys"] {
-        if !opts.get::<LuaValue>(key)?.is_nil() {
-            return Err(error(format!(
-                "rift.ui.float option \"{key}\" is not supported yet"
-            )));
-        }
-    }
+    super::prompts_api::reject_unknown(opts, "rift.ui.float", &["lines", "title"])?;
     let lines: Vec<String> = match opts.get::<LuaValue>("lines")? {
         LuaValue::Table(table) => table
             .sequence_values::<String>()
@@ -99,11 +82,6 @@ impl mlua::UserData for FloatHandle {
             state.mutations.push(PluginMutation::OpenFloat(popup));
             Ok(())
         });
-        for name in ["focus", "buf", "win"] {
-            methods.add_method(name, move |_, _, ()| -> LuaResult<()> {
-                Err(error(format!("f:{name} is not supported yet")))
-            });
-        }
         methods.add_meta_method(LuaMetaMethod::ToString, |_, this, ()| {
             Ok(format!("float:{}", this.id))
         });

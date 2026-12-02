@@ -395,14 +395,8 @@ fn register_fs_paths(lua: &Lua, fs: &LuaTable) -> LuaResult<()> {
     )?;
     fs.set(
         "chdir",
-        lua.create_function(|_, _path: String| -> LuaResult<()> {
-            Err(error("rift.fs.chdir is not supported yet"))
-        })?,
-    )?;
-    fs.set(
-        "watch",
-        lua.create_function(|_, _args: LuaMultiValue| -> LuaResult<()> {
-            Err(error("rift.fs.watch is not supported yet"))
+        lua.create_function(|_, path: String| {
+            std::env::set_current_dir(&path).map_err(LuaError::external)
         })?,
     )?;
     fs.set(

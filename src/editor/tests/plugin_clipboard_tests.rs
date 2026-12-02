@@ -49,6 +49,44 @@ fn ring_reads_follow_later_yanks_after_a_resync() {
     lua_ok(&editor, "assert(rift.clipboard.ring()[1].text == 'fresh')");
 }
 
+#[test]
+fn yank_pushes_the_ring_newest_first_and_infers_linewise_from_a_trailing_newline() {
+    let mut editor = lua_editor("one\n");
+    lua_ok(
+        &editor,
+        "rift.clipboard.yank('first') rift.clipboard.yank('from lua\\n')",
+    );
+    editor.apply_plugin_mutations();
+    editor.update_lua_state();
+    lua_ok(
+        &editor,
+        "local ring = rift.clipboard.ring()
+         assert(#ring == 2, #ring)
+         assert(ring[1].text == 'from lua\\n' and ring[1].kind == 'line')
+         assert(ring[2].text == 'first' and ring[2].kind == 'char')",
+    );
+}
+
+#[test]
+fn yank_accepts_an_explicit_kind_ignores_empty_text_and_rejects_unknown_kinds() {
+    let mut editor = lua_editor("one\n");
+    lua_ok(
+        &editor,
+        "rift.clipboard.yank('abc', 'block') rift.clipboard.yank('')",
+    );
+    editor.apply_plugin_mutations();
+    assert_eq!(
+        editor.clipboard_ring.most_recent().unwrap().kind(),
+        RangeKind::Blockwise
+    );
+    assert_eq!(editor.clipboard_ring.len(), 1);
+    lua_ok(
+        &editor,
+        "local ok, err = pcall(rift.clipboard.yank, 'abc', 'weird')
+         assert(not ok and tostring(err):find('unknown kind', 1, true), tostring(err))",
+    );
+}
+
 #[cfg(not(feature = "system_clipboard"))]
 #[test]
 fn system_set_raises_when_the_system_clipboard_is_not_compiled_in() {

@@ -201,11 +201,7 @@ fn create_handle(
     opts: Option<&LuaTable>,
 ) -> LuaResult<LuaAnyUserData> {
     if let Some(opts) = opts {
-        if opts.get::<Option<bool>>("no_undo_group")?.unwrap_or(false) {
-            return Err(LuaError::RuntimeError(
-                "timer option no_undo_group is not supported yet".into(),
-            ));
-        }
+        super::annotate_api::check_fields(opts, &["repeat"], "rift.timer.start")?;
     }
     let repeat = repeat_opt(opts)?;
     {

@@ -1,7 +1,7 @@
 use super::annotate_api::{
     check_fields, check_namespace, error, open_for_write, queue_set, row_col, span_bytes,
 };
-use super::{buf_or_current, opts_buf, opts_target, parse_action, LuaSharedState};
+use super::{opts_target, parse_action, LuaSharedState};
 use crate::annotations::presentation::{
     Adornment, FaceRef, Placement, Presentation, StyleOverride,
 };
@@ -55,9 +55,7 @@ pub(super) fn register(lua: &Lua, api: &LuaTable, shared: &Shared) -> LuaResult<
         let sh = Rc::clone(shared);
         diagnostic.set(
             name,
-            lua.create_function(move |_, opts: Option<LuaTable>| {
-                navigate(&sh, name, action, opts.as_ref())
-            })?,
+            lua.create_function(move |_, ()| navigate(&sh, name, action))?,
         )?;
     }
     api.set("diagnostic", diagnostic)
@@ -359,19 +357,8 @@ fn count(sh: &Shared, opts: Option<&LuaTable>) -> LuaResult<usize> {
     Ok(total)
 }
 
-fn navigate(sh: &Shared, name: &str, action: &str, opts: Option<&LuaTable>) -> LuaResult<()> {
+fn navigate(sh: &Shared, name: &str, action: &str) -> LuaResult<()> {
     let api = format!("rift.diagnostic.{name}");
-    if let Some(opts) = opts {
-        check_fields(opts, &BUF_ONLY, &api)?;
-        if let Some(buf) = opts_buf(Some(opts))? {
-            let wanted = buf_or_current(sh, Some(buf))?;
-            if wanted != sh.borrow().current_id() {
-                return Err(error(format!(
-                    "{api} on a buffer other than the current one is not supported yet"
-                )));
-            }
-        }
-    }
     let action = parse_action(&api, action)?;
     sh.borrow_mut()
         .mutations

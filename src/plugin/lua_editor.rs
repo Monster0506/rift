@@ -61,15 +61,9 @@ pub(super) fn register_mode(
     let sh = Rc::clone(shared);
     let set_mode =
         lua.create_function(move |_, (name, callback): (String, Option<LuaFunction>)| {
-            if callback.is_some() {
-                return Err(LuaError::RuntimeError(
-                    "rift.mode.set callbacks are not supported yet".into(),
-                ));
-            }
             let action = mode_entry_action(&name)?;
             sh.borrow_mut()
-                .mutations
-                .push(PluginMutation::ExecAction(Action::Editor(action)));
+                .queue_completing(PluginMutation::ExecAction(Action::Editor(action)), callback);
             Ok(())
         })?;
     mode.set("set", set_mode)?;

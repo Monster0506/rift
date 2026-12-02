@@ -268,6 +268,7 @@ struct LuaSharedState {
     diverged: std::collections::HashSet<u64>,
     closing: std::collections::HashSet<u64>,
     timers: timer_api::Timers,
+    completions: completion_api::Completions,
     plugin_options: plugin_options_api::PluginOptions,
     ui: prompts_api::PendingUi,
     status: status_api::StatusItems,
@@ -599,6 +600,7 @@ impl LuaSharedState {
             diverged: std::collections::HashSet::new(),
             closing: std::collections::HashSet::new(),
             timers: timer_api::Timers::default(),
+            completions: completion_api::Completions::default(),
             plugin_options: plugin_options_api::PluginOptions::default(),
             ui: prompts_api::PendingUi::default(),
             status: status_api::StatusItems::default(),
@@ -1020,6 +1022,7 @@ impl LuaHost {
                 let mut s = sh.borrow_mut();
                 s.plugin_health.remove(&owner);
                 s.timers.remove_owned(&owner);
+                s.completions.remove_owned(&owner);
                 s.ui.remove_owned(&owner);
                 s.status.remove_owned(&owner);
                 s.save_holds.retain(|_, (plugin, request)| {
@@ -1946,6 +1949,9 @@ pub(super) mod handles_api;
 
 #[path = "lua_editor.rs"]
 mod editor_api;
+
+#[path = "lua_completion.rs"]
+mod completion_api;
 
 #[path = "lua_windows.rs"]
 pub(super) mod windows_api;

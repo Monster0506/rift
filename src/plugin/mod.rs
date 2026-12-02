@@ -221,6 +221,10 @@ pub(crate) enum PluginMutation {
         message: String,
         level: NotificationType,
     },
+    Yank {
+        text: String,
+        kind: crate::wrap::RangeKind,
+    },
     SetSystemClipboard(String),
     ReplaceText {
         buf: DocumentId,
@@ -356,6 +360,10 @@ pub(crate) enum PluginMutation {
     UndoGoto {
         buf: DocumentId,
         seq: u64,
+    },
+    Completion {
+        id: u64,
+        span: usize,
     },
     /// Register a file extension -> language name mapping.
     RegisterFiletype {
@@ -1226,6 +1234,12 @@ impl PluginHost {
             if self.is_generation_active(lua.generation()) {
                 lua.complete_undo_tree(callback, owner, result);
             }
+        }
+    }
+
+    pub(crate) fn complete_callback(&self, id: u64, error: Option<&str>) {
+        if let Some(lua) = self.active_lua() {
+            lua.complete_callback(id, error);
         }
     }
 
