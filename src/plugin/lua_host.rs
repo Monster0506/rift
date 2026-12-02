@@ -1260,6 +1260,8 @@ impl LuaHost {
             update.clipboard_ring,
             keys.clipboard_ring,
         );
+        let live: Vec<u64> = s.win_list.iter().map(|win| win.id).collect();
+        s.plugin_options.retain_windows(&live);
         #[cfg(feature = "terminal_emulation")]
         replace(
             &mut s.terminals,

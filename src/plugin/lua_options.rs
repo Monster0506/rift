@@ -222,11 +222,11 @@ pub(super) fn register(lua: &Lua, api: &LuaTable, shared: &Shared) -> LuaResult<
         let sh = Rc::clone(shared);
         let resolver = Rc::clone(&resolver);
         let get = lua.create_function(move |lua, (name, opts): (String, Option<LuaTable>)| {
-            if let Some(id) = window_target(&sh, opts.as_ref())? {
-                return windows_api::get_option(lua, id, &name);
-            }
             if let Some(value) = plugin_options_api::get(lua, &sh, &name, opts.as_ref())? {
                 return Ok(value);
+            }
+            if let Some(id) = window_target(&sh, opts.as_ref())? {
+                return windows_api::get_option(lua, id, &name);
             }
             get_builtin(lua, &sh, &resolver, &name, opts.as_ref())
         })?;
@@ -238,11 +238,11 @@ pub(super) fn register(lua: &Lua, api: &LuaTable, shared: &Shared) -> LuaResult<
         let resolver = Rc::clone(&resolver);
         let set = lua.create_function(
             move |lua, (name, value, opts): (String, LuaValue, Option<LuaTable>)| {
-                if let Some(id) = window_target(&sh, opts.as_ref())? {
-                    return windows_api::set_option(lua, id, &name, Some(&value), "rift.opt.set");
-                }
                 if plugin_options_api::set(lua, &sh, &name, &value, opts.as_ref())? {
                     return Ok(());
+                }
+                if let Some(id) = window_target(&sh, opts.as_ref())? {
+                    return windows_api::set_option(lua, id, &name, Some(&value), "rift.opt.set");
                 }
                 let value_str = scalar_value(&value, "rift.opt.set", &name)?;
                 set_builtin(
@@ -262,11 +262,11 @@ pub(super) fn register(lua: &Lua, api: &LuaTable, shared: &Shared) -> LuaResult<
         let sh = Rc::clone(shared);
         let resolver = Rc::clone(&resolver);
         let reset = lua.create_function(move |lua, (name, opts): (String, Option<LuaTable>)| {
-            if let Some(id) = window_target(&sh, opts.as_ref())? {
-                return windows_api::set_option(lua, id, &name, None, "rift.opt.reset");
-            }
             if plugin_options_api::reset(lua, &sh, &name, opts.as_ref())? {
                 return Ok(());
+            }
+            if let Some(id) = window_target(&sh, opts.as_ref())? {
+                return windows_api::set_option(lua, id, &name, None, "rift.opt.reset");
             }
             reset_builtin(&sh, &resolver, name, opts.as_ref())
         })?;

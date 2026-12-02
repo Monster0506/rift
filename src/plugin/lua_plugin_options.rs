@@ -1,4 +1,4 @@
-use super::{events_api, handles_api, opts_target, LuaSharedState};
+use super::{events_api, handles_api, opts_target, windows_api, LuaSharedState};
 use mlua::prelude::*;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -56,6 +56,7 @@ impl Kind {
 enum Scope {
     Global,
     Buf,
+    Win,
 }
 
 impl Scope {
@@ -63,6 +64,7 @@ impl Scope {
         match self {
             Self::Global => "global",
             Self::Buf => "buf",
+            Self::Win => "win",
         }
     }
 }
@@ -82,6 +84,7 @@ pub(super) struct PluginOptions {
     defs: BTreeMap<String, Definition>,
     values: HashMap<String, LuaValue>,
     buf_values: HashMap<(String, u64), LuaValue>,
+    win_values: HashMap<(String, u64), LuaValue>,
     config: HashMap<String, LuaValue>,
 }
 
@@ -187,23 +190,105 @@ fn scope_option(opts: Option<&LuaTable>) -> LuaResult<Option<Scope>> {
         None => Ok(None),
         Some("global") => Ok(Some(Scope::Global)),
         Some("buf") => Ok(Some(Scope::Buf)),
+        Some("win") => Ok(Some(Scope::Win)),
         Some(other) => Err(error(format!("unknown option scope \"{other}\""))),
     }
 }
 
-fn target_buf(shared: &Shared, scope: Scope, opts: Option<&LuaTable>) -> LuaResult<Option<u64>> {
-    let requested = scope_option(opts)?;
-    if scope == Scope::Global || requested == Some(Scope::Global) {
-        return Ok(None);
-    }
-    opts_target(shared, opts).map(Some)
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    Global,
+    Buf(u64),
+    Win(u64),
 }
 
-fn fire(lua: &Lua, shared: &Shared, name: &str, buf: Option<u64>) -> LuaResult<()> {
+fn target_slot(shared: &Shared, scope: Scope, opts: Option<&LuaTable>) -> LuaResult<Slot> {
+    let requested = scope_option(opts)?;
+    if scope == Scope::Global || requested == Some(Scope::Global) {
+        return Ok(Slot::Global);
+    }
+    if requested.is_some_and(|requested| requested != scope) {
+        return Err(error(format!(
+            "option is {}-local, not {}-local",
+            scope.name(),
+            requested.map_or("global", Scope::name)
+        )));
+    }
+    let foreign = match scope {
+        Scope::Buf => "win",
+        _ => "buf",
+    };
+    if let Some(opts) = opts {
+        if opts.contains_key(foreign)? {
+            return Err(error(format!(
+                "option is {}-local; \"{foreign}\" does not apply",
+                scope.name()
+            )));
+        }
+    }
+    if scope == Scope::Buf {
+        return opts_target(shared, opts).map(Slot::Buf);
+    }
+    let explicit = match opts {
+        Some(opts) => opts
+            .get::<Option<windows_api::WinArg>>("win")?
+            .map(|win| win.0),
+        None => None,
+    };
+    let state = shared.borrow();
+    let win = explicit.unwrap_or(state.focused_win_id);
+    if state.win_list.iter().any(|entry| entry.id == win) {
+        Ok(Slot::Win(win))
+    } else {
+        Err(error(format!("no open window {win}")))
+    }
+}
+
+fn current(lua: &Lua, shared: &Shared, name: &str, slot: Slot) -> LuaResult<LuaValue> {
+    let s = shared.borrow();
+    let store = &s.plugin_options;
+    let Some(def) = store.defs.get(name) else {
+        return store
+            .config
+            .get(name)
+            .map_or(Ok(LuaValue::Nil), |value| copy_value(lua, value, 0));
+    };
+    let local = match slot {
+        Slot::Global => None,
+        Slot::Buf(buf) => store.buf_values.get(&(name.to_owned(), buf)),
+        Slot::Win(win) => store.win_values.get(&(name.to_owned(), win)),
+    };
+    copy_value(
+        lua,
+        local
+            .or_else(|| store.values.get(name))
+            .unwrap_or(&def.default),
+        0,
+    )
+}
+
+fn fire(
+    lua: &Lua,
+    shared: &Shared,
+    name: &str,
+    slot: Slot,
+    old: LuaValue,
+    new: LuaValue,
+) -> LuaResult<()> {
     let ev = lua.create_table()?;
     ev.set("name", name)?;
-    if let Some(buf) = buf {
-        ev.set("buf", handles_api::buf_value(lua, buf)?)?;
+    ev.set("old", old)?;
+    ev.set("new", new)?;
+    match slot {
+        Slot::Global => ev.set("scope", "global")?,
+        Slot::Buf(buf) => {
+            ev.set("scope", "buf")?;
+            ev.set("buf", handles_api::buf_value(lua, buf)?)?;
+        }
+        Slot::Win(win) => {
+            ev.set("scope", "win")?;
+            ev.set("win", windows_api::win_value(lua, win)?)?;
+        }
     }
     events_api::deliver(lua, shared, "OptionSet", &ev)
 }
@@ -271,7 +356,7 @@ fn parse_define(lua: &Lua, spec: &LuaTable) -> LuaResult<Parsed> {
                 parsed.scope = match String::from_lua(value, lua)?.as_str() {
                     "global" => Scope::Global,
                     "buf" => Scope::Buf,
-                    "win" => return Err(error("option scope \"win\" is not supported yet")),
+                    "win" => Scope::Win,
                     other => return Err(error(format!("unknown option scope \"{other}\""))),
                 };
             }
@@ -347,6 +432,7 @@ pub(super) fn define(lua: &Lua, shared: &Shared, spec: &LuaTable) -> LuaResult<(
     };
     store.values.remove(&name);
     store.buf_values.retain(|(option, _), _| option != &name);
+    store.win_values.retain(|(option, _), _| option != &name);
     if let Some(configured) = store.config.get(&name) {
         let value = configured_value(lua, &name, &def, configured)?;
         store.values.insert(name.clone(), value);
@@ -375,17 +461,8 @@ pub(super) fn get(
             }
         }
     };
-    let buf = target_buf(shared, scope, opts)?;
-    let s = shared.borrow();
-    let store = &s.plugin_options;
-    let Some(def) = store.defs.get(name) else {
-        return Ok(None);
-    };
-    let stored = buf
-        .and_then(|buf| store.buf_values.get(&(name.to_owned(), buf)))
-        .or_else(|| store.values.get(name))
-        .unwrap_or(&def.default);
-    copy_value(lua, stored, 0).map(Some)
+    let slot = target_slot(shared, scope, opts)?;
+    current(lua, shared, name, slot).map(Some)
 }
 
 enum Target {
@@ -418,31 +495,33 @@ pub(super) fn set(
             "option \"{name}\" cannot be set to nil; use rift.opt.reset"
         )));
     }
-    let fired_buf = match target {
+    let (fired, old) = match target {
         Target::Defined(kind, choices, scope) => {
             let stored = validate(lua, name, kind, &choices, value)?;
-            let buf = target_buf(shared, scope, opts)?;
+            let slot = target_slot(shared, scope, opts)?;
+            let old = current(lua, shared, name, slot)?;
             let mut s = shared.borrow_mut();
-            if let Some(buf) = buf {
-                s.plugin_options
-                    .buf_values
-                    .insert((name.to_owned(), buf), stored);
-            } else {
-                s.plugin_options.values.insert(name.to_owned(), stored);
-            }
-            buf
+            let store = &mut s.plugin_options;
+            match slot {
+                Slot::Global => store.values.insert(name.to_owned(), stored),
+                Slot::Buf(buf) => store.buf_values.insert((name.to_owned(), buf), stored),
+                Slot::Win(win) => store.win_values.insert((name.to_owned(), win), stored),
+            };
+            (slot, old)
         }
         Target::Configured | Target::Unknown => {
+            let old = current(lua, shared, name, Slot::Global)?;
             let stored = copy_value(lua, value, 0)?;
             shared
                 .borrow_mut()
                 .plugin_options
                 .config
                 .insert(name.to_owned(), stored);
-            None
+            (Slot::Global, old)
         }
     };
-    fire(lua, shared, name, fired_buf)?;
+    let new = current(lua, shared, name, fired)?;
+    fire(lua, shared, name, fired, old, new)?;
     Ok(true)
 }
 
@@ -461,18 +540,22 @@ pub(super) fn reset(
             None => return Ok(false),
         }
     };
-    let buf = match scope {
-        Some(scope) => target_buf(shared, scope, opts)?,
-        None => None,
+    let slot = match scope {
+        Some(scope) => target_slot(shared, scope, opts)?,
+        None => Slot::Global,
     };
+    let old = current(lua, shared, name, slot)?;
     {
         let mut s = shared.borrow_mut();
         let store = &mut s.plugin_options;
-        match (scope, buf) {
-            (Some(_), Some(buf)) => {
+        match (scope, slot) {
+            (Some(_), Slot::Buf(buf)) => {
                 store.buf_values.remove(&(name.to_owned(), buf));
             }
-            (Some(_), None) => {
+            (Some(_), Slot::Win(win)) => {
+                store.win_values.remove(&(name.to_owned(), win));
+            }
+            (Some(_), Slot::Global) => {
                 store.values.remove(name);
             }
             (None, _) => {
@@ -480,7 +563,8 @@ pub(super) fn reset(
             }
         }
     }
-    fire(lua, shared, name, buf)?;
+    let new = current(lua, shared, name, slot)?;
+    fire(lua, shared, name, slot, old, new)?;
     Ok(true)
 }
 
@@ -497,7 +581,23 @@ pub(super) fn remove_owner(shared: &Shared, plugin: &str) {
         store.defs.remove(&name);
         store.values.remove(&name);
         store.buf_values.retain(|(option, _), _| option != &name);
+        store.win_values.retain(|(option, _), _| option != &name);
     }
+}
+
+impl PluginOptions {
+    pub(super) fn retain_windows(&mut self, live: &[u64]) {
+        self.win_values.retain(|(_, win), _| live.contains(win));
+    }
+}
+
+pub(super) fn is_window_scoped(shared: &Shared, name: &str) -> bool {
+    shared
+        .borrow()
+        .plugin_options
+        .defs
+        .get(name)
+        .is_some_and(|def| def.scope == Scope::Win)
 }
 
 pub(super) fn is_defined(shared: &Shared, name: &str) -> bool {

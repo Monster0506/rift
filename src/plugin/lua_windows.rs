@@ -4,7 +4,9 @@ use std::rc::Rc;
 use mlua::prelude::*;
 
 use super::handles_api;
-use super::{options_api, setting_value_to_lua, BufSnapshot, LuaSharedState, WinEntry};
+use super::{
+    options_api, plugin_options_api, setting_value_to_lua, BufSnapshot, LuaSharedState, WinEntry,
+};
 use crate::document::ops::{BufferChange, BufferTarget};
 use crate::plugin::lua_value::lua_int;
 use crate::plugin::PluginMutation;
@@ -206,10 +208,23 @@ fn state_rc(lua: &Lua) -> LuaResult<Rc<RefCell<LuaSharedState>>> {
         .ok_or_else(|| LuaError::RuntimeError("plugin state unavailable".into()))
 }
 
+fn plugin_option_target(lua: &Lua, id: u64) -> LuaResult<LuaTable> {
+    let opts = lua.create_table()?;
+    opts.set("scope", "win")?;
+    opts.set("win", lua_int(id))?;
+    Ok(opts)
+}
+
 pub(super) fn get_option(lua: &Lua, id: u64, name: &str) -> LuaResult<LuaValue> {
+    let shared = state_rc(lua)?;
+    if plugin_options_api::is_window_scoped(&shared, name) {
+        let opts = plugin_option_target(lua, id)?;
+        return Ok(
+            plugin_options_api::get(lua, &shared, name, Some(&opts))?.unwrap_or(LuaValue::Nil)
+        );
+    }
     let entry = open(lua, id)?;
     let option = WindowOption::resolve(name).map_err(|e| LuaError::RuntimeError(e.message))?;
-    let shared = state_rc(lua)?;
     let state = shared.borrow();
     let snap = window_buffer(&state, &entry)?;
     let value = option.get(&entry.options, &snap.options, &state.user_settings);
@@ -223,12 +238,20 @@ pub(super) fn set_option(
     value: Option<&LuaValue>,
     api: &str,
 ) -> LuaResult<()> {
+    let shared = state_rc(lua)?;
+    if plugin_options_api::is_window_scoped(&shared, name) {
+        let opts = plugin_option_target(lua, id)?;
+        return match value {
+            Some(value) => plugin_options_api::set(lua, &shared, name, value, Some(&opts)),
+            None => plugin_options_api::reset(lua, &shared, name, Some(&opts)),
+        }
+        .map(drop);
+    }
     let mut entry = open(lua, id)?;
     let option = WindowOption::resolve(name).map_err(|e| LuaError::RuntimeError(e.message))?;
     let value = value
         .map(|value| options_api::scalar_value(value, api, name))
         .transpose()?;
-    let shared = state_rc(lua)?;
     let mut state = shared.borrow_mut();
     if !state.is_active {
         return Err(LuaError::RuntimeError(
