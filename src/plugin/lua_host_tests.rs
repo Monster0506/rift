@@ -2835,22 +2835,10 @@ fn notify_debug_goes_to_the_log_only() {
 }
 
 #[test]
-fn notify_rejects_unknown_levels_and_unsupported_options() {
+fn notify_rejects_unknown_levels() {
     let host = make_host();
-    for (code, needle) in [
-        ("rift.notify('x', 'loud')", "unknown level"),
-        (
-            "rift.notify('x', 'info', { timeout_ms = 10 })",
-            "timeout_ms",
-        ),
-        (
-            "rift.notify('x', 'info', { id = 'a' })",
-            "not supported yet",
-        ),
-    ] {
-        let error = host.exec(code).expect("must raise");
-        assert!(error.contains(needle), "{code}: {error}");
-    }
+    let error = host.exec("rift.notify('x', 'loud')").expect("must raise");
+    assert!(error.contains("unknown level"), "{error}");
     assert!(host.drain_mutations().is_empty());
 }
 
@@ -3076,5 +3064,26 @@ fn resolve_textobject_rejects_unknown_names_and_tree_only_objects() {
     ] {
         let error = host.exec(code).expect("must raise");
         assert!(error.contains(needle), "{code}: {error}");
+    }
+}
+
+#[test]
+fn notify_timeout_and_id_queue_a_timed_notification() {
+    let host = make_host();
+    match notify_mutation(
+        &host,
+        "rift.notify('building', 'info', { timeout_ms = 1500, id = 'build' })",
+    ) {
+        PluginMutation::NotifyTimed {
+            message,
+            timeout_ms,
+            id,
+            ..
+        } => {
+            assert_eq!(message, "building");
+            assert_eq!(timeout_ms, Some(1500));
+            assert_eq!(id.as_deref(), Some("build"));
+        }
+        other => panic!("expected NotifyTimed, got {other:?}"),
     }
 }

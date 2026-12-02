@@ -84,17 +84,20 @@ fn reg_set_accepts_an_explicit_kind_and_rejects_unknown_ones() {
 }
 
 #[test]
-fn named_registers_raise_instead_of_aliasing_the_ring() {
+fn named_registers_are_separate_from_the_ring_and_listed() {
     let editor = lua_editor("one\n");
     lua_ok(
         &editor,
-        "for _, call in ipairs({
-           function() rift.reg.get('a') end,
-           function() rift.reg.set('a', 'x') end,
-         }) do
-           local ok, err = pcall(call)
-           assert(not ok and tostring(err):find('named registers'), tostring(err))
-         end",
+        "rift.reg.set('a', 'alpha')
+         rift.reg.set('b', 'beta\\n', 'block')
+         local a, b = rift.reg.get('a'), rift.reg.get('b')
+         assert(a.text == 'alpha' and a.kind == 'char', a.text)
+         assert(b.kind == 'block')
+         assert(rift.reg.get('missing') == nil)
+         assert(#rift.clipboard.ring() == 0)
+         assert(table.concat(rift.reg.list(), ',') == 'a,b')
+         rift.reg.set('a', '')
+         assert(rift.reg.get('a') == nil and table.concat(rift.reg.list(), ',') == 'b')",
     );
 }
 

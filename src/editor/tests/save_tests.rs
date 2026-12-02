@@ -681,7 +681,7 @@ fn all_open_frontends_keep_dirty_buffers_when_opening_another_file() {
     use crate::action::{Action, EditorAction};
 
     let (_dir, a, b) = setup();
-    let frontends = 2;
+    let frontends = if cfg!(feature = "plugins") { 3 } else { 2 };
     for frontend in 0..frontends {
         let mut editor = create_editor();
         open(&mut editor, &a);
@@ -696,7 +696,19 @@ fn all_open_frontends_keep_dirty_buffers_when_opening_another_file() {
                     force: false,
                 }));
             }
-            _ => editor.execute_command_line(&format!(":e {path}")),
+            1 => editor.execute_command_line(&format!(":e {path}")),
+            #[cfg(feature = "plugins")]
+            _ => {
+                editor.plugin_host.mark_lua_used();
+                editor.update_lua_state();
+                let error = editor
+                    .plugin_host
+                    .lua_exec(&format!("rift.buf.open([[{path}]]):show()"));
+                assert!(error.is_none(), "{error:?}");
+                editor.apply_plugin_mutations();
+            }
+            #[cfg(not(feature = "plugins"))]
+            _ => unreachable!(),
         }
         settle(&mut editor);
         assert_eq!(editor.active_document().buffer().to_string(), "b");

@@ -429,3 +429,27 @@ fn test_clear_all() {
     manager.clear_all();
     assert!(manager.notifications.is_empty());
 }
+
+#[cfg(feature = "plugins")]
+#[test]
+fn notify_timed_replaces_a_notification_with_the_same_id_and_honours_the_ttl() {
+    let mut manager = NotificationManager::new();
+    manager.notify_timed(
+        NotificationType::Info,
+        "one",
+        Some(Duration::from_secs(60)),
+        Some("a".into()),
+    );
+    manager.notify_timed(NotificationType::Info, "other", None, None);
+    manager.notify_timed(
+        NotificationType::Warning,
+        "two",
+        Some(Duration::from_secs(60)),
+        Some("a".into()),
+    );
+
+    let messages: Vec<&str> = manager.iter_active().map(|n| n.message.as_str()).collect();
+    assert_eq!(messages, ["other", "two"]);
+    let ttls: Vec<Option<Duration>> = manager.iter_active().map(|n| n.ttl).collect();
+    assert_eq!(ttls, [None, Some(Duration::from_secs(60))]);
+}
