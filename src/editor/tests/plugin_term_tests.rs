@@ -166,31 +166,30 @@ fn lines_read_a_terminal_nobody_is_showing() {
 }
 
 #[test]
-fn exit_keeps_the_buffer_and_raises_term_exit_with_the_code() {
+fn exit_raises_term_exit_with_the_code_then_closes_the_buffer() {
     let mut editor = lua_editor();
     run_lua(
         &mut editor,
         "_G.exits = {}
          rift.event.on('TermExit', function(ev)
-             _G.exits[#_G.exits + 1] = { buf = ev.buf.id, code = ev.code }
+             local info = rift.term.of(ev.buf.id):info()
+             _G.exits[#_G.exits + 1] = {
+                 same = ev.buf.id == _G.t:buf().id, code = ev.code,
+                 exited = info.exited, info_code = info.exit_code,
+             }
          end)",
     );
     open_in_lua(&mut editor, &exit_with(3));
-    tick_until(&mut editor, "#_G.exits == 1");
+    tick_until(&mut editor, "#_G.exits == 1 and not _G.t:is_valid()");
     assert!(lua_holds(
         &editor,
-        "_G.exits[1].code == 3 and _G.exits[1].buf == _G.t:buf().id"
+        "_G.exits[1].code == 3 and _G.exits[1].exited and _G.exits[1].info_code == 3
+         and _G.exits[1].same"
     ));
-    assert!(lua_holds(
-        &editor,
-        "_G.t:is_valid() and _G.t:info().exited and _G.t:info().exit_code == 3"
-    ));
-    let terminal = editor
+    assert!(editor
         .document_manager
         .documents_iter()
-        .find(|doc| doc.is_terminal())
-        .map(|doc| doc.id);
-    assert!(terminal.is_some());
+        .all(|doc| !doc.is_terminal()));
 }
 
 #[test]
@@ -230,14 +229,21 @@ fn many_lines_past_a_small_history_keep_a_monotonic_total() {
             id.get()
         ),
     );
+    run_lua(
+        &mut editor,
+        "rift.event.on('TermExit', function()
+             _G.sample()
+             _G.final = _G.t:info()
+             _G.final_text = _G.dump(_G.t)
+         end)",
+    );
     let deadline = Instant::now() + DEADLINE;
-    while !lua_holds(&editor, "_G.t:info().exited") {
+    while !lua_holds(&editor, "_G.final ~= nil") {
         assert!(Instant::now() < deadline, "terminal never exited");
-        run_lua(&mut editor, "_G.sample()");
+        run_lua(&mut editor, "if _G.t:is_valid() then _G.sample() end");
         editor.tick().unwrap();
         std::thread::sleep(Duration::from_millis(2));
     }
-    run_lua(&mut editor, "_G.sample()");
     assert!(lua_holds(
         &editor,
         "(function()
@@ -246,14 +252,14 @@ fn many_lines_past_a_small_history_keep_a_monotonic_total() {
                 if s[1] < previous or s[2] > 50 then return false end
                 previous = s[1]
             end
-            local i = _G.t:info()
+            local i = _G.final
             return i.history == 50 and i.history_limit == 50 and i.total_scrolled > 75
                 and i.total_scrolled >= previous and i.exited
         end)()"
     ));
     assert!(lua_holds(
         &editor,
-        "_G.dump(_G.t):find('line 400', 1, true)"
+        "_G.final_text:find('line 400', 1, true) ~= nil"
     ));
 }
 
@@ -267,8 +273,7 @@ fn send_writes_typed_input_to_the_terminal() {
         "select(2, _G.dump(_G.t):gsub('send%-works', '')) >= 2",
     );
     run_lua(&mut editor, "_G.t:send('exit\\r')");
-    tick_until(&mut editor, "_G.t:info().exited");
-    assert!(lua_holds(&editor, "_G.t:is_valid()"));
+    tick_until(&mut editor, "not _G.t:is_valid()");
 }
 
 #[test]
