@@ -14,6 +14,7 @@ pub(crate) const FUNCTIONS: &[ApiFn] = &[
     ApiFn { name: "buf.open", lua: false, doc: &["---@param path string", "---@param opts? {force: boolean?, win: (Win|integer)?}", "---@return Buf"], params: "path, opts" },
     ApiFn { name: "win", lua: false, doc: &["---@overload fun(id: integer|Win): Win", "---@return Win"], params: "" },
     ApiFn { name: "win.equalize", lua: false, doc: &[], params: "" },
+    ApiFn { name: "win.layout", lua: false, doc: &["---@return WinLayout"], params: "" },
     ApiFn { name: "win.list", lua: false, doc: &["---@return Win[]"], params: "" },
     ApiFn { name: "win.navigate", lua: false, doc: &["---@param dir \"left\"|\"right\"|\"up\"|\"down\""], params: "dir" },
     ApiFn { name: "win.previous", lua: false, doc: &["---@return Win?"], params: "" },

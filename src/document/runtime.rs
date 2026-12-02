@@ -1,4 +1,4 @@
-#[cfg(feature = "lsp")]
+#[cfg(any(feature = "lsp", feature = "plugins"))]
 use super::LocationEntry;
 use super::{DirEntry, DocumentId, GitCommitTarget};
 use crate::action::table::{self, KindActionSpec};
@@ -453,7 +453,7 @@ pub(super) static CLIPBOARD_ENTRY_STATE_KEY: StateKey<ClipboardEntryState> =
 #[cfg(any(feature = "lsp", feature = "plugins", debug_assertions, test))]
 #[derive(Debug, Clone)]
 pub(super) struct LocationListState {
-    #[cfg(feature = "lsp")]
+    #[cfg(any(feature = "lsp", feature = "plugins"))]
     pub(super) entries: Vec<LocationEntry>,
 }
 #[cfg(any(feature = "lsp", feature = "plugins", debug_assertions, test))]

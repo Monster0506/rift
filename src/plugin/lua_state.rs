@@ -61,6 +61,8 @@ pub(crate) struct BufUpdate {
     pub(crate) options: Option<crate::document::definitions::DocumentOptions>,
     pub(crate) annotations: Option<BufAnnotations>,
     pub(crate) selection: Option<Vec<crate::selection::Region>>,
+    pub(crate) location_list: Option<Vec<crate::document::LocationEntry>>,
+    pub(crate) location_list_updated: bool,
 }
 
 /// A lightweight entry for the `rift.windows.list()` snapshot.
@@ -133,6 +135,7 @@ pub(crate) struct StateUpdate<'a> {
     pub(crate) keys: SyncKeys,
     pub(crate) buf_list: Option<Vec<BufEntry>>,
     pub(crate) win_list: Option<Vec<WinEntry>>,
+    pub(crate) win_layout: Option<crate::split::tree::SplitNode>,
     pub(crate) lsp_diagnostics: Option<LspDiagnosticsSnapshot>,
     pub(crate) lsp_clients: Option<Vec<LspClientInfo>>,
     pub(crate) buffer_vars: Option<

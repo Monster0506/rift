@@ -12,6 +12,8 @@ use crate::plugin::lua_value::{lua_index, lua_int, no_extra_args, value_from_lua
 
 #[path = "lua_find.rs"]
 mod find;
+#[path = "lua_location_list.rs"]
+mod location_list;
 
 const REGISTRY_KEY: &str = "rift.buf_handles";
 
@@ -33,6 +35,7 @@ impl mlua::UserData for BufHandle {
         add_search_methods(methods);
         add_annotation_methods(methods);
         add_lsp_methods(methods);
+        location_list::register(methods);
         methods.add_meta_method(LuaMetaMethod::ToString, |_, this, ()| {
             Ok(format!("buf:{}", this.id))
         });

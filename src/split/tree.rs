@@ -21,6 +21,7 @@ pub(crate) fn cells_to_f64(cells: usize) -> f64 {
     f64::from(u32::try_from(cells).unwrap_or(u32::MAX))
 }
 
+#[derive(Clone)]
 pub(crate) enum SplitNode {
     Leaf(WindowId),
     Split {

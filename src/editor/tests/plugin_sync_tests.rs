@@ -4,6 +4,9 @@ use crate::document::ops::{ContentKind, CursorCause, Edit, EditSource};
 use crate::document::DocumentId;
 use crate::test_utils::MockTerminal;
 
+#[path = "plugin_layout_tests.rs"]
+mod layout_tests;
+
 fn lua_editor(text: &str) -> Editor<MockTerminal> {
     let mut editor = create_editor();
     load_text(&mut editor, text);

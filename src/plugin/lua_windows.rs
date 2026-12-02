@@ -675,6 +675,31 @@ pub(in crate::plugin) fn win_value(lua: &Lua, id: u64) -> LuaResult<LuaAnyUserDa
     Ok(ud)
 }
 
+fn layout_node(lua: &Lua, node: &crate::split::tree::SplitNode) -> LuaResult<LuaTable> {
+    use crate::split::tree::{SplitDirection, SplitNode};
+
+    let table = lua.create_table()?;
+    match node {
+        SplitNode::Leaf(id) => table.set("win", win_value(lua, id.get())?)?,
+        SplitNode::Split {
+            direction,
+            ratio,
+            first,
+            second,
+        } => {
+            let direction = match direction {
+                SplitDirection::Horizontal => "horizontal",
+                SplitDirection::Vertical => "vertical",
+            };
+            table.set("direction", direction)?;
+            table.set("ratio", *ratio)?;
+            table.set("first", layout_node(lua, first)?)?;
+            table.set("second", layout_node(lua, second)?)?;
+        }
+    }
+    Ok(table)
+}
+
 pub(super) fn register(
     lua: &Lua,
     api: &LuaTable,
@@ -702,6 +727,16 @@ pub(super) fn register(
             result.set(i + 1, win_value(lua, id)?)?;
         }
         Ok(result)
+    })?;
+
+    let layout_sh = Rc::clone(shared);
+    let layout = lua.create_function(move |lua, ()| {
+        let state = layout_sh.borrow();
+        let root = state
+            .win_layout
+            .as_ref()
+            .ok_or_else(|| LuaError::RuntimeError("window layout is unavailable".to_string()))?;
+        layout_node(lua, root)
     })?;
 
     let prev_sh = Rc::clone(shared);
@@ -748,6 +783,7 @@ pub(super) fn register(
 
     let win = lua.create_table()?;
     win.set("list", list)?;
+    win.set("layout", layout)?;
     win.set("navigate", navigate)?;
     win.set("equalize", equalize)?;
     win.set("previous", previous)?;

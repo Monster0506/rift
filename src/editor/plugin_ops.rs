@@ -129,12 +129,19 @@ fn lua_buf_update(
     let changed = |part: fn(&BufSyncKey) -> u64| {
         previous.is_none_or(|previous| part(&previous) != part(&key))
     };
+    let location_list_updated = changed(|k| k.text) || changed(|k| k.meta);
     BufUpdate {
         text: changed(|k| k.text).then(|| doc.buffer().clone()),
         meta: changed(|k| k.meta).then(|| lua_buf_meta(doc)),
         options: changed(|k| k.options).then(|| (**doc.options()).clone()),
         annotations: changed(|k| k.annotations).then(|| lua_annotations(doc)),
         selection: changed(|k| k.selection).then_some(selection),
+        location_list: if location_list_updated && doc.kind.kind_str() == "location_list" {
+            doc.location_list_entries().ok().map(<[_]>::to_vec)
+        } else {
+            None
+        },
+        location_list_updated,
     }
 }
 
@@ -194,6 +201,7 @@ impl<T: TerminalBackend> Editor<T> {
         let buf_list = (keys.buf_list != synced.buf_list)
             .then(|| self.lua_buf_views().map(BufEntry::from).collect());
         let win_list = (keys.win_list != synced.win_list).then(|| self.lua_win_list());
+        let win_layout = (keys.win_list != synced.win_list).then(|| self.split_tree.root().clone());
         #[cfg(feature = "lsp")]
         let lsp_diagnostics =
             (keys.lsp_diagnostics != synced.lsp_diagnostics).then(|| self.lua_lsp_diagnostics());
@@ -228,6 +236,7 @@ impl<T: TerminalBackend> Editor<T> {
                 keys,
                 buf_list,
                 win_list,
+                win_layout,
                 lsp_diagnostics,
                 lsp_clients,
                 buffer_vars,
@@ -655,6 +664,7 @@ impl<T: TerminalBackend> Editor<T> {
             | PluginMutation::CloseBuffer { .. }
             | PluginMutation::ReloadBuffer { .. }
             | PluginMutation::CreateBuffer { .. }
+            | PluginMutation::SetLocationList { .. }
             | PluginMutation::RegisterBufferKind { .. } => {
                 self.apply_buffer_mutation(mutation, origin);
             }
@@ -707,6 +717,18 @@ impl<T: TerminalBackend> Editor<T> {
             #[cfg(feature = "terminal_emulation")]
             PluginMutation::OpenTerminal { .. } | PluginMutation::TermInput { .. } => {
                 self.apply_terminal_mutation(mutation);
+            }
+        }
+    }
+
+    fn apply_location_list(
+        &mut self,
+        buf: DocumentId,
+        entries: Vec<crate::document::LocationEntry>,
+    ) {
+        if let Some(doc) = self.document_manager.get_document_mut(buf) {
+            if let Err(error) = doc.replace_location_list_entries(entries) {
+                self.notify(crate::notification::NotificationType::Error, error);
             }
         }
     }
@@ -987,6 +1009,9 @@ impl<T: TerminalBackend> Editor<T> {
         origin: Option<PluginGeneration>,
     ) {
         match mutation {
+            PluginMutation::SetLocationList { buf, entries } => {
+                self.apply_location_list(buf, entries);
+            }
             PluginMutation::SaveBuffer {
                 buf,
                 force,

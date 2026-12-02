@@ -28,7 +28,7 @@ use crate::document::runtime::{
     GIT_REBASE_TODO_STATE_KEY, GIT_STATUS_STATE_KEY, IMAGE_VIEW_STATE_KEY, REGIONS_STATE_KEY,
     SCRATCH_STATE_KEY, TERMINAL_STATE_KEY, UNDO_FILE_VIEW_STATE_KEY, UNDO_TREE_STATE_KEY,
 };
-#[cfg(feature = "lsp")]
+#[cfg(any(feature = "lsp", feature = "plugins"))]
 use crate::document::runtime::{LocationListState, LOCATION_LIST_STATE_KEY};
 use crate::history::{EditTransaction, UndoTree};
 use crate::syntax::Syntax;
@@ -159,8 +159,8 @@ pub(crate) enum GitStatusAction {
     },
 }
 
-#[cfg(feature = "lsp")]
-#[derive(Debug, Clone)]
+#[cfg(any(feature = "lsp", feature = "plugins"))]
+#[derive(Debug, Clone, Hash)]
 pub(crate) struct LocationEntry {
     pub(crate) uri: String,
     pub(crate) line: u32,
@@ -790,6 +790,44 @@ impl Document {
     pub(crate) fn set_location_list(&mut self, entries: Vec<LocationEntry>) {
         self.kind = BufferKind::for_builtin(BufferKindId::LOCATION_LIST);
         self.state = StateSlot::new(LOCATION_LIST_STATE_KEY, LocationListState { entries });
+    }
+
+    #[cfg(feature = "plugins")]
+    pub(crate) fn location_list_entries(&self) -> Result<&[LocationEntry], String> {
+        if self.kind != BufferKindId::LOCATION_LIST {
+            return Err(format!(
+                "buffer is not a location list (kind: {})",
+                self.kind
+            ));
+        }
+        self.state
+            .try_get(LOCATION_LIST_STATE_KEY)
+            .map(|state| state.entries.as_slice())
+            .ok_or_else(|| "location list buffer has invalid state".to_string())
+    }
+
+    #[cfg(feature = "plugins")]
+    pub(crate) fn replace_location_list_entries(
+        &mut self,
+        entries: Vec<LocationEntry>,
+    ) -> Result<(), String> {
+        self.location_list_entries()?;
+        if entries
+            .iter()
+            .any(|entry| entry.display.contains(['\n', '\r']))
+        {
+            return Err("location list entry display must be a single line".to_string());
+        }
+        let mut content = String::new();
+        for (index, entry) in entries.iter().enumerate() {
+            if index != 0 {
+                content.push('\n');
+            }
+            content.push_str(&entry.display);
+        }
+        self.replace_content(&content, crate::document::ops::ContentKind::Load);
+        self.state = StateSlot::new(LOCATION_LIST_STATE_KEY, LocationListState { entries });
+        Ok(())
     }
 
     state_get!(pub(crate) fn regions_source_doc_id(&self) -> DocumentId = REGIONS_STATE_KEY, |s| s.source_doc_id);

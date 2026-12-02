@@ -25,6 +25,21 @@
 ---@field head Pos
 ---@field kind RangeKind
 
+---@class LocationEntry
+---@field uri string
+---@field line integer 0-based LSP line
+---@field col integer 0-based LSP character offset
+---@field display string single-line display text
+
+---@class WinLayoutLeaf
+---@field win Win
+---@class WinLayoutSplit
+---@field direction "horizontal"|"vertical"
+---@field ratio number
+---@field first WinLayout
+---@field second WinLayout
+---@alias WinLayout WinLayoutLeaf|WinLayoutSplit
+
 ---@class BufInfo
 ---@field id integer
 ---@field path? string
@@ -220,6 +235,10 @@ function Buf:selection() end
 function Buf:selection_text() end
 ---@param regions Region[]
 function Buf:set_selection(regions) end
+---@return LocationEntry[]
+function Buf:location_list() end
+---@param entries LocationEntry[]
+function Buf:set_location_list(entries) end
 ---@param win? Win|integer
 function Buf:show(win) end
 ---@param opts? CloseOpts
@@ -937,6 +956,8 @@ function rift.buf.open(path, opts) end
 ---@return Win
 function rift.win() end
 function rift.win.equalize() end
+---@return WinLayout
+function rift.win.layout() end
 ---@return Win[]
 function rift.win.list() end
 ---@param dir "left"|"right"|"up"|"down"

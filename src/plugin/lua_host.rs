@@ -240,6 +240,7 @@ struct LuaSharedState {
     scroll: (usize, usize),
     /// Snapshot of all split windows with layout info, updated before each dispatch.
     win_list: Vec<WinEntry>,
+    win_layout: Option<crate::split::tree::SplitNode>,
     /// ID of the currently focused window.
     focused_win_id: u64,
     /// ID of the previously focused window, if any.
@@ -294,6 +295,7 @@ struct BufSnapshot {
     options: crate::document::definitions::DocumentOptions,
     annotations: Vec<AnnotationView>,
     selection: Vec<crate::selection::Region>,
+    location_list: Option<Vec<crate::document::LocationEntry>>,
     next_annotation_id: u64,
 }
 
@@ -305,6 +307,7 @@ impl Default for BufSnapshot {
             options: crate::document::definitions::DocumentOptions::default(),
             annotations: Vec::new(),
             selection: Vec::new(),
+            location_list: None,
             next_annotation_id: 1,
         }
     }
@@ -330,6 +333,9 @@ impl BufSnapshot {
         }
         if let Some(selection) = update.selection {
             self.selection = selection;
+        }
+        if update.location_list_updated {
+            self.location_list = update.location_list;
         }
     }
 }
@@ -579,6 +585,7 @@ impl LuaSharedState {
             window_size: (0, 0),
             scroll: (0, 0),
             win_list: Vec::new(),
+            win_layout: None,
             focused_win_id: 0,
             previous_win_id: None,
             win_ids: Vec::new(),
@@ -1219,6 +1226,9 @@ impl LuaHost {
         s.previous_win_id = update.previous_win_id;
         s.win_ids = update.win_ids;
         s.written.clear();
+        if let Some(layout) = update.win_layout {
+            s.win_layout = Some(layout);
+        }
         let keys = update.keys;
         let synced = &mut s.synced;
         replace(
