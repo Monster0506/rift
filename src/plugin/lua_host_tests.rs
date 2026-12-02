@@ -2992,3 +2992,89 @@ fn job_exit_event_fires_after_on_exit_with_the_handle_and_code() {
     );
     assert!(check.is_none(), "{check:?}");
 }
+
+fn host_with_text(lines: &[&str]) -> LuaHost {
+    let host = make_host();
+    host.update_state(StateUpdate {
+        buf_id: 1,
+        bufs: buf_1(text_update(lines)),
+        mode: "normal",
+        ..Default::default()
+    });
+    host
+}
+
+#[test]
+fn resolve_motion_reports_where_a_motion_lands_without_moving_the_cursor() {
+    let host = host_with_text(&["alpha beta gamma", "second line"]);
+    let check = host.exec(
+        "local b = rift.buf()
+         local at = b:resolve_motion('word:next', { from = { row = 1, col = 0 } })
+         assert(at.row == 1 and at.col == 6, at.row .. ':' .. at.col)
+         local two = b:resolve_motion('word:next', { from = { row = 1, col = 0 }, count = 2 })
+         assert(two.row == 1 and two.col == 11, two.row .. ':' .. two.col)
+         local down = b:resolve_motion('down', { from = { row = 1, col = 3 } })
+         assert(down.row == 2 and down.col == 3, down.row .. ':' .. down.col)
+         local here = b:resolve_motion('left', { from = { row = 1, col = 0 } })
+         assert(here.row == 1 and here.col == 0)",
+    );
+    assert!(check.is_none(), "{check:?}");
+}
+
+#[test]
+fn resolve_motion_rejects_unknown_display_bound_and_misused_options() {
+    let host = host_with_text(&["one"]);
+    for (code, needle) in [
+        ("rift.buf():resolve_motion('sideways')", "sideways"),
+        (
+            "rift.buf():resolve_motion('page:down')",
+            "needs the display",
+        ),
+        ("rift.buf():resolve_motion('left', { count = 0 })", "count"),
+        (
+            "rift.buf():resolve_motion('left', { bogus = 1 })",
+            "unknown option",
+        ),
+    ] {
+        let error = host.exec(code).expect("must raise");
+        assert!(error.contains(needle), "{code}: {error}");
+    }
+}
+
+#[test]
+fn resolve_textobject_returns_the_range_or_nil_and_accepts_both_spellings() {
+    let host = host_with_text(&["alpha (beta) gamma"]);
+    let check = host.exec(
+        "local b = rift.buf()
+         local word = b:resolve_textobject('inner:word', { pos = { row = 1, col = 1 } })
+         assert(word.start.col == 0 and word.stop.col == 5, word.start.col .. '-' .. word.stop.col)
+         local same = b:resolve_textobject('iw', { pos = { row = 1, col = 1 } })
+         assert(same.start.col == word.start.col and same.stop.col == word.stop.col)
+         local inside = b:resolve_textobject('inner:paren', { pos = { row = 1, col = 8 } })
+         assert(inside.start.col == 7 and inside.stop.col == 11, inside.start.col .. '-' .. inside.stop.col)
+         assert(b:resolve_textobject('inner:double_quote', { pos = { row = 1, col = 1 } }) == nil)",
+    );
+    assert!(check.is_none(), "{check:?}");
+}
+
+#[test]
+fn resolve_textobject_rejects_unknown_names_and_tree_only_objects() {
+    let host = host_with_text(&["one"]);
+    for (code, needle) in [
+        (
+            "rift.buf():resolve_textobject('inner:nonsense')",
+            "unknown object",
+        ),
+        (
+            "rift.buf():resolve_textobject('sideways:word')",
+            "unknown modifier",
+        ),
+        (
+            "rift.buf():resolve_textobject('inner:function')",
+            "syntax tree",
+        ),
+    ] {
+        let error = host.exec(code).expect("must raise");
+        assert!(error.contains(needle), "{code}: {error}");
+    }
+}
