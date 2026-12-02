@@ -31,13 +31,15 @@ pub(super) struct TrieNode {
     children: HashMap<Key, Self>,
     /// Action associated with this sequence (if any)
     action: Option<Action>,
+    nowait: bool,
 }
 
 impl TrieNode {
     /// Insert a sequence into the trie
-    pub(super) fn insert(&mut self, keys: &[Key], action: Action) {
+    pub(super) fn insert(&mut self, keys: &[Key], action: Action, nowait: bool) {
         if keys.is_empty() {
             self.action = Some(action);
+            self.nowait = nowait;
             return;
         }
 
@@ -45,7 +47,7 @@ impl TrieNode {
         self.children
             .entry(key)
             .or_default()
-            .insert(&keys[1..], action);
+            .insert(&keys[1..], action, nowait);
     }
 
     /// Remove a sequence from the trie. Returns `true` if a binding was removed.
@@ -75,7 +77,7 @@ impl TrieNode {
             // A node with both an action and children is Ambiguous: the caller
             // waits for more keys, then flushes to this action on timeout.
             if let Some(action) = &self.action {
-                if !self.children.is_empty() {
+                if !self.nowait && !self.children.is_empty() {
                     return MatchResult::Ambiguous(action);
                 }
                 return MatchResult::Exact(action);

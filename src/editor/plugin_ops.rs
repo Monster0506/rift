@@ -406,38 +406,23 @@ impl<T: TerminalBackend> Editor<T> {
                     .unwrap_or(0);
                 let view = self.window_view(l.window_id);
                 let top_visual = view.map_or(0, crate::viewport::Viewport::top_visual_row);
-                let doc = self
-                    .split_tree
-                    .get_window(l.window_id)
+                let window = self.split_tree.get_window(l.window_id);
+                let doc = window
                     .and_then(|window| self.document_manager.get_document(window.document_id));
-                let wrap = doc.and_then(|doc| {
-                    let cols = view.map_or(l.cols, crate::viewport::Viewport::visible_cols);
-                    let content = cols
-                        .saturating_sub(self.window_gutter_width(l.window_id, doc))
-                        .max(1);
-                    super::resolve_wrap_params(
-                        doc,
-                        self.split_tree
-                            .get_window(l.window_id)
-                            .and_then(|window| window.options.wrap.as_ref()),
-                        content,
-                        self.state.settings.soft_wrap(),
-                        self.state.settings.wrap_width(),
-                    )
+                let wrap_supported = doc.is_some_and(|doc| {
+                    doc.projection() == crate::document::runtime::TextProjectionPolicy::PlainText
                 });
-                let eol_rows = doc.filter(|_| wrap.is_some()).map_or_else(Vec::new, |doc| {
-                    doc.annotations.trailing_adornment_lines(
-                        self.state.settings.lsp().virtual_text,
-                        |byte| {
-                            doc.buffer()
-                                .line_index
-                                .get_line_at(doc.buffer().byte_to_char(byte))
-                        },
-                    )
-                });
-                let gutter = doc.map_or(0, |doc| self.window_gutter_width(l.window_id, doc));
+                let trailing = |include_lsp: bool| -> Vec<usize> {
+                    doc.filter(|_| wrap_supported).map_or_else(Vec::new, |doc| {
+                        doc.annotations
+                            .trailing_adornment_lines(include_lsp, |byte| {
+                                doc.buffer()
+                                    .line_index
+                                    .get_line_at(doc.buffer().byte_to_char(byte))
+                            })
+                    })
+                };
                 let visible_cols = view.map_or(l.cols, crate::viewport::Viewport::visible_cols);
-                let tab_width = doc.map_or(4, |doc| doc.options().tab_width());
                 let leading: Vec<_> = doc.map_or_else(Vec::new, |doc| {
                     doc.annotations
                         .inline_adornments(None, None, 0..doc.buffer().byte_len().saturating_add(1))
@@ -459,15 +444,12 @@ impl<T: TerminalBackend> Editor<T> {
                     visible_rows,
                     cursor,
                     top_visual,
-                    wrap,
-                    eol_rows: eol_rows.into(),
-                    gutter,
+                    wrap_supported,
+                    eol_rows: trailing(true).into(),
+                    non_lsp_eol_rows: trailing(false).into(),
                     visible_cols,
-                    tab_width,
                     leading: leading.into(),
-                    options: doc
-                        .zip(self.split_tree.get_window(l.window_id))
-                        .map_or_default(|(doc, window)| doc.options().with_window(&window.options)),
+                    options: window.map_or_default(|window| window.options.clone()),
                 }
             })
             .collect()
@@ -524,6 +506,9 @@ impl<T: TerminalBackend> Editor<T> {
             self.plugin_mutation_rounds = Some(self.plugin_mutation_rounds.unwrap_or(0) + 1);
             for envelope in envelopes {
                 let origin = envelope.origin;
+                if envelope.callback_start {
+                    self.close_plugin_undo_groups();
+                }
                 if let Some(gen) = origin {
                     if !self.plugin_host.is_generation_active(gen) {
                         if let PluginMutation::CreateBuffer { id, .. } = &envelope.mutation {
@@ -563,6 +548,7 @@ impl<T: TerminalBackend> Editor<T> {
             || matches!(
                 mutation,
                 PluginMutation::UndoBreak { .. }
+                    | PluginMutation::UndoJoin { .. }
                     | PluginMutation::Notify { .. }
                     | PluginMutation::NotifyTimed { .. }
                     | PluginMutation::Log { .. }
@@ -611,6 +597,8 @@ impl<T: TerminalBackend> Editor<T> {
             | PluginMutation::SplitWindow { .. } => self.apply_window_mutation(&mutation),
             PluginMutation::UndoBuffer { .. }
             | PluginMutation::UndoBreak { .. }
+            | PluginMutation::UndoJoin { .. }
+            | PluginMutation::UndoTree { .. }
             | PluginMutation::UndoGoto { .. } => self.apply_history_mutation(&mutation),
             PluginMutation::SaveBuffer { .. }
             | PluginMutation::SwitchToBuffer(_)
@@ -625,7 +613,8 @@ impl<T: TerminalBackend> Editor<T> {
             PluginMutation::MapKey { .. }
             | PluginMutation::UnmapKey { .. }
             | PluginMutation::MapKeyKind { .. }
-            | PluginMutation::UnmapKeyKind { .. } => {
+            | PluginMutation::UnmapKeyKind { .. }
+            | PluginMutation::FeedMappedKeys(_) => {
                 self.apply_keymap_mutation(mutation, origin);
             }
             PluginMutation::RegisterFiletype { .. } | PluginMutation::RegisterGrammar { .. } => {
@@ -663,7 +652,8 @@ impl<T: TerminalBackend> Editor<T> {
             PluginMutation::StartJob { .. }
             | PluginMutation::JobInput { .. }
             | PluginMutation::JobCloseStdin(_)
-            | PluginMutation::StopJob(_) => self.apply_job_mutation(mutation, origin),
+            | PluginMutation::StopJob(_)
+            | PluginMutation::Git { .. } => self.apply_job_mutation(mutation, origin),
         }
     }
 
@@ -770,9 +760,37 @@ impl<T: TerminalBackend> Editor<T> {
                     doc.checkpoint_edit_session();
                 }
             }
+            PluginMutation::UndoJoin { buf } => {
+                if let Some(doc) = self.document_manager.get_document_mut(buf) {
+                    doc.join_next_edit();
+                }
+            }
+            PluginMutation::UndoTree {
+                buf,
+                ref callback,
+                ref owner,
+            } => self.plugin_undo_tree(buf, callback, owner.as_deref()),
             PluginMutation::UndoGoto { buf, seq } => self.undo_goto_document(buf, seq),
             _ => self.report_misrouted(),
         }
+    }
+
+    fn plugin_undo_tree(
+        &mut self,
+        buf: DocumentId,
+        callback: &mlua::RegistryKey,
+        owner: Option<&str>,
+    ) {
+        let nodes = self
+            .document_manager
+            .get_document(buf)
+            .map(|doc| doc.history.undo_nodes().collect::<Vec<_>>())
+            .ok_or_else(|| format!("buffer {buf} is closed"));
+        self.call_plugins(|editor| {
+            editor
+                .plugin_host
+                .complete_undo_tree(callback, owner, nodes);
+        });
     }
 
     fn apply_buffer_change(&mut self, mutation: &PluginMutation) {
@@ -815,12 +833,16 @@ impl<T: TerminalBackend> Editor<T> {
                 self.plugin_set_selection(buf, regions);
             }
             PluginMutation::SetWindowOption { win, name, value } => {
-                if let Err(reason) =
-                    self.set_window_option(crate::split::window::WindowId::new(win), &name, &value)
-                {
+                if let Err(err) = self.set_option(
+                    &name,
+                    value.as_deref(),
+                    crate::command_line::settings::resolver::OptionScope::Window(
+                        crate::split::window::WindowId::new(win),
+                    ),
+                ) {
                     self.notify(
                         crate::notification::NotificationType::Warning,
-                        format!("window {win}: {reason}"),
+                        format!("window {win}: {}", err.message),
                     );
                 }
             }
@@ -911,8 +933,13 @@ impl<T: TerminalBackend> Editor<T> {
         origin: Option<PluginGeneration>,
     ) {
         match mutation {
-            PluginMutation::SaveBuffer { buf, force, path } => {
-                self.plugin_save_buffer(buf, force, path);
+            PluginMutation::SaveBuffer {
+                buf,
+                force,
+                path,
+                no_hooks,
+            } => {
+                self.plugin_save_buffer(buf, force, path, no_hooks);
             }
             PluginMutation::SwitchToBuffer(id) => self.plugin_switch_to_buffer(id),
             PluginMutation::OpenBuffer { id, path } => self.open_plugin_file(id, path),
@@ -1156,14 +1183,65 @@ impl<T: TerminalBackend> Editor<T> {
         origin: Option<PluginGeneration>,
     ) {
         match mutation {
-            PluginMutation::MapKey { mode, keys, action } => {
-                self.plugin_map_key(&mode, &keys, &action, origin);
+            PluginMutation::MapKey {
+                mode,
+                keys,
+                action,
+                buf,
+                nowait,
+            } => {
+                if let Some(context) = crate::keymap::KeyContext::from_mode(&mode) {
+                    self.register_plugin_map(context, buf, &keys, &action, origin, nowait);
+                }
             }
-            PluginMutation::UnmapKey { mode, keys } => self.plugin_unmap_key(&mode, &keys),
-            PluginMutation::MapKeyKind { kind, keys, action } => {
-                self.plugin_map_key_kind(&kind, &keys, &action, origin);
+            PluginMutation::UnmapKey {
+                mode,
+                keys,
+                buf,
+                owner,
+            } => {
+                if let Some(context) = crate::keymap::KeyContext::from_mode(&mode) {
+                    self.remove_plugin_map(context, buf, &keys, owner.or(origin));
+                }
             }
-            PluginMutation::UnmapKeyKind { kind, keys } => self.plugin_unmap_key_kind(&kind, &keys),
+            PluginMutation::MapKeyKind {
+                kind,
+                keys,
+                action,
+                nowait,
+            } => {
+                if let Some(kind) = self.buffer_kinds.id_by_name(&kind) {
+                    self.register_plugin_map(
+                        crate::keymap::KeyContext::Buffer(kind),
+                        None,
+                        &keys,
+                        &action,
+                        origin,
+                        nowait,
+                    );
+                }
+            }
+            PluginMutation::FeedMappedKeys(keys) => {
+                for key in keys {
+                    if let Err(error) = self.handle_key_press(key) {
+                        self.notify(
+                            crate::notification::NotificationType::Error,
+                            error.to_string(),
+                        );
+                        break;
+                    }
+                }
+            }
+            PluginMutation::UnmapKeyKind { kind, keys, owner } => {
+                if let Some(kind) = self.buffer_kinds.id_by_name(&kind) {
+                    self.remove_plugin_map(
+                        crate::keymap::KeyContext::Buffer(kind),
+                        None,
+                        &keys,
+                        owner.or(origin),
+                    );
+                }
+            }
             _ => self.report_misrouted(),
         }
     }
@@ -1361,9 +1439,15 @@ impl<T: TerminalBackend> Editor<T> {
         }
     }
 
-    fn plugin_save_buffer(&mut self, buf: DocumentId, force: bool, path: Option<String>) {
+    fn plugin_save_buffer(
+        &mut self,
+        buf: DocumentId,
+        force: bool,
+        path: Option<String>,
+        no_hooks: bool,
+    ) {
         if self.document_manager.get_document(buf).is_some() {
-            self.save_buffer(buf, path.map(std::path::PathBuf::from), force);
+            self.save_buffer_with_options(buf, path.map(std::path::PathBuf::from), force, no_hooks);
         } else {
             self.drop_plugin_write(buf, "save");
         }
@@ -1398,69 +1482,53 @@ impl<T: TerminalBackend> Editor<T> {
         }
     }
 
-    fn plugin_map_key(
+    fn register_plugin_map(
         &mut self,
-        mode: &str,
+        context: crate::keymap::KeyContext,
+        buf: Option<DocumentId>,
         keys: &str,
         action: &str,
         origin: Option<PluginGeneration>,
+        nowait: bool,
     ) {
-        let Some(ctx) = crate::keymap::KeyContext::from_mode(mode) else {
-            return;
-        };
-        if let (Some(key_seq), Ok(act)) = (
+        let (Some(keys), Ok(action)) = (
             crate::key::notation::parse_key_sequence(keys),
             action.parse::<crate::action::Action>(),
-        ) {
-            if let Some(gen) = origin {
-                self.keymap
-                    .register_with_owner(ctx, key_seq, act, gen.keymap_owner_token());
-            } else {
-                self.keymap.register_sequence(ctx, key_seq, act);
-            }
-        }
-    }
-
-    fn plugin_unmap_key(&mut self, mode: &str, keys: &str) {
-        let Some(ctx) = crate::keymap::KeyContext::from_mode(mode) else {
+        ) else {
             return;
         };
-        if let Some(key_seq) = crate::key::notation::parse_key_sequence(keys) {
-            self.keymap.unregister_sequence(ctx, &key_seq);
-        }
+        let map = if let Some(buf) = buf {
+            if self.document_manager.get_document(buf).is_none() {
+                return;
+            }
+            self.buffer_keymaps.entry(buf).or_default()
+        } else {
+            &mut self.keymap
+        };
+        let owner = origin.map_or(
+            crate::keymap::KeyBindingToken::USER,
+            PluginGeneration::keymap_owner_token,
+        );
+        map.register_mapping(context, keys, action, owner, nowait);
     }
 
-    fn plugin_map_key_kind(
+    fn remove_plugin_map(
         &mut self,
-        kind: &str,
+        context: crate::keymap::KeyContext,
+        buf: Option<DocumentId>,
         keys: &str,
-        action: &str,
         origin: Option<PluginGeneration>,
     ) {
-        let Some(kind_id) = self.buffer_kinds.id_by_name(kind) else {
-            return;
+        let map = match buf {
+            Some(buf) => self.buffer_keymaps.get_mut(&buf),
+            None => Some(&mut self.keymap),
         };
-        if let (Some(key_seq), Ok(action)) = (
-            crate::key::notation::parse_key_sequence(keys),
-            action.parse::<crate::action::Action>(),
-        ) {
-            let ctx = crate::keymap::KeyContext::Buffer(kind_id);
-            if let Some(gen) = origin {
-                self.keymap
-                    .register_with_owner(ctx, key_seq, action, gen.keymap_owner_token());
-            } else {
-                self.keymap.register_sequence(ctx, key_seq, action);
-            }
-        }
-    }
-
-    fn plugin_unmap_key_kind(&mut self, kind: &str, keys: &str) {
-        let Some(kind_id) = self.buffer_kinds.id_by_name(kind) else {
-            return;
-        };
-        if let Some(key_seq) = crate::key::notation::parse_key_sequence(keys) {
-            self.keymap
-                .unregister_sequence(crate::keymap::KeyContext::Buffer(kind_id), &key_seq);
+        if let (Some(map), Some(keys)) = (map, crate::key::notation::parse_key_sequence(keys)) {
+            let owner = origin.map_or(
+                crate::keymap::KeyBindingToken::USER,
+                PluginGeneration::keymap_owner_token,
+            );
+            map.unregister_mapping(context, &keys, owner);
         }
     }
 

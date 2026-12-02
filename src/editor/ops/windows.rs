@@ -407,35 +407,6 @@ impl<T: TerminalBackend> Editor<T> {
         Ok(())
     }
 
-    #[cfg(feature = "plugins")]
-    pub(in crate::editor) fn set_window_option(
-        &mut self,
-        id: WindowId,
-        name: &str,
-        value: &str,
-    ) -> Result<(), String> {
-        let resolver = crate::command_line::settings::resolver::SettingsResolver::new(
-            crate::document::definitions::create_document_settings_registry(),
-            crate::state::definitions::create_settings_registry(),
-        );
-        let mut scratch = crate::document::definitions::DocumentOptions::default();
-        let mut global = crate::state::UserSettings::new();
-        resolver
-            .set(name, Some(value), &mut scratch, &mut global)
-            .map_err(|error| error.message)?;
-        let window = self
-            .split_tree
-            .get_window_mut(id)
-            .ok_or_else(|| format!("window {id} is closed"))?;
-        match name {
-            "number" => window.options.number = Some(scratch.show_line_numbers()),
-            "wrap" => window.options.wrap = scratch.wrap().cloned(),
-            other => return Err(format!("option \"{other}\" is not window-local")),
-        }
-        self.request_full_redraw();
-        Ok(())
-    }
-
     pub(crate) fn equalize_windows(&mut self) {
         let proportional = self.state.settings.equalize_proportional();
         self.split_tree.equalize(proportional);

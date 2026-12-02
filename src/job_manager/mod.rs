@@ -89,6 +89,8 @@ pub trait JobTarget: LspTarget {
         listing: jobs::explorer::DirectoryListing,
     );
     fn apply_git(&mut self, id: usize, token: Option<AsyncToken>, result: jobs::git::GitResult);
+    #[cfg(feature = "plugins")]
+    fn apply_plugin_git(&mut self, id: usize, result: jobs::git::PluginGitResult);
     fn apply_git_gutter(
         &mut self,
         id: usize,

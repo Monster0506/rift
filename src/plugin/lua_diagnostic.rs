@@ -287,13 +287,15 @@ fn collect(state: &LuaSharedState, buf: u64, query: &Query) -> LuaResult<Vec<Ent
         .filter(|view| &*view.kind == KIND)
         .map(|view| plugin_entry(&snap.buffer, view))
         .collect();
-    let uri = snap.meta.file_path.as_deref().map(|path| {
-        format!(
-            "file:///{}",
-            path.replace('\\', "/").trim_start_matches('/')
-        )
+    #[cfg(feature = "lsp")]
+    let published = snap.meta.file_path.as_deref().and_then(|path| {
+        let uri = crate::lsp::protocol::path_to_uri(std::path::Path::new(path));
+        state
+            .lsp_diagnostics
+            .get(&crate::lsp::protocol::normalize_uri(&uri))
     });
-    if let Some(published) = uri.and_then(|uri| state.lsp_diagnostics.get(&uri)) {
+    #[cfg(feature = "lsp")]
+    if let Some(published) = published {
         entries.extend(published.iter().map(|(line, col, level, message)| {
             let at = (i64::from(*line) + 1, i64::from(*col));
             Entry {

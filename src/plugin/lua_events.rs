@@ -416,6 +416,67 @@ pub(super) fn handler_removed(lua: &Lua, event: &str) {
     }
 }
 
+#[derive(Default)]
+struct DecisionReply {
+    decision: SaveDecision,
+    path: Option<String>,
+}
+
+struct ActiveDecision {
+    event: LuaTable,
+    reply: DecisionReply,
+}
+
+impl DecisionReply {
+    fn into_decision(self) -> SaveDecision {
+        let Some(path) = self.path else {
+            return self.decision;
+        };
+        let hold = match self.decision {
+            SaveDecision::Proceed => None,
+            SaveDecision::Hold(hold) => Some(hold),
+            decision => return decision,
+        };
+        SaveDecision::Redirect {
+            path: path.into(),
+            hold,
+        }
+    }
+
+    fn apply(&mut self, reply: Self) {
+        if !matches!(reply.decision, SaveDecision::Proceed) {
+            self.decision = reply.decision;
+        }
+        if reply.path.is_some() {
+            self.path = reply.path;
+        }
+    }
+}
+
+fn set_save_path(value: LuaValue, requested: &RefCell<Option<ActiveDecision>>) -> LuaResult<()> {
+    let mut requested = requested.borrow_mut();
+    let Some(ActiveDecision { event, reply }) = requested.as_mut() else {
+        return Err(LuaError::RuntimeError(
+            "BufSavePre.set_path can only be called from its handler".into(),
+        ));
+    };
+    let LuaValue::String(value) = value else {
+        return Err(LuaError::RuntimeError(
+            "BufSavePre.set_path expects a path string".into(),
+        ));
+    };
+    let path = value.to_str()?;
+    if path.is_empty() || path.contains('\0') {
+        return Err(LuaError::RuntimeError(
+            "BufSavePre.set_path expects a non-empty path without NUL bytes".into(),
+        ));
+    }
+    let path = path.to_string();
+    event.raw_set("path", value)?;
+    reply.path = Some(path);
+    Ok(())
+}
+
 impl LuaHost {
     pub(in crate::plugin) fn has_handlers(&self, name: &str) -> bool {
         self.lua
@@ -437,9 +498,9 @@ impl LuaHost {
         if let EventPayload::BufSavePre { buf, .. } = event {
             self.revoke_save_hold(*buf);
         }
-        let mut decision = SaveDecision::Proceed;
-        let errors = self.dispatch_event_impl(event, Some(&mut decision));
-        (errors, decision)
+        let mut reply = DecisionReply::default();
+        let errors = self.dispatch_event_impl(event, Some(&mut reply));
+        (errors, reply.into_decision())
     }
 
     pub(in crate::plugin) fn release_save_holds(&self, event: &EventPayload) {
@@ -476,7 +537,7 @@ impl LuaHost {
     fn dispatch_event_impl(
         &self,
         event: &EventPayload,
-        mut decision: Option<&mut SaveDecision>,
+        mut decision: Option<&mut DecisionReply>,
     ) -> Vec<String> {
         let name = event.name();
         let Ok(handlers) = self.lua.globals().get::<LuaTable>("_rift_handlers") else {
@@ -547,43 +608,55 @@ impl LuaHost {
         slot: i64,
         plugin: Option<&str>,
         callback: &LuaFunction,
-        prior: &mut SaveDecision,
+        prior: &mut DecisionReply,
     ) -> LuaResult<()> {
         let holdable = match event {
             EventPayload::BufSavePre { buf, .. } => Some(*buf),
             _ => None,
         };
-        let can_hold = match prior {
-            SaveDecision::Proceed => true,
-            SaveDecision::Hold(hold) => !hold.is_held(),
-            SaveDecision::Cancel(_) => false,
-        };
+        let cancelled = matches!(prior.decision, SaveDecision::Cancel(_));
+        let can_hold =
+            !cancelled && !matches!(&prior.decision, SaveDecision::Hold(hold) if hold.is_held());
         let ev = event.to_lua_table(&self.lua)?;
-        ev.set("cancelled", matches!(prior, SaveDecision::Cancel(_)))?;
-        let requested = Rc::new(RefCell::new(Some(SaveDecision::Proceed)));
+        if let Some(path) = prior.path.as_deref() {
+            ev.set("path", path)?;
+        }
+        ev.set("cancelled", cancelled)?;
+        let requested = Rc::new(RefCell::new(None));
         let cancel = Rc::clone(&requested);
-        let cancelled_ev = ev.clone();
         ev.set(
             "cancel",
             self.lua.create_function(move |_, reason: Option<String>| {
                 let mut cancel = cancel.borrow_mut();
-                if matches!(*cancel, None | Some(SaveDecision::Cancel(_))) {
+                let Some(ActiveDecision { event, reply }) = cancel.as_mut() else {
+                    return Ok(false);
+                };
+                if matches!(reply.decision, SaveDecision::Cancel(_)) {
                     return Ok(false);
                 }
-                *cancel = Some(SaveDecision::Cancel(reason));
-                cancelled_ev.set("cancelled", true)?;
+                reply.decision = SaveDecision::Cancel(reason);
+                event.raw_set("cancelled", true)?;
                 Ok(true)
             })?,
         )?;
         if let Some(buf) = holdable {
+            let path = Rc::clone(&requested);
+            ev.set(
+                "set_path",
+                self.lua
+                    .create_function(move |_, value| set_save_path(value, &path))?,
+            )?;
             let hold = Rc::clone(&requested);
             let shared = Rc::clone(&self.shared);
             let owner = plugin.map(str::to_owned);
             ev.set(
                 "hold",
                 self.lua.create_function(move |lua, ()| {
-                    let mut decision = hold.borrow_mut();
-                    if !can_hold || !matches!(*decision, Some(SaveDecision::Proceed)) {
+                    let mut requested = hold.borrow_mut();
+                    let Some(ActiveDecision { reply, .. }) = requested.as_mut() else {
+                        return Ok(None);
+                    };
+                    if !can_hold || !matches!(reply.decision, SaveDecision::Proceed) {
                         return Ok(None);
                     }
                     let slots: LuaTable = lua.globals().get("_rift_slot_events")?;
@@ -609,18 +682,22 @@ impl LuaHost {
                         .borrow_mut()
                         .save_holds
                         .insert(buf, (owner.clone(), request));
-                    *decision = Some(SaveDecision::Hold(hold));
+                    reply.decision = SaveDecision::Hold(hold);
                     Ok(Some(resume))
                 })?,
             )?;
         }
+        *requested.borrow_mut() = Some(ActiveDecision {
+            event: ev.clone(),
+            reply: DecisionReply::default(),
+        });
 
         let result = self.call_plugin(plugin, Self::AUTO_DISPATCH_BUDGET, || {
             callback.call::<()>(ev)
         });
-        let requested = requested.borrow_mut().take().unwrap_or_default();
-        if result.is_ok() && !matches!(requested, SaveDecision::Proceed) {
-            *prior = requested;
+        let reply = requested.borrow_mut().take();
+        if let (Ok(()), Some(active)) = (&result, reply) {
+            prior.apply(active.reply);
         }
         result
     }

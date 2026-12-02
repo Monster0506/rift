@@ -21,7 +21,6 @@ use std::sync::Arc;
 static NEXT_JOB_ID: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) const SYNC_EVENT_BUDGET: std::time::Duration = std::time::Duration::from_millis(50);
-pub(crate) const HOLD_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(3000);
 
 /// Parse a `{ fg, bg, bold, italic, underline, strike, reverse }` style subtable.
 fn parse_style(st: &LuaTable) -> LuaResult<crate::annotations::presentation::StyleOverride> {
@@ -168,6 +167,7 @@ const fn anchor_view(anchor: &crate::plugin::AnnotationAnchorSpec) -> (&'static 
 struct MutationLog {
     origin: Option<crate::plugin::PluginGeneration>,
     items: Vec<(Option<crate::plugin::PluginGeneration>, PluginMutation)>,
+    callback_starts: Vec<usize>,
 }
 
 impl MutationLog {
@@ -179,8 +179,33 @@ impl MutationLog {
         self.items.is_empty()
     }
 
+    fn mark_callback(&mut self, queued_before: usize) {
+        if self.items.len() > queued_before {
+            self.callback_starts.push(queued_before);
+        }
+    }
+
+    #[cfg(test)]
     fn take(&mut self) -> Vec<(Option<crate::plugin::PluginGeneration>, PluginMutation)> {
+        self.callback_starts.clear();
         std::mem::take(&mut self.items)
+    }
+
+    fn take_with_starts(
+        &mut self,
+    ) -> Vec<(
+        Option<crate::plugin::PluginGeneration>,
+        PluginMutation,
+        bool,
+    )> {
+        let starts = std::mem::take(&mut self.callback_starts);
+        std::mem::take(&mut self.items)
+            .into_iter()
+            .enumerate()
+            .map(|(index, (origin, mutation))| {
+                (origin, mutation, starts.binary_search(&index).is_ok())
+            })
+            .collect()
     }
 }
 
@@ -817,8 +842,8 @@ function _rift_plugin_info(name)
     end
     local keys = {}
     if _rift_plugin_keymaps[name] then
-        for _, k in ipairs(_rift_plugin_keymaps[name]) do
-            keys[#keys+1] = {mode=k.mode, keys=k.keys}
+        for _, k in pairs(_rift_plugin_keymaps[name]) do
+            keys[#keys+1] = {mode=k.mode, keys=k.keys, kind=k.kind, buf=k.buf_id}
         end
     end
     local jobs = 0
@@ -851,12 +876,7 @@ function _rift_plugin_unload(name)
         end
     end
     for _, action_id in ipairs(to_remove) do _rift_actions[action_id] = nil end
-    if _rift_plugin_keymaps[name] then
-        for _, k in ipairs(_rift_plugin_keymaps[name]) do
-            rift.map.del(k.mode, k.keys)
-        end
-        _rift_plugin_keymaps[name] = nil
-    end
+    _rift_unload_maps(name)
     for _, registry in ipairs({
         _rift_action_handlers, _rift_enter_handlers, _rift_leave_handlers,
         _rift_buffer_kinds, _rift_annotation_kinds, _rift_annotation_bindings
@@ -1008,6 +1028,7 @@ impl LuaHost {
         Self::register_annotations(&lua, &api, &shared)?;
         Self::register_registries(&lua)?;
         Self::register_jobs(&lua, &api, &shared)?;
+        Self::register_git(&lua, &api, &shared)?;
         Self::register_buffers(&lua, &api, &shared)?;
         editor_api::register_mode(&lua, &api, &shared)?;
         core_api::register(&lua, &api, &shared)?;
@@ -1131,6 +1152,7 @@ impl LuaHost {
             "_rift_unload_owned",
             lua.create_function(move |lua, owner: String| {
                 Self::stop_plugin_jobs(lua, &sh, &owner)?;
+                Self::clear_git_callbacks(lua, &owner)?;
                 plugin_options_api::remove_owner(&sh, &owner);
                 #[cfg(feature = "lsp")]
                 Self::drop_plugin_lsp(lua, &sh, &owner)?;
@@ -1400,7 +1422,15 @@ impl LuaHost {
     ) -> LuaResult<T> {
         let deadline = std::time::Instant::now() + budget;
         let prev = self.hook_deadline.borrow_mut().replace(deadline);
+        let outermost = prev.is_none();
+        let queued_before = self.shared.borrow().mutations.items.len();
         let result = f();
+        if outermost {
+            self.shared
+                .borrow_mut()
+                .mutations
+                .mark_callback(queued_before);
+        }
         *self.hook_deadline.borrow_mut() = prev;
         result
     }
@@ -1471,6 +1501,7 @@ impl LuaHost {
         };
         if disabled {
             let _ = Self::stop_plugin_jobs(&self.lua, &self.shared, plugin);
+            let _ = Self::clear_git_callbacks(&self.lua, plugin);
         }
     }
 
@@ -1826,12 +1857,67 @@ impl LuaHost {
         let Ok(ctx) = self.action_context() else {
             return false;
         };
-        if let Err(e) = self.call_plugin(plugin.as_deref(), Self::USER_CALL_BUDGET, || {
-            handler.call::<()>(ctx)
-        }) {
+        let result = self.call_plugin(plugin.as_deref(), Self::USER_CALL_BUDGET, || {
+            ctx.set("keys", entry.get::<Option<String>>("keys")?)?;
+            if !entry.get::<Option<bool>>("expr")?.unwrap_or(false) {
+                return handler.call::<()>(ctx);
+            }
+            let value = handler.call::<LuaValue>(ctx)?;
+            let keys = match value {
+                LuaValue::Nil => return Ok(()),
+                LuaValue::String(keys) => keys,
+                _ => {
+                    return Err(LuaError::RuntimeError(
+                        "map expression must return a key sequence or nil".into(),
+                    ))
+                }
+            };
+            let keys = keys.to_str()?;
+            if !keys.is_empty() {
+                let sequence =
+                    crate::key::notation::parse_key_sequence(&keys).ok_or_else(|| {
+                        LuaError::RuntimeError(format!(
+                            "map expression returned invalid keys: {keys}"
+                        ))
+                    })?;
+                self.shared
+                    .borrow_mut()
+                    .mutations
+                    .push(PluginMutation::FeedMappedKeys(sequence));
+            }
+            Ok(())
+        });
+        if let Err(e) = result {
             self.report_error(plugin.as_deref(), id, &e);
         }
         true
+    }
+
+    pub(super) fn complete_undo_tree(
+        &self,
+        callback: &mlua::RegistryKey,
+        owner: Option<&str>,
+        result: Result<Vec<crate::history::UndoNode>, String>,
+    ) {
+        let outcome = self.call_plugin(owner, Self::AUTO_DISPATCH_BUDGET, || {
+            let callback: LuaFunction = self.lua.registry_value(callback)?;
+            match result {
+                Ok(nodes) => callback.call::<()>((
+                    LuaValue::Nil,
+                    handles_api::undo_tree_table(&self.lua, &nodes)?,
+                )),
+                Err(error) => callback.call::<()>((error, LuaValue::Nil)),
+            }
+        });
+        if let Err(error) = outcome {
+            self.report_error(owner, "b:undo_tree", &error);
+        }
+    }
+
+    pub(super) fn forget_buffer_maps(&self, buf: DocumentId) {
+        if let Err(error) = actions_api::forget_buffer_maps(&self.lua, buf.get()) {
+            self.report_error(None, "rift.map", &error);
+        }
     }
 
     #[cfg(test)]
@@ -1918,6 +2004,17 @@ impl LuaHost {
     }
 
     #[must_use]
+    pub(super) fn drain_envelope_items(
+        &self,
+    ) -> Vec<(
+        Option<crate::plugin::PluginGeneration>,
+        PluginMutation,
+        bool,
+    )> {
+        self.shared.borrow_mut().mutations.take_with_starts()
+    }
+
+    #[cfg(test)]
     pub(super) fn drain_tagged_mutations(
         &self,
     ) -> Vec<(Option<crate::plugin::PluginGeneration>, PluginMutation)> {
@@ -1992,6 +2089,9 @@ pub(super) mod plugins_api;
 
 #[path = "lua_jobs.rs"]
 mod jobs_api;
+
+#[path = "lua_git.rs"]
+mod git_api;
 
 #[cfg(test)]
 #[path = "lua_jobs_tests.rs"]

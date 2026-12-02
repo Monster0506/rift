@@ -10,15 +10,35 @@ use std::process::{Command, Stdio};
 /// Render `hunk` as a standalone unified-diff patch for `path`, suitable for `git apply`. A hunk never changes a file's path (renames are a whole-file operation elsewhere), so `path` is used verbatim on both sides. `is_new_file` selects the header `git apply --cached` needs to create a brand-new index entry for.
 #[must_use]
 fn render_patch(path: &str, hunk: &Hunk, is_new_file: bool) -> String {
+    render_file_patch(path, hunk, is_new_file.then_some("100644"), None)
+}
+
+fn render_file_patch(
+    path: &str,
+    hunk: &Hunk,
+    create: Option<&str>,
+    delete: Option<&str>,
+) -> String {
+    let old = patch_path('a', path);
+    let new = patch_path('b', path);
     let mut out = String::new();
-    let _ = writeln!(out, "diff --git a/{path} b/{path}");
-    if is_new_file {
-        out.push_str("new file mode 100644\n");
-        out.push_str("--- /dev/null\n");
-    } else {
-        let _ = writeln!(out, "--- a/{path}");
+    let _ = writeln!(out, "diff --git {old} {new}");
+    if let Some(mode) = create {
+        let _ = writeln!(out, "new file mode {mode}");
     }
-    let _ = writeln!(out, "+++ b/{path}");
+    if let Some(mode) = delete {
+        let _ = writeln!(out, "deleted file mode {mode}");
+    }
+    let _ = writeln!(
+        out,
+        "--- {}",
+        if create.is_some() { "/dev/null" } else { &old }
+    );
+    let _ = writeln!(
+        out,
+        "+++ {}",
+        if delete.is_some() { "/dev/null" } else { &new }
+    );
     let _ = writeln!(
         out,
         "@@ -{},{} +{},{} @@{}",
@@ -41,8 +61,53 @@ fn render_patch(path: &str, hunk: &Hunk, is_new_file: bool) -> String {
         out.push(marker);
         out.push_str(&line.content);
         out.push('\n');
+        if line.no_newline {
+            out.push_str("\\ No newline at end of file\n");
+        }
     }
     out
+}
+
+fn patch_path(prefix: char, path: &str) -> String {
+    if !path.contains([' ', '\\', '"']) && !path.bytes().any(|byte| byte.is_ascii_control()) {
+        return format!("{prefix}/{path}");
+    }
+    let mut quoted = format!("\"{prefix}/");
+    for ch in path.chars() {
+        match ch {
+            '\\' | '"' => {
+                quoted.push('\\');
+                quoted.push(ch);
+            }
+            ch if ch.is_ascii_control() => {
+                let _ = write!(quoted, "\\{:03o}", u32::from(ch));
+            }
+            ch => quoted.push(ch),
+        }
+    }
+    quoted.push('"');
+    quoted
+}
+
+#[cfg(feature = "plugins")]
+pub(crate) fn apply_file_hunk(
+    repo_root: &Path,
+    path: &str,
+    hunk: &Hunk,
+    create: Option<&str>,
+    delete: Option<&str>,
+    cached: bool,
+) -> Result<(), RiftError> {
+    let args: &[_] = if cached {
+        &["--cached", "--unidiff-zero"]
+    } else {
+        &["--unidiff-zero"]
+    };
+    apply_patch(
+        repo_root,
+        &render_file_patch(path, hunk, create, delete),
+        args,
+    )
 }
 
 /// Run `git apply <extra_args>` in `repo_root`, piping `patch` over stdin. (`--no-ext-diff` is a `git diff` flag; `git apply` has no such option; it always applies the literal patch text it's given.)

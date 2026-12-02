@@ -12,6 +12,44 @@ pub(crate) mod query;
 pub(crate) mod rebase;
 pub(crate) mod status;
 
+fn decoded_path(path: &str) -> std::borrow::Cow<'_, str> {
+    let Some(quoted) = path
+        .strip_prefix('"')
+        .and_then(|path| path.strip_suffix('"'))
+    else {
+        return path.into();
+    };
+    let mut bytes = quoted.bytes();
+    let mut decoded = Vec::with_capacity(quoted.len());
+    while let Some(byte) = bytes.next() {
+        let byte = if byte == b'\\' {
+            match bytes.next() {
+                Some(b'a') => 7,
+                Some(b'b') => 8,
+                Some(b't') => b'\t',
+                Some(b'n') => b'\n',
+                Some(b'v') => 11,
+                Some(b'f') => 12,
+                Some(b'r') => b'\r',
+                Some(byte @ (b'\\' | b'"')) => byte,
+                Some(first @ b'0'..=b'3') => {
+                    let (Some(second @ b'0'..=b'7'), Some(third @ b'0'..=b'7')) =
+                        (bytes.next(), bytes.next())
+                    else {
+                        return path.into();
+                    };
+                    (first - b'0') * 64 + (second - b'0') * 8 + (third - b'0')
+                }
+                _ => return path.into(),
+            }
+        } else {
+            byte
+        };
+        decoded.push(byte);
+    }
+    String::from_utf8_lossy(&decoded).into_owned().into()
+}
+
 /// Captured result of running a `git` subprocess: exit status plus stdout/stderr.
 #[derive(Debug, Clone)]
 pub(crate) struct GitOutput {

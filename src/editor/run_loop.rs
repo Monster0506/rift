@@ -264,7 +264,7 @@ impl<T: TerminalBackend> Editor<T> {
         Ok(())
     }
 
-    fn handle_key_press(&mut self, key_press: Key) -> Result<bool, RiftError> {
+    pub(super) fn handle_key_press(&mut self, key_press: Key) -> Result<bool, RiftError> {
         // Update debug info
         self.state.update_keypress(key_press);
 
@@ -656,6 +656,14 @@ impl<T: TerminalBackend> Editor<T> {
         context: crate::keymap::KeyContext,
         keys: &[crate::key::Key],
     ) -> crate::keymap::trie::MatchResult<'a> {
+        #[cfg(feature = "plugins")]
+        if let Some(map) = self.buffer_keymaps.get(&self.active_document_id()) {
+            let local =
+                map.lookup_with_parent(context, keys, |ctx| self.resolve_parent_key_context(ctx));
+            if local != crate::keymap::trie::MatchResult::None {
+                return local;
+            }
+        }
         self.keymap
             .lookup_with_parent(context, keys, |ctx| self.resolve_parent_key_context(ctx))
     }

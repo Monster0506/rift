@@ -1,4 +1,4 @@
-use super::{buf_or_current, lua_int, opts_target, LuaSharedState};
+use super::{lua_int, opts_target, LuaSharedState};
 use crate::document::DocumentId;
 use crate::plugin::lua_value::lua_index;
 use crate::plugin::PluginMutation;
@@ -466,8 +466,8 @@ pub(super) fn register(lua: &Lua, api: &LuaTable, shared: &Shared) -> LuaResult<
 
     {
         let sh = Rc::clone(shared);
-        let f = lua.create_function(move |_, buf: Option<super::handles_api::BufArg>| {
-            let buf = buf_or_current(&sh, buf.map(|b| b.0))?;
+        let f = lua.create_function(move |_, opts: Option<LuaTable>| {
+            let buf = opts_target(&sh, opts.as_ref())?;
             Ok(sh
                 .borrow()
                 .syntax
@@ -479,8 +479,8 @@ pub(super) fn register(lua: &Lua, api: &LuaTable, shared: &Shared) -> LuaResult<
 
     {
         let sh = Rc::clone(shared);
-        let f = lua.create_function(move |_, buf: Option<super::handles_api::BufArg>| {
-            let buf = buf_or_current(&sh, buf.map(|b| b.0))?;
+        let f = lua.create_function(move |_, opts: Option<LuaTable>| {
+            let buf = opts_target(&sh, opts.as_ref())?;
             Ok(sh
                 .borrow()
                 .syntax
@@ -492,8 +492,8 @@ pub(super) fn register(lua: &Lua, api: &LuaTable, shared: &Shared) -> LuaResult<
 
     {
         let sh = Rc::clone(shared);
-        let f = lua.create_function(move |_, buf: Option<super::handles_api::BufArg>| {
-            let buf = buf_or_current(&sh, buf.map(|b| b.0))?;
+        let f = lua.create_function(move |_, opts: Option<LuaTable>| {
+            let buf = opts_target(&sh, opts.as_ref())?;
             Ok(trees_of(&sh, buf)
                 .unwrap_or_default()
                 .into_iter()
@@ -600,22 +600,21 @@ pub(super) fn register(lua: &Lua, api: &LuaTable, shared: &Shared) -> LuaResult<
 
     {
         let sh = Rc::clone(shared);
-        let f = lua.create_function(
-            move |_, (buf, lang): (Option<super::handles_api::BufArg>, Option<String>)| {
-                let buf = DocumentId::new(buf_or_current(&sh, buf.map(|b| b.0))?);
+        let f =
+            lua.create_function(move |_, (lang, opts): (Option<String>, Option<LuaTable>)| {
+                let buf = DocumentId::new(opts_target(&sh, opts.as_ref())?);
                 sh.borrow_mut()
                     .mutations
                     .push(PluginMutation::StartSyntax { buf, lang });
                 Ok(())
-            },
-        )?;
+            })?;
         ts.set("start", f)?;
     }
 
     {
         let sh = Rc::clone(shared);
-        let f = lua.create_function(move |_, buf: Option<super::handles_api::BufArg>| {
-            let buf = DocumentId::new(buf_or_current(&sh, buf.map(|b| b.0))?);
+        let f = lua.create_function(move |_, opts: Option<LuaTable>| {
+            let buf = DocumentId::new(opts_target(&sh, opts.as_ref())?);
             sh.borrow_mut()
                 .mutations
                 .push(PluginMutation::StopSyntax { buf });
@@ -627,13 +626,8 @@ pub(super) fn register(lua: &Lua, api: &LuaTable, shared: &Shared) -> LuaResult<
     {
         let sh = Rc::clone(shared);
         let f = lua.create_function(
-            move |lua,
-                  (row, col, buf): (
-                Option<i64>,
-                Option<i64>,
-                Option<super::handles_api::BufArg>,
-            )| {
-                let buf = buf_or_current(&sh, buf.map(|b| b.0))?;
+            move |lua, (row, col, opts): (Option<i64>, Option<i64>, Option<LuaTable>)| {
+                let buf = opts_target(&sh, opts.as_ref())?;
                 let out = lua.create_table()?;
                 let Some(trees) = trees_of(&sh, buf) else {
                     return Ok(out);

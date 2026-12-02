@@ -75,6 +75,7 @@ pub(super) struct FileSaveRequest {
     pub(super) kind: BufferKindId,
     pub(super) destination: PathBuf,
     pub(super) quit: Option<WindowId>,
+    pub(super) run_hooks: bool,
     pub(super) detached_history: Option<Arc<UndoTree>>,
 }
 

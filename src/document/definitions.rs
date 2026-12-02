@@ -26,6 +26,26 @@ impl WrapMode {
             .max(1),
         }
     }
+
+    pub(crate) fn setting_value(mode: Option<&Self>) -> SettingValue {
+        let Some(Self::Expr(expr)) = mode else {
+            return SettingValue::Integer(0);
+        };
+        expr.trim()
+            .parse::<usize>()
+            .map_or_else(|_| SettingValue::Enum(expr.clone()), SettingValue::Integer)
+    }
+
+    pub(crate) fn from_setting(value: SettingValue) -> Result<Self, SettingError> {
+        match value {
+            SettingValue::Integer(0) => Ok(Self::Off),
+            SettingValue::Integer(n) => Ok(Self::Expr(n.to_string())),
+            SettingValue::Enum(expr) => Ok(Self::Expr(expr)),
+            _ => Err(SettingError::ValidationError(
+                "Expected integer or expression".to_string(),
+            )),
+        }
+    }
 }
 
 /// Document-specific options
@@ -116,16 +136,18 @@ impl DocumentOptions {
         self.wrap.as_ref()
     }
 
-    #[must_use]
-    pub(crate) fn with_window(&self, window: &crate::split::window::WindowOptions) -> Self {
-        let mut options = self.clone();
-        if let Some(number) = window.number {
-            options.show_line_numbers = number;
+    pub(crate) fn view_wrap_width(
+        &self,
+        window_wrap: Option<&WrapMode>,
+        content_width: usize,
+        global_soft_wrap: bool,
+        global_wrap_width: Option<usize>,
+    ) -> Option<usize> {
+        match window_wrap.or(self.wrap()) {
+            Some(WrapMode::Off) => None,
+            Some(mode) => Some(mode.resolve(content_width)),
+            None => global_soft_wrap.then(|| global_wrap_width.unwrap_or(content_width)),
         }
-        if let Some(wrap) = &window.wrap {
-            options.wrap = Some(wrap.clone());
-        }
-        options
     }
 }
 
@@ -214,30 +236,11 @@ fn set_line_ending(
 }
 
 fn get_wrap(options: &DocumentOptions) -> SettingValue {
-    let expr = match &options.wrap {
-        None | Some(WrapMode::Off) => return SettingValue::Integer(0),
-        Some(WrapMode::Expr(s)) => s,
-    };
-    expr.trim()
-        .parse::<usize>()
-        .map_or_else(|_| SettingValue::Enum(expr.clone()), SettingValue::Integer)
+    WrapMode::setting_value(options.wrap())
 }
 
 fn set_wrap(options: &mut DocumentOptions, value: &SettingValue) -> Result<(), SettingError> {
-    let expr = match value {
-        &SettingValue::Integer(0) => {
-            options.wrap = Some(WrapMode::Off);
-            return Ok(());
-        }
-        &SettingValue::Integer(n) => n.to_string(),
-        SettingValue::Enum(s) => s.clone(),
-        _ => {
-            return Err(SettingError::ValidationError(
-                "Expected integer or expression".to_string(),
-            ))
-        }
-    };
-    options.wrap = Some(WrapMode::Expr(expr));
+    options.wrap = Some(WrapMode::from_setting(value.clone())?);
     Ok(())
 }
 

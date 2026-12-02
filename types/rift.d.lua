@@ -99,6 +99,7 @@
 ---@class SaveOpts
 ---@field force? boolean
 ---@field path? string
+---@field no_hooks? boolean
 
 ---@class ReloadOpts
 ---@field force? boolean
@@ -397,6 +398,9 @@ function Timer:is_valid() end
 ---@field desc? string
 ---@field kind? string
 ---@field args? table
+---@field buf? Buf|integer
+---@field expr? boolean
+---@field nowait? boolean
 
 ---@class BufCreateOpts
 ---@field kind? string
@@ -480,6 +484,7 @@ function Timer:is_valid() end
 ---@field path? string
 ---@field hold fun(): (fun(): boolean)?
 ---@field cancel fun(): boolean
+---@field set_path fun(path: string)
 
 ---@class BufSavePostEvent: EventBase
 ---@field buf Buf
@@ -516,6 +521,7 @@ function Timer:is_valid() end
 ---@field old any
 ---@field new any
 ---@field buf? Buf
+---@field win? Win
 
 ---@class SelectionChangedEvent: EventBase
 ---@field buf Buf
@@ -659,21 +665,35 @@ function rift.mode.get() end
 ---@param callback? fun()
 function rift.mode.set(mode, callback) end
 
+---@class OptionTarget
+---@field scope? "global"|"buf"|"win"
+---@field buf? Buf|integer
+---@field win? Win|integer
+
+---@class OptionListOpts
+---@field scope? "global"|"buf"|"win"
+---@field prefix? string
+---@field owner? string
+
 ---@param name string
+---@param opts? OptionTarget
 ---@return OptValue?
-function rift.opt.get(name) end
+function rift.opt.get(name, opts) end
 ---@param name string
 ---@param value OptValue
-function rift.opt.set(name, value) end
+---@param opts? OptionTarget
+function rift.opt.set(name, value, opts) end
 ---@param name string
-function rift.opt.reset(name) end
+---@param opts? OptionTarget
+function rift.opt.reset(name, opts) end
+---@param opts? OptionListOpts
 ---@return table[]
-function rift.opt.list() end
+function rift.opt.list(opts) end
 ---@param name string
 ---@param spec table
 function rift.opt.define(name, spec) end
 ---@param name string
----@param fn fun(new: any, old: any)
+---@param fn fun(ev: OptionSetEvent)
 function rift.opt.on_change(name, fn) end
 
 ---@param name EventName
@@ -733,7 +753,7 @@ function rift.action.register(spec) end
 function rift.action.del(id) end
 ---@param modes string|string[]
 ---@param keys string
----@param rhs string|fun(ctx: table)
+---@param rhs string|fun(ctx: table): string?
 ---@param opts? MapOpts
 function rift.map.set(modes, keys, rhs, opts) end
 ---@param modes string|string[]
@@ -746,9 +766,13 @@ function rift.map.del(modes, keys, opts) end
 ---@field rhs string action id, or "function" for Lua callbacks
 ---@field desc? string
 ---@field owner string "default", "user" or a plugin name
+---@field buf? Buf
+---@field kind? string
+---@field expr? boolean
+---@field nowait? boolean
 
 ---@param mode? string
----@param opts? table
+---@param opts? {buf: (Buf|integer)?, kind: string?}
 ---@return MapRow[]
 function rift.map.list(mode, opts) end
 ---@param name string
@@ -862,6 +886,97 @@ function rift.schedule(fn) end
 ---@param ms integer
 ---@return F
 function rift.debounce(fn, ms) end
+
+---@class GitOpts
+---@field cwd? string
+---@field path? string
+---@field rev? string
+
+---@class GitBranch
+---@field oid? string
+---@field head? string
+---@field upstream? string
+---@field ahead integer
+---@field behind integer
+
+---@class GitStatusEntry
+---@field path string
+---@field orig_path? string
+---@field index_state string
+---@field worktree_state string
+---@field is_staged boolean
+---@field is_unstaged boolean
+---@field kind "ordinary"|"renamed_or_copied"|"unmerged"|"untracked"|"ignored"
+---@field score? string
+
+---@class GitStatus
+---@field branch GitBranch
+---@field entries GitStatusEntry[]
+---@field head_subject? string
+
+---@class GitCommit
+---@field sha string
+---@field short_sha string
+---@field author_name string
+---@field author_email string
+---@field author_time integer
+---@field subject string
+---@field body string
+---@field parents string[]
+
+---@class GitHunkLine
+---@field kind "context"|"addition"|"deletion"
+---@field content string
+---@field old_lineno? integer
+---@field new_lineno? integer
+
+---@class GitHunk
+---@field root string
+---@field path string
+---@field staged boolean
+---@field old_start integer
+---@field old_lines integer
+---@field new_start integer
+---@field new_lines integer
+---@field header string
+---@field lines GitHunkLine[]
+local GitHunk = {}
+---@param indices integer[] 1-based indices into `lines` naming changed lines
+---@return GitHunk
+function GitHunk:select(indices) end
+
+---@param path? string
+---@param cb fun(err: string?, root: string?)
+function rift.git.root(path, cb) end
+---@param opts? GitOpts
+---@param cb fun(err: string?, branch: GitBranch?)
+function rift.git.branch(opts, cb) end
+---@param opts? GitOpts|{ignored: boolean?}
+---@param cb fun(err: string?, status: GitStatus?)
+function rift.git.status(opts, cb) end
+---@param opts? GitOpts|{staged: boolean?, untracked: boolean?, context: integer?}
+---@param cb fun(err: string?, hunks: GitHunk[]?)
+function rift.git.hunks(opts, cb) end
+---@param hunk GitHunk an unstaged hunk
+---@param cb fun(err: string?, applied: boolean?)
+function rift.git.stage_hunk(hunk, cb) end
+---@param hunk GitHunk a staged hunk
+---@param cb fun(err: string?, applied: boolean?)
+function rift.git.unstage_hunk(hunk, cb) end
+---@param hunk GitHunk an unstaged hunk
+---@param cb fun(err: string?, applied: boolean?)
+function rift.git.discard_hunk(hunk, cb) end
+---@param row integer
+---@param opts? GitOpts
+---@param cb fun(err: string?, blame: table?)
+function rift.git.blame(row, opts, cb) end
+---@param opts? GitOpts|{limit: integer?}
+---@param cb fun(err: string?, commits: GitCommit[]?)
+function rift.git.log(opts, cb) end
+---@param args string[]
+---@param opts? GitOpts
+---@param cb fun(err: string?, result: table?)
+function rift.git.run(args, opts, cb) end
 ---@layer Lua
 ---@generic F: fun(...)
 ---@param fn F
@@ -1024,15 +1139,15 @@ function rift.treesitter.languages() end
 ---@param path string
 ---@return string?
 function rift.treesitter.language_for_path(path) end
----@param buf? Buf|integer
+---@param opts? { buf?: Buf|integer }
 ---@return string?
-function rift.treesitter.get_language(buf) end
----@param buf? Buf|integer
+function rift.treesitter.get_language(opts) end
+---@param opts? { buf?: Buf|integer }
 ---@return TSTree?
-function rift.treesitter.get_tree(buf) end
----@param buf? Buf|integer
+function rift.treesitter.get_tree(opts) end
+---@param opts? { buf?: Buf|integer }
 ---@return TSTree[]
-function rift.treesitter.get_trees(buf) end
+function rift.treesitter.get_trees(opts) end
 ---@param opts? { buf?: Buf|integer, row?: integer, col?: integer, named?: boolean, injections?: boolean }
 ---@return TSNode?
 function rift.treesitter.get_node(opts) end
@@ -1058,13 +1173,14 @@ function rift.treesitter.get_query_source(lang, kind) end
 function rift.treesitter.set_query(lang, kind, source) end
 ---@param row? integer
 ---@param col? integer
----@param buf? Buf|integer
+---@param opts? { buf?: Buf|integer }
 ---@return table[]
-function rift.treesitter.captures_at(row, col, buf) end
----@param buf? Buf|integer
-function rift.treesitter.start(buf) end
----@param buf? Buf|integer
-function rift.treesitter.stop(buf) end
+function rift.treesitter.captures_at(row, col, opts) end
+---@param lang? string
+---@param opts? { buf?: Buf|integer }
+function rift.treesitter.start(lang, opts) end
+---@param opts? { buf?: Buf|integer }
+function rift.treesitter.stop(opts) end
 
 ---@param opts table
 function rift.lsp.register(opts) end

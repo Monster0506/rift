@@ -454,6 +454,25 @@ impl<T: TerminalBackend> crate::job_manager::LspTarget for Editor<T> {}
 
 impl<T: TerminalBackend> JobTarget for Editor<T> {
     #[cfg(feature = "plugins")]
+    fn apply_plugin_git(
+        &mut self,
+        id: usize,
+        result: crate::job_manager::jobs::git::PluginGitResult,
+    ) {
+        self.job_manager
+            .update_job_state(&crate::job_manager::JobMessage::Finished(
+                id,
+                result.result.is_ok(),
+            ));
+        if result
+            .owner
+            .is_none_or(|owner| self.plugin_host.is_generation_active(owner))
+        {
+            self.call_plugins(|editor| editor.plugin_host.deliver_plugin_git(result));
+        }
+    }
+
+    #[cfg(feature = "plugins")]
     fn apply_plugin_job(
         &mut self,
         payload: crate::job_manager::jobs::plugin_process::PluginJobPayload,

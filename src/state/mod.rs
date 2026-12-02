@@ -121,6 +121,7 @@ pub(crate) struct UserSettings {
     theme: Option<String>,
     poll_timeout_ms: u64,
     cursor_hold_delay_ms: u64,
+    hold_timeout_ms: u64,
     editing: EditingSettings,
     syntax_colors: Option<crate::color::theme::SyntaxColors>,
     highlight_overrides: std::collections::BTreeMap<String, crate::layer::CellStyle>,
@@ -148,6 +149,7 @@ impl UserSettings {
             theme: None,
             poll_timeout_ms: 16,
             cursor_hold_delay_ms: 400,
+            hold_timeout_ms: 3000,
             editing: EditingSettings::default(),
             syntax_colors: None,
             highlight_overrides: std::collections::BTreeMap::new(),
@@ -226,6 +228,11 @@ impl UserSettings {
     #[must_use]
     pub(crate) const fn cursor_hold_delay_ms(&self) -> u64 {
         self.cursor_hold_delay_ms
+    }
+
+    #[must_use]
+    pub(crate) const fn hold_timeout_ms(&self) -> u64 {
+        self.hold_timeout_ms
     }
 
     #[must_use]

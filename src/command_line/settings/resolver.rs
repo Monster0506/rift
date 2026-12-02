@@ -11,6 +11,8 @@ pub(crate) enum OptionScope {
     Global,
     Local(crate::document::DocumentId),
     Resolve(crate::document::DocumentId),
+    #[cfg(feature = "plugins")]
+    Window(crate::split::window::WindowId),
 }
 
 pub(crate) struct SettingsResolver<L: 'static, G: 'static> {

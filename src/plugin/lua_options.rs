@@ -1,8 +1,12 @@
-use super::{events_api, opts_target, plugin_options_api, setting_value_to_lua, LuaSharedState};
+use super::{
+    events_api, opts_target, plugin_options_api, setting_value_to_lua, windows_api, LuaSharedState,
+};
+use crate::command_line::settings::descriptor::SettingInfo;
 use crate::command_line::settings::resolver::SettingsResolver;
 use crate::document::definitions::DocumentOptions;
 use crate::document::DocumentId;
 use crate::plugin::PluginMutation;
+use crate::split::window::WindowOption;
 use crate::state::UserSettings;
 use mlua::prelude::*;
 use std::cell::RefCell;
@@ -22,6 +26,37 @@ fn new_resolver() -> Resolver {
 
 pub(super) fn is_builtin(name: &str) -> bool {
     new_resolver().canonical_name(name).is_some()
+}
+
+pub(super) fn scalar_value(value: &LuaValue, api: &str, name: &str) -> LuaResult<String> {
+    match value {
+        LuaValue::Boolean(value) => Ok(value.to_string()),
+        LuaValue::Integer(value) => Ok(value.to_string()),
+        LuaValue::Number(value) => Ok(value.to_string()),
+        LuaValue::String(value) => Ok(value.to_str()?.to_string()),
+        _ => Err(LuaError::RuntimeError(format!(
+            "{api} '{name}': value must be a boolean, number or string"
+        ))),
+    }
+}
+
+fn window_target(shared: &Shared, opts: Option<&LuaTable>) -> LuaResult<Option<u64>> {
+    let Some(opts) = opts else {
+        return Ok(None);
+    };
+    let scope = opts.get::<Option<String>>("scope")?;
+    let win = opts.get::<Option<windows_api::WinArg>>("win")?;
+    match (scope.as_deref(), win) {
+        (Some("win") | None, Some(windows_api::WinArg(id))) => Ok(Some(id)),
+        (Some("win"), None) => Ok(Some(shared.borrow().focused_win_id)),
+        (Some("global" | "buf") | None, None) => Ok(None),
+        (Some("global" | "buf"), Some(_)) => Err(LuaError::RuntimeError(
+            "option target 'win' requires scope 'win'".into(),
+        )),
+        (Some(other), _) => Err(LuaError::RuntimeError(format!(
+            "unknown option scope \"{other}\""
+        ))),
+    }
 }
 
 fn set_builtin(
@@ -101,6 +136,22 @@ fn reset_builtin(
     )
 }
 
+fn setting_info_row(lua: &Lua, info: &SettingInfo, scope: &str) -> LuaResult<LuaTable> {
+    let row = lua.create_table()?;
+    row.set("name", info.name)?;
+    row.set("type", info.type_name)?;
+    row.set("default", setting_value_to_lua(lua, &info.default)?)?;
+    row.set("scope", scope)?;
+    row.set("desc", info.description)?;
+    if !info.choices.is_empty() {
+        row.set(
+            "choices",
+            lua.create_sequence_from(info.choices.iter().copied())?,
+        )?;
+    }
+    Ok(row)
+}
+
 fn list(
     lua: &Lua,
     sh: &Shared,
@@ -128,19 +179,18 @@ fn list(
     }
     let mut rows = plugin_options_api::rows(lua, sh)?;
     for (info, local) in resolver.describe(&DocumentOptions::default(), &UserSettings::new()) {
-        let row = lua.create_table()?;
-        row.set("name", info.name)?;
-        row.set("type", info.type_name)?;
-        row.set("default", setting_value_to_lua(lua, &info.default)?)?;
-        row.set("scope", if local { "buf" } else { "global" })?;
-        row.set("desc", info.description)?;
-        if !info.choices.is_empty() {
-            row.set(
-                "choices",
-                lua.create_sequence_from(info.choices.iter().copied())?,
-            )?;
+        let base_scope = if local { "buf" } else { "global" };
+        if scope.as_deref().is_none_or(|scope| scope == base_scope) {
+            rows.push((
+                info.name.to_owned(),
+                setting_info_row(lua, &info, base_scope)?,
+            ));
         }
-        rows.push((info.name.to_owned(), row));
+        if WindowOption::from_canonical(info.name).is_some()
+            && scope.as_deref().is_none_or(|scope| scope == "win")
+        {
+            rows.push((info.name.to_owned(), setting_info_row(lua, &info, "win")?));
+        }
     }
     rows.sort_by(|a, b| a.0.cmp(&b.0));
     let result = lua.create_table()?;
@@ -172,6 +222,9 @@ pub(super) fn register(lua: &Lua, api: &LuaTable, shared: &Shared) -> LuaResult<
         let sh = Rc::clone(shared);
         let resolver = Rc::clone(&resolver);
         let get = lua.create_function(move |lua, (name, opts): (String, Option<LuaTable>)| {
+            if let Some(id) = window_target(&sh, opts.as_ref())? {
+                return windows_api::get_option(lua, id, &name);
+            }
             if let Some(value) = plugin_options_api::get(lua, &sh, &name, opts.as_ref())? {
                 return Ok(value);
             }
@@ -185,20 +238,13 @@ pub(super) fn register(lua: &Lua, api: &LuaTable, shared: &Shared) -> LuaResult<
         let resolver = Rc::clone(&resolver);
         let set = lua.create_function(
             move |lua, (name, value, opts): (String, LuaValue, Option<LuaTable>)| {
+                if let Some(id) = window_target(&sh, opts.as_ref())? {
+                    return windows_api::set_option(lua, id, &name, Some(&value), "rift.opt.set");
+                }
                 if plugin_options_api::set(lua, &sh, &name, &value, opts.as_ref())? {
                     return Ok(());
                 }
-                let value_str = match &value {
-                    LuaValue::Boolean(b) => b.to_string(),
-                    LuaValue::Integer(n) => n.to_string(),
-                    LuaValue::Number(n) => n.to_string(),
-                    LuaValue::String(s) => s.to_str()?.to_string(),
-                    _ => {
-                        return Err(LuaError::RuntimeError(format!(
-                            "rift.opt.set '{name}': value must be a boolean, number or string"
-                        )));
-                    }
-                };
+                let value_str = scalar_value(&value, "rift.opt.set", &name)?;
                 set_builtin(
                     &sh,
                     &resolver,
@@ -216,6 +262,9 @@ pub(super) fn register(lua: &Lua, api: &LuaTable, shared: &Shared) -> LuaResult<
         let sh = Rc::clone(shared);
         let resolver = Rc::clone(&resolver);
         let reset = lua.create_function(move |lua, (name, opts): (String, Option<LuaTable>)| {
+            if let Some(id) = window_target(&sh, opts.as_ref())? {
+                return windows_api::set_option(lua, id, &name, None, "rift.opt.reset");
+            }
             if plugin_options_api::reset(lua, &sh, &name, opts.as_ref())? {
                 return Ok(());
             }

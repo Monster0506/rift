@@ -74,6 +74,8 @@ impl KeyBindingToken {
     pub(crate) const fn new(raw: u64) -> Self {
         Self(raw)
     }
+
+    pub(crate) const USER: Self = Self(0);
 }
 
 #[cfg(feature = "plugins")]
@@ -82,6 +84,7 @@ impl KeyBindingToken {
 struct LayerEntry {
     owner: Option<KeyBindingToken>,
     action: Action,
+    nowait: bool,
 }
 
 /// `KeyMap` stores mappings from (Context, Key Sequence) -> Action with layered registrations.
@@ -117,16 +120,16 @@ impl KeyMap {
         action: Action,
     ) {
         #[cfg(feature = "plugins")]
-        self.register_layered(context, keys, action, None);
+        self.register_layered(context, keys, action, None, false);
         #[cfg(not(feature = "plugins"))]
         self.mappings
             .entry(context)
             .or_default()
-            .insert(&keys, action);
+            .insert(&keys, action, false);
     }
 
     /// Register a sequence binding with an explicit owner token.
-    #[cfg(feature = "plugins")]
+    #[cfg(all(test, feature = "plugins"))]
     pub(crate) fn register_with_owner(
         &mut self,
         context: KeyContext,
@@ -134,7 +137,19 @@ impl KeyMap {
         action: Action,
         owner: KeyBindingToken,
     ) {
-        self.register_layered(context, keys, action, Some(owner));
+        self.register_mapping(context, keys, action, owner, false);
+    }
+
+    #[cfg(feature = "plugins")]
+    pub(crate) fn register_mapping(
+        &mut self,
+        context: KeyContext,
+        keys: Vec<Key>,
+        action: Action,
+        owner: KeyBindingToken,
+        nowait: bool,
+    ) {
+        self.register_layered(context, keys, action, Some(owner), nowait);
     }
 
     #[cfg(feature = "plugins")]
@@ -145,31 +160,43 @@ impl KeyMap {
         keys: Vec<Key>,
         action: Action,
         owner: Option<KeyBindingToken>,
+        nowait: bool,
     ) {
-        let entry = LayerEntry {
-            owner,
-            action: action.clone(),
-        };
-        self.mappings
-            .entry(context)
-            .or_default()
-            .insert(&keys, action);
-        self.layers.entry((context, keys)).or_default().push(entry);
+        let key = (context, keys);
+        let stack = self.layers.entry(key.clone()).or_default();
+        if owner.is_some() {
+            stack.retain(|entry| entry.owner != owner);
+        }
+        let below_user = stack
+            .last()
+            .is_some_and(|entry| entry.owner == Some(KeyBindingToken::USER));
+        stack.insert(
+            stack.len() - usize::from(below_user),
+            LayerEntry {
+                owner,
+                action,
+                nowait,
+            },
+        );
+        let binding = &stack[stack.len() - 1];
+        self.mappings.entry(context).or_default().insert(
+            &key.1,
+            binding.action.clone(),
+            binding.nowait,
+        );
     }
 
     /// Refresh the active trie node for a sequence after layers change.
     #[cfg(feature = "plugins")]
     fn refresh_binding(&mut self, context: KeyContext, keys: &[Key]) {
         let key_tuple = (context, keys.to_vec());
-        let top_action = self
-            .layers
-            .get(&key_tuple)
-            .and_then(|stack| stack.last().map(|entry| entry.action.clone()));
-        if let Some(action) = top_action {
-            self.mappings
-                .entry(context)
-                .or_default()
-                .insert(keys, action);
+        let top_binding = self.layers.get(&key_tuple).and_then(|stack| stack.last());
+        if let Some(binding) = top_binding {
+            self.mappings.entry(context).or_default().insert(
+                keys,
+                binding.action.clone(),
+                binding.nowait,
+            );
         } else {
             self.layers.remove(&key_tuple);
             if let Some(trie) = self.mappings.get_mut(&context) {
@@ -180,7 +207,7 @@ impl KeyMap {
 
     /// Remove the top registration layer for a sequence, restoring any lower layer.
     /// Returns `true` if a layer or binding was removed.
-    #[cfg(feature = "plugins")]
+    #[cfg(all(test, feature = "plugins"))]
     pub(crate) fn unregister_sequence(&mut self, context: KeyContext, keys: &[Key]) -> bool {
         let key_tuple = (context, keys.to_vec());
         let mut removed = false;
@@ -196,6 +223,19 @@ impl KeyMap {
             trie.remove(keys)
         } else {
             false
+        }
+    }
+
+    #[cfg(feature = "plugins")]
+    pub(crate) fn unregister_mapping(
+        &mut self,
+        context: KeyContext,
+        keys: &[Key],
+        owner: KeyBindingToken,
+    ) {
+        if let Some(stack) = self.layers.get_mut(&(context, keys.to_vec())) {
+            stack.retain(|entry| entry.owner != Some(owner));
+            self.refresh_binding(context, keys);
         }
     }
 

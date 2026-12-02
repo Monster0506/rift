@@ -4,6 +4,16 @@ use crate::job_manager::{CancellationSignal, Job, JobMessage, JobPayload, JobRef
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 
+#[cfg(feature = "plugins")]
+#[path = "plugin_git.rs"]
+mod plugin_git;
+#[cfg(feature = "plugins")]
+pub(crate) use plugin_git::PluginGitResult;
+#[cfg(feature = "plugins")]
+pub(crate) use plugin_git::{
+    PluginGitCommand, PluginGitHunk, PluginGitJob, PluginGitOutput, PluginGitRequest,
+};
+
 #[derive(Debug, Clone)]
 pub(crate) enum GitSink {
     Open,

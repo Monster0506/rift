@@ -101,6 +101,8 @@ impl<T: TerminalBackend> Editor<T> {
             job_manager: crate::job_manager::JobManager::new(),
             scheduler: super::scheduler::Scheduler::new(),
             keymap: KeyMap::new(),
+            #[cfg(feature = "plugins")]
+            buffer_keymaps: std::collections::HashMap::new(),
             split_tree,
             input: super::pending_grammar::InputState::default(),
             replace_originals: Vec::new(),
@@ -208,6 +210,9 @@ impl<T: TerminalBackend> Editor<T> {
             self.plugin_host.retire_generation(gen);
             self.stop_generation_jobs(gen);
             self.keymap.unregister_owner(gen.keymap_owner_token());
+            for map in self.buffer_keymaps.values_mut() {
+                map.unregister_owner(gen.keymap_owner_token());
+            }
 
             let retired_kind_ids = self.buffer_kinds.retire_plugin(
                 gen.plugin_id().as_nonzero(),

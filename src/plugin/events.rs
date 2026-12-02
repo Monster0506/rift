@@ -19,6 +19,10 @@ pub(crate) enum SaveDecision {
     Proceed,
     Cancel(Option<String>),
     Hold(SaveHold),
+    Redirect {
+        path: std::path::PathBuf,
+        hold: Option<SaveHold>,
+    },
 }
 
 #[derive(Debug)]
@@ -210,6 +214,7 @@ pub(crate) enum EventPayload {
     },
     OptionSet {
         buf: Option<DocumentId>,
+        win: Option<u64>,
         name: &'static str,
         scope: &'static str,
         old: Option<SettingValue>,
@@ -516,6 +521,7 @@ impl EventPayload {
             }
             Self::OptionSet {
                 buf,
+                win,
                 name,
                 scope,
                 old,
@@ -525,6 +531,9 @@ impl EventPayload {
                 t.set("scope", *scope)?;
                 if let Some(buf) = buf {
                     set_buf(lua, t, "buf", *buf)?;
+                }
+                if let Some(win) = win {
+                    set_win(lua, t, "win", *win)?;
                 }
                 if let Some(old) = old {
                     t.set("old", super::lua_host::setting_value_to_lua(lua, old)?)?;
@@ -714,7 +723,7 @@ fn build_specs() -> Vec<EventSpec> {
         EventSpec {
             cancelable: true,
             holdable: true,
-            ..spec("BufSavePre", "sync", &["buf", "path"])
+            ..spec("BufSavePre", "sync", &["buf", "path", "set_path"])
         },
         spec("BufSavePost", "sync", &["buf", "path"]),
         spec("BufReload", "sync", &["buf"]),
@@ -728,7 +737,11 @@ fn build_specs() -> Vec<EventSpec> {
             "coalesced",
             &["buf", "regname", "kind", "range", "text"],
         ),
-        spec("OptionSet", "sync", &["name", "scope", "old", "new", "buf"]),
+        spec(
+            "OptionSet",
+            "sync",
+            &["name", "scope", "old", "new", "buf", "win"],
+        ),
         spec("SelectionChanged", "coalesced", &["buf", "regions"]),
         spec("CursorMoved", "coalesced", &["win", "buf", "row", "col"]),
         spec("CursorHold", "sync", &["buf", "row", "col"]),

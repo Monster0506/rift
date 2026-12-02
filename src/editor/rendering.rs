@@ -516,6 +516,13 @@ impl<T: TerminalBackend> Editor<T> {
         )
     }
 
+    fn window_virtual_text(&self, window: crate::split::window::WindowId) -> bool {
+        self.split_tree.get_window(window).map_or_else(
+            || self.state.settings.lsp().virtual_text,
+            |window| window.options.lsp_virtual_text(&self.state.settings),
+        )
+    }
+
     fn resolve_display_map(
         &mut self,
         doc_id: crate::document::DocumentId,
@@ -527,7 +534,7 @@ impl<T: TerminalBackend> Editor<T> {
     ) -> Option<std::sync::Arc<crate::wrap::DisplayMap>> {
         use std::sync::Arc;
         const CACHE_CAP: usize = 8;
-        let include_lsp = self.state.settings.lsp().virtual_text;
+        let include_lsp = self.window_virtual_text(window);
         let doc = self.document_manager.get_document_mut(doc_id)?;
         let ghost = paint && doc.ghost_preview().is_some();
         let edits = if ghost {
@@ -557,7 +564,10 @@ impl<T: TerminalBackend> Editor<T> {
 
         let mut map: Option<Arc<crate::wrap::DisplayMap>> = None;
         let slot = self.display_map_cache.iter().position(|e| {
-            e.doc_id == doc_id && e.content_width == content_width && e.ghost == ghost
+            e.doc_id == doc_id
+                && e.content_width == content_width
+                && e.ghost == ghost
+                && e.lsp_virtual_text == include_lsp
         });
         if let Some(pos) = slot {
             let entry = self.display_map_cache.remove(pos);
@@ -568,8 +578,7 @@ impl<T: TerminalBackend> Editor<T> {
             };
             if valid {
                 if entry.revision == revision && entry.buf_len == buf_len {
-                    let same_rows = (entry.annotations_revision == annotations_revision
-                        && entry.lsp_virtual_text == include_lsp)
+                    let same_rows = entry.annotations_revision == annotations_revision
                         || entry
                             .map
                             .as_deref()
@@ -741,7 +750,10 @@ impl<T: TerminalBackend> Editor<T> {
             Some(kind_registry),
             start_byte..end_byte,
             start_logical..end_logical,
-            state.settings.lsp().virtual_text,
+            split_tree
+                .focused_window()
+                .options
+                .lsp_virtual_text(&state.settings),
             |b| buffer.line_index.get_line_at(buffer.byte_to_char(b)),
         );
         let annotation_inline = annotations.inline_adornments(
@@ -1328,7 +1340,7 @@ impl<T: TerminalBackend> Editor<T> {
             Some(kind_registry),
             start_byte..end_byte,
             start_line..end_line,
-            state.settings.lsp().virtual_text,
+            window.options.lsp_virtual_text(&state.settings),
             |b| buffer.line_index.get_line_at(buffer.byte_to_char(b)),
         );
         let annotation_inline = annotations.inline_adornments(
@@ -1583,7 +1595,11 @@ impl<T: TerminalBackend> Editor<T> {
         );
 
         let kind_registry = &self.kind_registry;
-        let include_lsp = self.state.settings.lsp().diagnostic_tooltip;
+        let include_lsp = self
+            .split_tree
+            .focused_window()
+            .options
+            .diagnostic_tooltip(&self.state.settings);
         let (tip, affordance) = self
             .document_manager
             .get_document_mut(self.active_document_id())

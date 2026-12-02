@@ -1137,6 +1137,7 @@ fn register_management(lua: &Lua, plugin: &LuaTable, shared: &Shared) -> LuaResu
                 .or_default()
                 .disabled = true;
             announce(lua, &sh, "PluginDisabled", &name);
+            LuaHost::clear_git_callbacks(lua, &name)?;
             LuaHost::stop_plugin_jobs(lua, &sh, &name)
         })?,
     )?;

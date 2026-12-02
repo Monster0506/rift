@@ -28,6 +28,12 @@ impl<T: TerminalBackend> Editor<T> {
                     job.handle.close_stdin();
                 }
             }
+            PluginMutation::Git { callback, request } => {
+                self.job_manager
+                    .spawn(crate::job_manager::jobs::git::PluginGitJob::new(
+                        callback, origin, *request,
+                    ));
+            }
             PluginMutation::StopJob(id) => {
                 if let Some(job) = self.plugin_jobs.get(&id) {
                     job.handle.stop();

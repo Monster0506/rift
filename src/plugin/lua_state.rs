@@ -77,13 +77,12 @@ pub(crate) struct WinEntry {
     pub(crate) visible_rows: usize,
     pub(crate) cursor: usize,
     pub(crate) top_visual: usize,
-    pub(crate) wrap: Option<(usize, usize)>,
+    pub(crate) wrap_supported: bool,
     pub(crate) eol_rows: std::sync::Arc<[usize]>,
-    pub(crate) gutter: usize,
+    pub(crate) non_lsp_eol_rows: std::sync::Arc<[usize]>,
     pub(crate) visible_cols: usize,
-    pub(crate) tab_width: usize,
     pub(crate) leading: std::sync::Arc<[(usize, usize)]>,
-    pub(crate) options: crate::document::definitions::DocumentOptions,
+    pub(crate) options: crate::split::window::WindowOptions,
 }
 
 pub(crate) type RingEntry = (String, &'static str);

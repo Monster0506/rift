@@ -2,7 +2,9 @@
 use super::super::scheduler::HeldSave;
 use super::super::scheduler::{FileSaveRequest, QueuedFileSave, SaveQuit};
 use super::super::Editor;
-use crate::document::runtime::{BufferKindId, DocumentHandle, SaveDispatch, SaveResult};
+#[cfg(feature = "plugins")]
+use crate::document::runtime::BufferKindId;
+use crate::document::runtime::{DocumentHandle, SaveDispatch, SaveResult};
 use crate::document::DocumentId;
 use crate::error::{ErrorType, RiftError};
 use crate::job_manager::jobs::file_operations::{FileSaveJob, FileSaveResult};
@@ -34,7 +36,18 @@ impl<T: TerminalBackend> Editor<T> {
         target: Option<PathBuf>,
         force: bool,
     ) -> SaveOutcome {
-        self.save_buffer_with_quit(buf, target, force, None)
+        self.save_buffer_with_quit(buf, target, force, true, None)
+    }
+
+    #[cfg(feature = "plugins")]
+    pub(crate) fn save_buffer_with_options(
+        &mut self,
+        buf: DocumentId,
+        target: Option<PathBuf>,
+        force: bool,
+        no_hooks: bool,
+    ) -> SaveOutcome {
+        self.save_buffer_with_quit(buf, target, force, !no_hooks, None)
     }
 
     fn save_buffer_with_quit(
@@ -42,13 +55,11 @@ impl<T: TerminalBackend> Editor<T> {
         buf: DocumentId,
         target: Option<PathBuf>,
         force: bool,
+        run_hooks: bool,
         mut quit: Option<SaveQuit>,
     ) -> SaveOutcome {
         let target = target.map(|path| crate::fs_backend::backend().canonicalize(&path));
-        if !self.save_target_allowed(buf, target.as_deref(), force) {
-            return SaveOutcome::NotSaved;
-        }
-        let result = self.start_save(buf, target, force, &mut quit);
+        let result = self.start_save(buf, target, force, run_hooks, &mut quit);
         self.state.clear_command_line();
         if let Some(quit) = quit {
             self.finish_save_quit(result, &quit);
@@ -56,82 +67,51 @@ impl<T: TerminalBackend> Editor<T> {
         result
     }
 
-    fn save_target_allowed(&mut self, buf: DocumentId, path: Option<&Path>, force: bool) -> bool {
-        if !force
-            && path.is_some_and(|path| {
-                self.document_manager.get_document(buf).is_some_and(|doc| {
-                    doc.path() != Some(path) && crate::fs_backend::backend().path_exists(path)
-                })
-            })
-        {
-            self.notify_error(RiftError::new(
-                ErrorType::Execution,
-                crate::constants::errors::FILE_EXISTS,
-                crate::constants::errors::MSG_FILE_EXISTS,
-            ));
-            return false;
-        }
-        true
-    }
-
-    fn prepare_save(
-        &mut self,
-        buf: DocumentId,
-        target: Option<PathBuf>,
-    ) -> Option<(DocumentHandle, BufferKindId, SaveDispatch, Option<PathBuf>)> {
-        let doc = self.document_manager.get_document_mut(buf)?;
-        let handle = doc.handle();
-        let kind = doc.buffer_kind_id();
-        let dispatch = doc.descriptor().save_dispatch;
-        match dispatch {
-            SaveDispatch::Disabled => return None,
-            SaveDispatch::Reject => {
-                let message = format!("{} buffer cannot be saved", doc.display_name());
-                self.notify_error(RiftError::new(ErrorType::Io, "CANT_SAVE", message));
-                return None;
-            }
-            _ => {}
-        }
-        doc.commit_pending_ghost();
-        let path = target.or_else(|| doc.path().map(Path::to_path_buf));
-        if dispatch == SaveDispatch::File && path.is_none() {
-            self.notify_error(RiftError::new(ErrorType::Io, "NO_FILENAME", "No file name"));
-            return None;
-        }
-        Some((handle, kind, dispatch, path))
-    }
-
-    #[cfg(not(feature = "plugins"))]
     fn start_save(
         &mut self,
         buf: DocumentId,
         target: Option<PathBuf>,
         force: bool,
+        run_hooks: bool,
         quit: &mut Option<SaveQuit>,
     ) -> SaveOutcome {
-        match self.prepare_save(buf, target) {
-            Some((handle, _, dispatch, path)) => {
-                self.write_save(handle, dispatch, path, force, quit)
-            }
-            None => SaveOutcome::NotSaved,
+        #[cfg(feature = "plugins")]
+        if run_hooks && self.scheduler.save_pre_in_progress.contains(&buf) {
+            return SaveOutcome::NotSaved;
         }
+        let Some(doc) = self.document_manager.get_document_mut(buf) else {
+            return SaveOutcome::NotSaved;
+        };
+        let handle = doc.handle();
+        let dispatch = doc.descriptor().save_dispatch;
+        if dispatch == SaveDispatch::Disabled {
+            return SaveOutcome::NotSaved;
+        }
+        if dispatch != SaveDispatch::Reject {
+            doc.commit_pending_ghost();
+        }
+        let path = target.or_else(|| doc.path().map(Path::to_path_buf));
+        #[cfg(feature = "plugins")]
+        {
+            let kind = doc.buffer_kind_id();
+            self.scheduler.held_saves.remove(&buf);
+            if run_hooks && self.wants_event("BufSavePre") {
+                return self.save_after_hooks(handle, kind, path, force, quit);
+            }
+        }
+        self.write_save(handle, dispatch, path, force, run_hooks, quit)
     }
 
     #[cfg(feature = "plugins")]
-    fn start_save(
+    fn save_after_hooks(
         &mut self,
-        buf: DocumentId,
-        target: Option<PathBuf>,
+        handle: DocumentHandle,
+        kind: BufferKindId,
+        path: Option<PathBuf>,
         force: bool,
         quit: &mut Option<SaveQuit>,
     ) -> SaveOutcome {
-        if self.scheduler.save_pre_in_progress.contains(&buf) {
-            return SaveOutcome::NotSaved;
-        }
-        let Some((handle, kind, dispatch, path)) = self.prepare_save(buf, target) else {
-            return SaveOutcome::NotSaved;
-        };
-        self.scheduler.held_saves.remove(&buf);
+        let buf = handle.doc_id();
         self.scheduler.save_pre_in_progress.insert(buf);
         let decision = self.raise_save_pre(buf, path.clone());
         self.scheduler.save_pre_in_progress.remove(&buf);
@@ -143,37 +123,53 @@ impl<T: TerminalBackend> Editor<T> {
             ));
             return SaveOutcome::NotSaved;
         };
-        match decision {
-            SaveDecision::Proceed => self.write_save(handle, dispatch, path, force, quit),
+        if !doc.matches_kind(kind) {
+            return SaveOutcome::NotSaved;
+        }
+        let (path, hold) = match decision {
+            SaveDecision::Proceed => (path, None),
             SaveDecision::Cancel(reason) => {
                 if let Some(reason) = reason {
-                    self.notify(
-                        crate::notification::NotificationType::Warning,
-                        format!("save cancelled: {reason}"),
-                    );
+                    self.notify_error(RiftError::new(
+                        ErrorType::Execution,
+                        "SAVE_CANCELLED",
+                        reason,
+                    ));
                 }
-                SaveOutcome::NotSaved
+                return SaveOutcome::NotSaved;
             }
-            SaveDecision::Hold(hold) => {
-                if !self.exit_requested() && doc.matches_kind(kind) && hold.activate() {
-                    self.scheduler.held_saves.insert(
-                        buf,
-                        HeldSave {
-                            hold,
-                            handle,
-                            kind,
-                            source_path: doc.path().map(Path::to_path_buf),
-                            path,
-                            force,
-                            quit: quit.take(),
-                            expires_at: crate::time::Instant::now()
-                                + crate::plugin::lua_host::HOLD_TIMEOUT,
-                        },
-                    );
+            SaveDecision::Hold(hold) => (path, Some(hold)),
+            SaveDecision::Redirect { path, hold } => {
+                let path = crate::fs_backend::backend().canonicalize(&path);
+                if let Some(quit) = quit {
+                    quit.message = Some(format!("Saving {} and quitting...", path.display()));
                 }
-                SaveOutcome::NotSaved
+                (Some(path), hold)
             }
+        };
+        if let Some(hold) = hold {
+            if !self.exit_requested() && hold.activate() {
+                self.scheduler.held_saves.insert(
+                    buf,
+                    HeldSave {
+                        hold,
+                        handle,
+                        kind,
+                        source_path: doc.path().map(Path::to_path_buf),
+                        path,
+                        force,
+                        quit: quit.take(),
+                        expires_at: crate::time::Instant::now()
+                            + std::time::Duration::from_millis(
+                                self.state.settings.hold_timeout_ms(),
+                            ),
+                    },
+                );
+            }
+            return SaveOutcome::NotSaved;
         }
+        let dispatch = doc.descriptor().save_dispatch;
+        self.write_save(handle, dispatch, path, force, true, quit)
     }
 
     #[cfg(feature = "plugins")]
@@ -226,9 +222,6 @@ impl<T: TerminalBackend> Editor<T> {
         if self.exit_requested() {
             return;
         }
-        if !self.save_target_allowed(buf, save.path.as_deref(), save.force) {
-            return;
-        }
         let Some(doc) = self
             .document_manager
             .get_document_by_handle_mut(save.handle)
@@ -249,7 +242,14 @@ impl<T: TerminalBackend> Editor<T> {
             }
             current
         });
-        let result = self.write_save(save.handle, dispatch, save.path, save.force, &mut quit);
+        let result = self.write_save(
+            save.handle,
+            dispatch,
+            save.path,
+            save.force,
+            true,
+            &mut quit,
+        );
         if let Some(quit) = quit {
             self.finish_save_quit(result, &quit);
         }
@@ -261,12 +261,31 @@ impl<T: TerminalBackend> Editor<T> {
         dispatch: SaveDispatch,
         path: Option<PathBuf>,
         force: bool,
+        run_hooks: bool,
         quit: &mut Option<SaveQuit>,
     ) -> SaveOutcome {
         let buf = handle.doc_id();
         let Some(doc) = self.document_manager.get_document_by_handle_mut(handle) else {
             return SaveOutcome::NotSaved;
         };
+        if dispatch == SaveDispatch::Reject {
+            let message = format!("{} buffer cannot be saved", doc.display_name());
+            self.notify_error(RiftError::new(ErrorType::Io, "CANT_SAVE", message));
+            return SaveOutcome::NotSaved;
+        }
+        let overwrite = force || path.as_deref() == doc.path();
+        if !overwrite
+            && path
+                .as_deref()
+                .is_some_and(|path| crate::fs_backend::backend().path_exists(path))
+        {
+            self.notify_error(RiftError::new(
+                ErrorType::Execution,
+                crate::constants::errors::FILE_EXISTS,
+                crate::constants::errors::MSG_FILE_EXISTS,
+            ));
+            return SaveOutcome::NotSaved;
+        }
         let path = match (dispatch, path) {
             (SaveDispatch::File, Some(path)) => {
                 doc.checkpoint_edit_session();
@@ -274,6 +293,7 @@ impl<T: TerminalBackend> Editor<T> {
                     handle,
                     kind: doc.buffer_kind_id(),
                     destination: save_destination(&path),
+                    run_hooks,
                     quit: None,
                     detached_history: None,
                 };
@@ -284,19 +304,34 @@ impl<T: TerminalBackend> Editor<T> {
                     doc.options().line_ending(),
                     doc.options().has_bom(),
                     doc.history.current_seq(),
+                    overwrite,
                 );
                 self.enqueue_file_save(job, request, quit.take());
                 return SaveOutcome::Queued;
             }
+            (SaveDispatch::File, None) => {
+                self.notify_error(RiftError::new(ErrorType::Io, "NO_FILENAME", "No file name"));
+                return SaveOutcome::NotSaved;
+            }
             (_, path) => path,
         };
-        if let Some(path) = &path {
-            doc.set_path(path);
-        }
+        let renamed = path.as_deref() != doc.path();
+        let previous_path = if renamed {
+            doc.replace_path(path.clone())
+        } else {
+            None
+        };
         if self.save_special_buffer(handle, force) != SaveResult::Saved {
+            if let Some(doc) = self
+                .document_manager
+                .get_document_by_handle_mut(handle)
+                .filter(|doc| renamed && doc.path() == path.as_deref())
+            {
+                doc.replace_path(previous_path);
+            }
             return SaveOutcome::NotSaved;
         }
-        self.deliver_save_post(buf, path, false);
+        self.deliver_save_post(buf, path, false, run_hooks);
         SaveOutcome::Saved
     }
 
@@ -430,6 +465,7 @@ impl<T: TerminalBackend> Editor<T> {
             return;
         }
         let handle = save.handle;
+        let run_hooks = save.run_hooks;
         let Some(doc) = self.document_manager.get_document_by_handle_mut(handle) else {
             return;
         };
@@ -468,7 +504,7 @@ impl<T: TerminalBackend> Editor<T> {
             NotificationType::Success,
             format!("Written to {}", result.path.display()),
         );
-        self.deliver_save_post(result.document_id, Some(result.path), true);
+        self.deliver_save_post(result.document_id, Some(result.path), true, run_hooks);
         #[cfg(feature = "plugins")]
         if let Some((buf, old, new)) = renamed {
             self.raise(crate::plugin::events::EventPayload::BufRename { buf, old, new });
@@ -491,20 +527,30 @@ impl<T: TerminalBackend> Editor<T> {
         self.request_frame();
     }
 
-    fn deliver_save_post(&mut self, buf: DocumentId, path: Option<PathBuf>, file: bool) {
+    fn deliver_save_post(
+        &mut self,
+        buf: DocumentId,
+        path: Option<PathBuf>,
+        file: bool,
+        run_hooks: bool,
+    ) {
         #[cfg(feature = "plugins")]
         let path = {
-            let (event_path, lsp_path) = if cfg!(feature = "lsp") && file {
-                (path.clone(), path)
-            } else {
-                (path, None)
-            };
             self.deliver_buffer_open(buf);
-            self.raise(EventPayload::BufSavePost {
-                buf,
-                path: event_path,
-            });
-            lsp_path
+            if run_hooks {
+                let (event_path, lsp_path) = if cfg!(feature = "lsp") && file {
+                    (path.clone(), path)
+                } else {
+                    (path, None)
+                };
+                self.raise(EventPayload::BufSavePost {
+                    buf,
+                    path: event_path,
+                });
+                lsp_path
+            } else {
+                path
+            }
         };
         #[cfg(feature = "lsp")]
         if file {
@@ -515,7 +561,7 @@ impl<T: TerminalBackend> Editor<T> {
         #[cfg(not(feature = "lsp"))]
         let _ = (path, file);
         #[cfg(not(feature = "plugins"))]
-        let _ = buf;
+        let _ = (buf, run_hooks);
     }
 
     fn save_special_buffer(&mut self, handle: DocumentHandle, force: bool) -> SaveResult {
@@ -557,8 +603,6 @@ impl<T: TerminalBackend> Editor<T> {
             return;
         };
         let handle = doc.handle();
-        let force =
-            force || (target.is_none() && doc.descriptor().save_dispatch == SaveDispatch::File);
         let message = target
             .as_deref()
             .or_else(|| doc.path())
@@ -568,7 +612,7 @@ impl<T: TerminalBackend> Editor<T> {
             window: self.split_tree.focused_window_id(),
             message,
         };
-        self.save_buffer_with_quit(handle.doc_id(), target, force, Some(quit));
+        self.save_buffer_with_quit(handle.doc_id(), target, force, true, Some(quit));
     }
 
     fn finish_save_quit(&mut self, outcome: SaveOutcome, quit: &SaveQuit) {

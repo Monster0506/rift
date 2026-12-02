@@ -262,6 +262,8 @@ impl<T: TerminalBackend> Editor<T> {
     fn forget_closed_document(&mut self, id: DocumentId, handle: DocumentHandle) {
         #[cfg(feature = "lsp")]
         self.lsp_notify_close(id);
+        #[cfg(feature = "plugins")]
+        self.buffer_keymaps.remove(&id);
 
         self.file_load_jobs
             .retain(|_, load| load.token.handle != handle);

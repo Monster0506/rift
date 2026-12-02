@@ -151,6 +151,7 @@ impl GenerationStatus {}
 pub(crate) struct PluginMutationEnvelope {
     pub(crate) mutation: PluginMutation,
     pub(crate) origin: Option<PluginGeneration>,
+    pub(crate) callback_start: bool,
 }
 
 impl PluginMutationEnvelope {
@@ -160,15 +161,21 @@ impl PluginMutationEnvelope {
         Self {
             mutation,
             origin: None,
+            callback_start: false,
         }
     }
 
     /// Create a plugin-originated mutation envelope tagged with the owning generation.
     #[must_use]
-    const fn plugin(mutation: PluginMutation, origin: PluginGeneration) -> Self {
+    const fn plugin(
+        mutation: PluginMutation,
+        origin: PluginGeneration,
+        callback_start: bool,
+    ) -> Self {
         Self {
             mutation,
             origin: Some(origin),
+            callback_start,
         }
     }
 }
@@ -240,6 +247,7 @@ pub(crate) enum PluginMutation {
         buf: DocumentId,
         force: bool,
         path: Option<String>,
+        no_hooks: bool,
     },
     ResumeSave {
         request: events::SaveRequestId,
@@ -249,12 +257,15 @@ pub(crate) enum PluginMutation {
     /// Close the currently open plugin float.
     CloseFloat,
     ExecAction(crate::action::Action),
+    FeedMappedKeys(Vec<crate::key::Key>),
     /// `keys` is key notation (e.g. `"<C-p>"`, `"<C-S-Left>"`, `"<F5>"`, `"gg"`; see
     /// `crate::key::notation::parse_key_sequence`). `action` is an action string.
     MapKey {
         mode: String,
         keys: String,
         action: String,
+        buf: Option<DocumentId>,
+        nowait: bool,
     },
     SetWindowScroll {
         win: u64,
@@ -271,6 +282,8 @@ pub(crate) enum PluginMutation {
     UnmapKey {
         mode: String,
         keys: String,
+        buf: Option<DocumentId>,
+        owner: Option<PluginGeneration>,
     },
     /// Switch the active buffer to the given document ID.
     SwitchToBuffer(DocumentId),
@@ -316,12 +329,24 @@ pub(crate) enum PluginMutation {
     SetWindowOption {
         win: u64,
         name: String,
-        value: String,
+        value: Option<String>,
     },
     UndoBuffer {
         buf: DocumentId,
         count: u64,
         redo: bool,
+    },
+    UndoJoin {
+        buf: DocumentId,
+    },
+    Git {
+        callback: u64,
+        request: Box<crate::job_manager::jobs::git::PluginGitRequest>,
+    },
+    UndoTree {
+        buf: DocumentId,
+        callback: mlua::RegistryKey,
+        owner: Option<String>,
     },
     UndoBreak {
         buf: DocumentId,
@@ -471,11 +496,13 @@ pub(crate) enum PluginMutation {
         kind: String,
         keys: String,
         action: String,
+        nowait: bool,
     },
     /// Unmap a key binding scoped to a specific buffer kind.
     UnmapKeyKind {
         kind: String,
         keys: String,
+        owner: Option<PluginGeneration>,
     },
     SetBufferVar {
         buf: DocumentId,
@@ -1143,6 +1170,30 @@ impl PluginHost {
         }
     }
 
+    pub(crate) fn deliver_plugin_git(
+        &self,
+        result: crate::job_manager::jobs::git::PluginGitResult,
+    ) {
+        if let Some(lua) = &self.lua {
+            if self.is_generation_active(lua.generation()) {
+                lua.deliver_plugin_git(result);
+            }
+        }
+    }
+
+    pub(crate) fn complete_undo_tree(
+        &self,
+        callback: &mlua::RegistryKey,
+        owner: Option<&str>,
+        result: Result<Vec<crate::history::UndoNode>, String>,
+    ) {
+        if let Some(lua) = &self.lua {
+            if self.is_generation_active(lua.generation()) {
+                lua.complete_undo_tree(callback, owner, result);
+            }
+        }
+    }
+
     pub(crate) fn deliver_job_event(
         &self,
         job: u64,
@@ -1218,6 +1269,7 @@ impl PluginHost {
                         level: crate::notification::NotificationType::Error,
                     },
                     gen,
+                    false,
                 ));
             }
             return decision;
@@ -1245,6 +1297,7 @@ impl PluginHost {
     pub(crate) fn forget_buffer(&self, buf: DocumentId) {
         if let Some(lua) = self.active_lua() {
             lua.revoke_save_hold(buf);
+            lua.forget_buffer_maps(buf);
         }
     }
 
@@ -1431,7 +1484,7 @@ impl PluginHost {
             return false;
         }
         self.mutation_queue
-            .push(PluginMutationEnvelope::plugin(mutation, origin));
+            .push(PluginMutationEnvelope::plugin(mutation, origin, false));
         true
     }
 
@@ -1449,7 +1502,7 @@ impl PluginHost {
         if !self.is_generation_active(origin) {
             return false;
         }
-        self.apply_mutation_envelope(PluginMutationEnvelope::plugin(mutation, origin))
+        self.apply_mutation_envelope(PluginMutationEnvelope::plugin(mutation, origin, false))
     }
 
     fn apply_mutation_envelope(&mut self, envelope: PluginMutationEnvelope) -> bool {
@@ -1468,9 +1521,12 @@ impl PluginHost {
     fn drain_mutations(&mut self) -> impl Iterator<Item = PluginMutation> + '_ {
         if let Some(lua) = &self.lua {
             let gen = lua.generation();
-            for (origin, m) in lua.drain_tagged_mutations() {
-                self.mutation_queue
-                    .push(PluginMutationEnvelope::plugin(m, origin.unwrap_or(gen)));
+            for (origin, m, start) in lua.drain_envelope_items() {
+                self.mutation_queue.push(PluginMutationEnvelope::plugin(
+                    m,
+                    origin.unwrap_or(gen),
+                    start,
+                ));
             }
         }
         let generations = &self.generations;
@@ -1496,9 +1552,12 @@ impl PluginHost {
     ) -> impl Iterator<Item = PluginMutationEnvelope> + '_ {
         if let Some(lua) = &self.lua {
             let gen = lua.generation();
-            for (origin, m) in lua.drain_tagged_mutations() {
-                self.mutation_queue
-                    .push(PluginMutationEnvelope::plugin(m, origin.unwrap_or(gen)));
+            for (origin, m, start) in lua.drain_envelope_items() {
+                self.mutation_queue.push(PluginMutationEnvelope::plugin(
+                    m,
+                    origin.unwrap_or(gen),
+                    start,
+                ));
             }
         }
         let generations = &self.generations;

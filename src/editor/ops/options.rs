@@ -22,6 +22,8 @@ impl<T: TerminalBackend> Editor<T> {
                     .is_local(name)
                     .then_some(id)
             }
+            #[cfg(feature = "plugins")]
+            OptionScope::Window(window) => return self.set_window_option(window, name, value),
         };
         #[cfg(feature = "plugins")]
         let old = self.option_value(name, local);
@@ -41,7 +43,24 @@ impl<T: TerminalBackend> Editor<T> {
                 .set(name, value, &mut self.state.settings)?;
             (descriptor.name, descriptor.effect)
         };
-        match applied.1 {
+        self.apply_setting_effect(applied.1);
+        #[cfg(feature = "plugins")]
+        {
+            let new = self.option_value(name, local);
+            self.raise(EventPayload::OptionSet {
+                buf: local,
+                win: None,
+                name: applied.0,
+                scope: if local.is_some() { "buf" } else { "global" },
+                old,
+                new,
+            });
+        }
+        Ok(())
+    }
+
+    fn apply_setting_effect(&mut self, effect: SettingEffect) {
+        match effect {
             SettingEffect::None => {}
             SettingEffect::Redraw => self.request_full_redraw(),
             SettingEffect::ResizeClipboard => {
@@ -58,17 +77,43 @@ impl<T: TerminalBackend> Editor<T> {
                 );
             }
         }
-        #[cfg(feature = "plugins")]
-        {
-            let new = self.option_value(name, local);
-            self.raise(EventPayload::OptionSet {
-                buf: local,
-                name: applied.0,
-                scope: if local.is_some() { "buf" } else { "global" },
-                old,
-                new,
-            });
-        }
+    }
+
+    #[cfg(feature = "plugins")]
+    fn set_window_option(
+        &mut self,
+        id: crate::split::window::WindowId,
+        name: &str,
+        value: Option<&str>,
+    ) -> Result<(), RiftError> {
+        let option = crate::split::window::WindowOption::resolve(name)?;
+        let window = self.split_tree.get_window_mut(id).ok_or_else(|| {
+            RiftError::new(
+                ErrorType::Settings,
+                "CLOSED_WINDOW",
+                format!("window {id} is closed"),
+            )
+        })?;
+        let buf = window.document_id;
+        let doc = self.document_manager.get_document(buf).ok_or_else(|| {
+            RiftError::new(
+                ErrorType::Internal,
+                crate::constants::errors::INTERNAL_ERROR,
+                format!("Document {buf} not found"),
+            )
+        })?;
+        let old = option.get(&window.options, doc.options(), &self.state.settings);
+        let effect = option.set(&mut window.options, value)?;
+        let new = option.get(&window.options, doc.options(), &self.state.settings);
+        self.apply_setting_effect(effect);
+        self.raise(EventPayload::OptionSet {
+            buf: Some(buf),
+            win: Some(id.get()),
+            name: option.name(),
+            scope: "win",
+            old: Some(old),
+            new: Some(new),
+        });
         Ok(())
     }
 

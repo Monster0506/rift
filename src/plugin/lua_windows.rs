@@ -4,10 +4,13 @@ use std::rc::Rc;
 use mlua::prelude::*;
 
 use super::handles_api;
-use super::{setting_value_to_lua, LuaSharedState, WinEntry};
+use super::{options_api, setting_value_to_lua, BufSnapshot, LuaSharedState, WinEntry};
 use crate::document::ops::{BufferChange, BufferTarget};
 use crate::plugin::lua_value::lua_int;
 use crate::plugin::PluginMutation;
+use crate::split::window::WindowOption;
+use crate::state::UserSettings;
+use crate::wrap::DisplayMap;
 
 const REGISTRY_KEY: &str = "rift.win_handles";
 
@@ -90,17 +93,10 @@ impl mlua::UserData for WinHandle {
 
 fn add_layout_methods<M: mlua::UserDataMethods<WinHandle>>(methods: &mut M) {
     methods.add_method("opt", |lua, this, name: String| {
-        let canonical = window_option(&name)?;
-        let entry = open(lua, this.id)?;
-        let shared = state_rc(lua)?;
-        let state = shared.borrow();
-        let value = window_resolver()
-            .get(canonical, &entry.options, &state.user_settings)
-            .ok_or_else(|| LuaError::RuntimeError(format!("unknown option \"{name}\"")))?;
-        setting_value_to_lua(lua, &value)
+        get_option(lua, this.id, &name)
     });
     methods.add_method("set_opt", |lua, this, (name, value): (String, LuaValue)| {
-        set_window_option(lua, this.id, &name, &value)
+        set_option(lua, this.id, &name, Some(&value), "w:set_opt")
     });
     methods.add_method("split", |lua, this, opts: LuaTable| {
         let id = split(lua, this.id, &opts)?;
@@ -210,51 +206,28 @@ fn state_rc(lua: &Lua) -> LuaResult<Rc<RefCell<LuaSharedState>>> {
         .ok_or_else(|| LuaError::RuntimeError("plugin state unavailable".into()))
 }
 
-fn window_resolver() -> crate::command_line::settings::resolver::SettingsResolver<
-    crate::document::definitions::DocumentOptions,
-    crate::state::UserSettings,
-> {
-    crate::command_line::settings::resolver::SettingsResolver::new(
-        crate::document::definitions::create_document_settings_registry(),
-        crate::state::definitions::create_settings_registry(),
-    )
-}
-
-fn window_option(name: &str) -> LuaResult<&'static str> {
-    match name {
-        "number" | "nu" | "show_line_numbers" => Ok("number"),
-        "wrap" => Ok("wrap"),
-        other => Err(LuaError::RuntimeError(format!(
-            "option \"{other}\" is not window-local"
-        ))),
-    }
-}
-
-fn set_window_option(lua: &Lua, id: u64, name: &str, value: &LuaValue) -> LuaResult<()> {
-    let canonical = window_option(name)?;
-    let value = match value {
-        LuaValue::Boolean(flag) => flag.to_string(),
-        LuaValue::Integer(number) => number.to_string(),
-        LuaValue::Number(number) => number.to_string(),
-        LuaValue::String(text) => text.to_str()?.to_string(),
-        _ => {
-            return Err(LuaError::RuntimeError(format!(
-                "w:set_opt '{name}': value must be a boolean, number or string"
-            )))
-        }
-    };
+pub(super) fn get_option(lua: &Lua, id: u64, name: &str) -> LuaResult<LuaValue> {
     let entry = open(lua, id)?;
-    let mut options = entry.options;
-    window_resolver()
-        .set(
-            canonical,
-            Some(&value),
-            &mut options,
-            &mut crate::state::UserSettings::new(),
-        )
-        .map_err(|error| {
-            LuaError::RuntimeError(format!("w:set_opt '{name}': {}", error.message))
-        })?;
+    let option = WindowOption::resolve(name).map_err(|e| LuaError::RuntimeError(e.message))?;
+    let shared = state_rc(lua)?;
+    let state = shared.borrow();
+    let snap = window_buffer(&state, &entry)?;
+    let value = option.get(&entry.options, &snap.options, &state.user_settings);
+    setting_value_to_lua(lua, &value)
+}
+
+pub(super) fn set_option(
+    lua: &Lua,
+    id: u64,
+    name: &str,
+    value: Option<&LuaValue>,
+    api: &str,
+) -> LuaResult<()> {
+    let mut entry = open(lua, id)?;
+    let option = WindowOption::resolve(name).map_err(|e| LuaError::RuntimeError(e.message))?;
+    let value = value
+        .map(|value| options_api::scalar_value(value, api, name))
+        .transpose()?;
     let shared = state_rc(lua)?;
     let mut state = shared.borrow_mut();
     if !state.is_active {
@@ -262,16 +235,95 @@ fn set_window_option(lua: &Lua, id: u64, name: &str, value: &LuaValue) -> LuaRes
             "cannot change window: plugin generation is retired".into(),
         ));
     }
+    let snap = window_buffer(&state, &entry)?;
+    let settings = &state.user_settings;
+    let old_view = entry.wrapped_view(snap, settings);
+    option
+        .set(&mut entry.options, value.as_deref())
+        .map_err(|e| LuaError::RuntimeError(format!("{api} '{name}': {}", e.message)))?;
+    let new_view = entry.wrapped_view(snap, settings);
+    if old_view != new_view {
+        if let Some(view) = old_view {
+            entry.top = if entry.top_visual == 0 {
+                0
+            } else {
+                let mut map = entry.map_for_view(snap, view);
+                map.extend_to_row(&snap.buffer, entry.top_visual.saturating_add(1));
+                map.get_visual_row(entry.top_visual)
+                    .map_or(entry.top, |row| row.logical_line)
+            };
+        }
+        entry.top_visual = entry.visual_top(snap, settings, entry.top);
+        if new_view.is_some() {
+            entry.left = 0;
+        }
+    }
     if let Some(win) = state.win_list.iter_mut().find(|win| win.id == id) {
-        win.options = options;
+        *win = entry;
     }
     state.synced.win_list = None;
     state.mutations.push(PluginMutation::SetWindowOption {
         win: id,
-        name: canonical.to_string(),
+        name: option.name().to_owned(),
         value,
     });
     Ok(())
+}
+
+fn window_buffer<'state>(
+    state: &'state LuaSharedState,
+    entry: &WinEntry,
+) -> LuaResult<&'state BufSnapshot> {
+    let buf = buf_id(entry)?;
+    state
+        .snapshot(buf)
+        .ok_or_else(|| state.missing(buf, format!("buffer {buf} is closed")))
+}
+
+impl WinEntry {
+    fn gutter(&self, snap: &BufSnapshot) -> usize {
+        crate::state::State::doc_gutter_cols(
+            self.options.shows_numbers(&snap.options),
+            snap.buffer.last_real_line() + 1,
+        )
+    }
+
+    fn wrapped_view(&self, snap: &BufSnapshot, settings: &UserSettings) -> Option<(usize, bool)> {
+        if !self.wrap_supported {
+            return None;
+        }
+        let width = snap.options.view_wrap_width(
+            self.options.wrap.as_ref(),
+            self.visible_cols.saturating_sub(self.gutter(snap)).max(1),
+            settings.soft_wrap(),
+            settings.wrap_width(),
+        )?;
+        Some((width, self.options.lsp_virtual_text(settings)))
+    }
+
+    fn display_map(&self, snap: &BufSnapshot, settings: &UserSettings) -> Option<DisplayMap> {
+        self.wrapped_view(snap, settings)
+            .map(|view| self.map_for_view(snap, view))
+    }
+
+    fn map_for_view(&self, snap: &BufSnapshot, (width, include_lsp): (usize, bool)) -> DisplayMap {
+        let eol_rows = if include_lsp {
+            &self.eol_rows
+        } else {
+            &self.non_lsp_eol_rows
+        };
+        DisplayMap::empty(width, snap.options.tab_width()).with_eol_rows(eol_rows.to_vec())
+    }
+
+    fn visual_top(&self, snap: &BufSnapshot, settings: &UserSettings, top: usize) -> usize {
+        if top == 0 {
+            return 0;
+        }
+        self.display_map(snap, settings).map_or(top, |mut map| {
+            map.extend_to_char(&snap.buffer, snap.buffer.line_col_position(top, 0));
+            map.logical_to_first_visual(top)
+        })
+    }
 }
 
 fn reject_callback(callback: Option<&LuaFunction>, name: &str) -> LuaResult<()> {
@@ -425,11 +477,13 @@ fn split(lua: &Lua, id: u64, opts: &LuaTable) -> LuaResult<u64> {
     })?;
     let mut provisional = entry.clone();
     provisional.id = new;
+    provisional.options = crate::split::window::WindowOptions::default();
     if let Some(buf) = buf {
         provisional.buf = usize::try_from(buf).map_err(LuaError::external)?;
     }
     provisional.top = 0;
     provisional.left = 0;
+    provisional.top_visual = 0;
     state.win_list.push(provisional);
     state.synced.win_list = None;
     state.mutations.push(PluginMutation::SplitWindow {
@@ -483,12 +537,8 @@ fn set_scroll(lua: &Lua, id: u64, top: i64, left: i64) -> LuaResult<()> {
     let entry = open(lua, id)?;
     let shared = state_rc(lua)?;
     let mut state = shared.borrow_mut();
-    let buf = buf_id(&entry)?;
-    let total = state
-        .snapshot(buf)
-        .ok_or_else(|| LuaError::RuntimeError(format!("buffer {buf} is closed")))?
-        .buffer
-        .get_total_lines();
+    let snap = window_buffer(&state, &entry)?;
+    let total = snap.buffer.get_total_lines();
     let out_of_range = || LuaError::RuntimeError("scroll out of range".into());
     let top = usize::try_from(top)
         .ok()
@@ -496,17 +546,7 @@ fn set_scroll(lua: &Lua, id: u64, top: i64, left: i64) -> LuaResult<()> {
         .filter(|&t| t < total)
         .ok_or_else(out_of_range)?;
     let left = usize::try_from(left).map_err(|_| out_of_range())?;
-    let top_visual = if let Some((width, tab_width)) = entry.wrap {
-        let snap = state
-            .snapshot(buf)
-            .ok_or_else(|| LuaError::RuntimeError(format!("buffer {buf} is closed")))?;
-        let mut map =
-            crate::wrap::DisplayMap::empty(width, tab_width).with_eol_rows(entry.eol_rows.to_vec());
-        map.extend_to_char(&snap.buffer, snap.buffer.line_col_position(top, 0));
-        map.logical_to_first_visual(top)
-    } else {
-        top
-    };
+    let top_visual = entry.visual_top(snap, &state.user_settings, top);
     if !state.is_active {
         return Err(LuaError::RuntimeError(
             "cannot set scroll: plugin generation is retired".to_string(),
@@ -532,16 +572,11 @@ fn set_scroll(lua: &Lua, id: u64, top: i64, left: i64) -> LuaResult<()> {
 
 fn visible_range(lua: &Lua, id: u64) -> LuaResult<(i64, i64)> {
     let entry = open(lua, id)?;
-    let buf = buf_id(&entry)?;
     let shared = state_rc(lua)?;
     let state = shared.borrow();
-    let snap = state
-        .snapshot(buf)
-        .ok_or_else(|| LuaError::RuntimeError(format!("buffer {buf} is closed")))?;
+    let snap = window_buffer(&state, &entry)?;
     let rows = entry.visible_rows.saturating_sub(1);
-    if let Some((width, tab_width)) = entry.wrap {
-        let mut map =
-            crate::wrap::DisplayMap::empty(width, tab_width).with_eol_rows(entry.eol_rows.to_vec());
+    if let Some(mut map) = entry.display_map(snap, &state.user_settings) {
         map.extend_to_row(&snap.buffer, entry.top_visual.saturating_add(rows.max(1)));
         let first = map
             .get_visual_row(entry.top_visual)
@@ -568,9 +603,7 @@ fn screen_pos(lua: &Lua, id: u64, pos: &LuaTable) -> LuaResult<Option<LuaTable>>
     let chars = handles_api::cursor_offset(lua, buf, pos)?;
     let shared = state_rc(lua)?;
     let state = shared.borrow();
-    let snap = state
-        .snapshot(buf)
-        .ok_or_else(|| LuaError::RuntimeError(format!("buffer {buf} is closed")))?;
+    let snap = window_buffer(&state, &entry)?;
     let buffer = &snap.buffer;
     let (line, _) = buffer.char_to_row_byte_col(chars);
     let line_start = buffer.line_col_position(line, 0);
@@ -582,30 +615,33 @@ fn screen_pos(lua: &Lua, id: u64, pos: &LuaTable) -> LuaResult<Option<LuaTable>>
         .filter(|(offset, _)| *offset >= start_byte && *offset <= cursor_byte)
         .map(|(_, width)| *width)
         .sum();
-    let (visual_row, visual_col, top) = if let Some((width, tab_width)) = entry.wrap {
-        let mut map =
-            crate::wrap::DisplayMap::empty(width, tab_width).with_eol_rows(entry.eol_rows.to_vec());
-        map.extend_to_char(buffer, chars);
-        (
-            map.char_to_visual_row(chars),
-            map.char_to_visual_col(chars, buffer) + leading,
-            entry.top_visual,
-        )
-    } else {
-        (
-            line,
-            crate::render::calculate_cursor_column_at(buffer, line, entry.tab_width, chars)
-                + leading,
-            entry.top,
-        )
-    };
+    let (visual_row, visual_col, top) =
+        if let Some(mut map) = entry.display_map(snap, &state.user_settings) {
+            map.extend_to_char(buffer, chars);
+            (
+                map.char_to_visual_row(chars),
+                map.char_to_visual_col(chars, buffer) + leading,
+                entry.top_visual,
+            )
+        } else {
+            (
+                line,
+                crate::render::calculate_cursor_column_at(
+                    buffer,
+                    line,
+                    snap.options.tab_width(),
+                    chars,
+                ) + leading,
+                entry.top,
+            )
+        };
     let Some(row) = visual_row.checked_sub(top) else {
         return Ok(None);
     };
     let Some(col) = visual_col.checked_sub(entry.left) else {
         return Ok(None);
     };
-    let col = col.saturating_add(entry.gutter);
+    let col = col.saturating_add(entry.gutter(snap));
     if row >= entry.visible_rows.saturating_sub(1) || col >= entry.visible_cols {
         return Ok(None);
     }

@@ -688,7 +688,7 @@ impl SplitTree {
         self.windows.get(&id)
     }
 
-    pub(super) fn get_window_mut(&mut self, id: WindowId) -> Option<&mut Window> {
+    pub(crate) fn get_window_mut(&mut self, id: WindowId) -> Option<&mut Window> {
         self.windows.get_mut(&id)
     }
 

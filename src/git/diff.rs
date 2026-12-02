@@ -18,9 +18,10 @@ pub(crate) struct DiffLine {
     /// Line text with the leading `+`/`-`/` ` marker stripped; no trailing newline.
     pub(crate) content: String,
     /// 1-based line number on the old side. `None` for a pure addition.
-    pub(super) old_lineno: Option<u32>,
+    pub(crate) old_lineno: Option<u32>,
     /// 1-based line number on the new side. `None` for a pure deletion.
-    pub(super) new_lineno: Option<u32>,
+    pub(crate) new_lineno: Option<u32>,
+    pub(crate) no_newline: bool,
 }
 
 /// One `@@ -old_start,old_lines +new_start,new_lines @@` block.
@@ -41,14 +42,14 @@ pub(crate) struct Hunk {
 pub(crate) struct FileDiff {
     /// `None` when the file doesn't exist on the old side (new file, or the
     /// `--- /dev/null` line was seen).
-    old_path: Option<PathBuf>,
+    pub(crate) old_path: Option<PathBuf>,
     /// `None` when the file doesn't exist on the new side (deleted file, or
     /// the `+++ /dev/null` line was seen).
-    new_path: Option<PathBuf>,
+    pub(crate) new_path: Option<PathBuf>,
     // Markers can combine (e.g. rename plus binary), so they are flags, not an enum.
     markers: FileMarkers,
-    old_mode: Option<String>,
-    new_mode: Option<String>,
+    pub(crate) old_mode: Option<String>,
+    pub(crate) new_mode: Option<String>,
     /// `similarity index NN%` from a rename/copy header, if present.
     similarity: Option<u8>,
     pub(crate) hunks: Vec<Hunk>,
@@ -152,6 +153,7 @@ pub(crate) fn filter_hunk_to_lines<S: std::hash::BuildHasher>(
                 content: line.content.clone(),
                 old_lineno: line.old_lineno,
                 new_lineno: line.new_lineno,
+                no_newline: line.no_newline,
             }),
         })
         .collect();
@@ -216,7 +218,7 @@ pub(crate) fn diff_line_change_block(
 #[must_use]
 pub(crate) fn parse_unified_diff(input: &str) -> Vec<FileDiff> {
     let mut files = Vec::new();
-    let mut lines = input.lines().peekable();
+    let mut lines = input.split_terminator('\n').peekable();
 
     while let Some(line) = lines.next() {
         if line.starts_with("diff --git ") {
@@ -284,14 +286,14 @@ fn apply_header_line(file: &mut FileDiff, line: &str) {
         file.new_mode = Some(mode.to_string());
     } else if let Some(path) = line.strip_prefix("rename from ") {
         file.markers.insert(FileMarkers::RENAME);
-        file.old_path = Some(PathBuf::from(path));
+        file.old_path = Some(PathBuf::from(super::decoded_path(path).as_ref()));
     } else if let Some(path) = line.strip_prefix("rename to ") {
         file.markers.insert(FileMarkers::RENAME);
-        file.new_path = Some(PathBuf::from(path));
+        file.new_path = Some(PathBuf::from(super::decoded_path(path).as_ref()));
     } else if let Some(path) = line.strip_prefix("copy from ") {
-        file.old_path = Some(PathBuf::from(path));
+        file.old_path = Some(PathBuf::from(super::decoded_path(path).as_ref()));
     } else if let Some(path) = line.strip_prefix("copy to ") {
-        file.new_path = Some(PathBuf::from(path));
+        file.new_path = Some(PathBuf::from(super::decoded_path(path).as_ref()));
     } else if let Some(pct) = line
         .strip_prefix("similarity index ")
         .and_then(|s| s.strip_suffix('%'))
@@ -309,10 +311,12 @@ fn apply_header_line(file: &mut FileDiff, line: &str) {
 }
 
 fn strip_ab_prefix(path: &str) -> PathBuf {
+    let path = path.strip_suffix('\t').unwrap_or(path);
+    let path = super::decoded_path(path);
     let path = path
         .strip_prefix("a/")
         .or_else(|| path.strip_prefix("b/"))
-        .unwrap_or(path);
+        .unwrap_or(&path);
     PathBuf::from(path)
 }
 
@@ -367,8 +371,10 @@ fn consume_hunk_body<'a, I: Iterator<Item = &'a str>>(hunk: &mut Hunk, lines: &m
         }
         lines.next();
 
-        if line.starts_with('\\') {
-            // "\ No newline at end of file";  not a content line.
+        if line == "\\ No newline at end of file" {
+            if let Some(line) = hunk.lines.last_mut() {
+                line.no_newline = true;
+            }
             continue;
         }
 
@@ -411,6 +417,7 @@ fn consume_hunk_body<'a, I: Iterator<Item = &'a str>>(hunk: &mut Hunk, lines: &m
             content: content.to_string(),
             old_lineno: old_lineno_for_line,
             new_lineno: new_lineno_for_line,
+            no_newline: false,
         });
     }
 }

@@ -31,6 +31,7 @@ pub(crate) struct FileSaveJob {
     line_ending: LineEnding,
     has_bom: bool,
     saved_seq: EditSeq,
+    overwrite: bool,
 }
 
 impl FileSaveJob {
@@ -42,6 +43,7 @@ impl FileSaveJob {
         line_ending: LineEnding,
         has_bom: bool,
         saved_seq: EditSeq,
+        overwrite: bool,
     ) -> Self {
         Self {
             document_id,
@@ -50,6 +52,7 @@ impl FileSaveJob {
             line_ending,
             has_bom,
             saved_seq,
+            overwrite,
         }
     }
 }
@@ -101,7 +104,12 @@ impl FileSaveJob {
         if signal.is_cancelled() {
             return Ok(None);
         }
-        temp.persist(&self.path).map_err(|err| err.error)?;
+        if self.overwrite {
+            temp.persist(&self.path)
+        } else {
+            temp.persist_noclobber(&self.path)
+        }
+        .map_err(|err| err.error)?;
         Ok(Some(hash.finalize().into()))
     }
 }

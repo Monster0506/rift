@@ -839,9 +839,9 @@ dependencies = [
 
 [[package]]
 name = "monster-regex"
-version = "0.2.5"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ea3d339887120008d154419f0355b8e3f5eb50b7a36b81469dc7d9d68f648cb"
+checksum = "f8c2a1a18e44a3c5f67f361c6a31b5a3a93916a49c548db88f9b11011a7e9672"
 dependencies = [
  "memchr",
 ]

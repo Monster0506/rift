@@ -112,6 +112,18 @@ fn set_cursor_hold_delay(
     }
 }
 
+fn set_hold_timeout(settings: &mut UserSettings, value: &SettingValue) -> Result<(), SettingError> {
+    match value {
+        &SettingValue::Integer(n) => {
+            settings.hold_timeout_ms = n as u64;
+            Ok(())
+        }
+        _ => Err(SettingError::ValidationError(
+            "Expected integer".to_string(),
+        )),
+    }
+}
+
 fn set_poll_rate(settings: &mut UserSettings, value: &SettingValue) -> Result<(), SettingError> {
     match value {
         &SettingValue::Integer(n) => {
@@ -300,6 +312,10 @@ const fn get_cmd_window_height(s: &UserSettings) -> SettingValue {
 
 fn get_cursor_hold_delay(s: &UserSettings) -> SettingValue {
     SettingValue::Integer(usize::try_from(s.cursor_hold_delay_ms).unwrap_or(usize::MAX))
+}
+
+fn get_hold_timeout(s: &UserSettings) -> SettingValue {
+    SettingValue::Integer(usize::try_from(s.hold_timeout_ms()).unwrap_or(usize::MAX))
 }
 
 fn get_poll_rate(s: &UserSettings) -> SettingValue {
@@ -874,6 +890,18 @@ const SETTINGS: &[SettingDescriptor<UserSettings>] = &[
         set: set_cursor_hold_delay,
         get: get_cursor_hold_delay,
         effect: SettingEffect::CursorHoldDelay,
+    },
+    SettingDescriptor {
+        name: "plugins.hold_timeout_ms",
+        aliases: &[],
+        description: "Maximum time in milliseconds to wait for a save held by a plugin",
+        ty: SettingType::Integer {
+            min: Some(0),
+            max: Some(60_000),
+        },
+        set: set_hold_timeout,
+        get: get_hold_timeout,
+        effect: SettingEffect::None,
     },
     SettingDescriptor {
         name: "editor.poll_rate",

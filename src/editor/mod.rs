@@ -106,21 +106,17 @@ fn resolve_wrap_params(
     global_soft_wrap: bool,
     global_wrap_width: Option<usize>,
 ) -> Option<(usize, usize)> {
-    use crate::document::definitions::WrapMode;
     if doc.projection() != crate::document::runtime::TextProjectionPolicy::PlainText {
         return None;
     }
-    let w = match window_wrap.or_else(|| doc.options().wrap()) {
-        Some(WrapMode::Off) => return None,
-        Some(mode) => mode.resolve(content_width),
-        None => {
-            if !global_soft_wrap {
-                return None;
-            }
-            global_wrap_width.unwrap_or(content_width)
-        }
-    };
-    Some((w, doc.options().tab_width()))
+    doc.options()
+        .view_wrap_width(
+            window_wrap,
+            content_width,
+            global_soft_wrap,
+            global_wrap_width,
+        )
+        .map(|width| (width, doc.options().tab_width()))
 }
 
 fn window_wrap_params(
@@ -177,6 +173,8 @@ pub struct Editor<T: TerminalBackend> {
     pub(crate) job_manager: crate::job_manager::JobManager,
     scheduler: scheduler::Scheduler,
     keymap: KeyMap,
+    #[cfg(feature = "plugins")]
+    buffer_keymaps: std::collections::HashMap<DocumentId, KeyMap>,
     split_tree: SplitTree,
     input: pending_grammar::InputState,
     replace_originals: Vec<replace_mode::ReplaceEntry>,

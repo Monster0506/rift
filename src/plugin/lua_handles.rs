@@ -112,10 +112,17 @@ fn add_history_methods<M: mlua::UserDataMethods<BufHandle>>(methods: &mut M) {
         },
     );
     methods.add_method("undo_join", |lua, this, ()| {
-        unsupported(lua, this.id, "b:undo_join")
+        queue_history(
+            lua,
+            this.id,
+            PluginMutation::UndoJoin {
+                buf: DocumentId::new(this.id),
+            },
+            false,
+        )
     });
-    methods.add_method("undo_tree", |lua, this, _callback: Option<LuaFunction>| {
-        unsupported(lua, this.id, "b:undo_tree")
+    methods.add_method("undo_tree", |lua, this, callback: LuaFunction| {
+        queue_undo_tree(lua, this.id, callback)
     });
 }
 
@@ -749,11 +756,42 @@ fn step_history(
     )
 }
 
-fn unsupported(lua: &Lua, id: u64, name: &str) -> LuaResult<()> {
-    is_open(lua, id)?;
-    Err(LuaError::RuntimeError(format!(
-        "{name} is not supported yet"
-    )))
+fn queue_undo_tree(lua: &Lua, id: u64, callback: LuaFunction) -> LuaResult<()> {
+    let shared = shared_state(lua)?;
+    let mut state = shared.borrow_mut();
+    if state.snapshot(id).is_none() {
+        return Err(LuaError::RuntimeError(format!("buffer {id} is closed")));
+    }
+    if !state.is_active {
+        return Err(LuaError::RuntimeError(
+            "cannot read history: plugin generation is retired".into(),
+        ));
+    }
+    let owner = state.current_plugin.clone();
+    let callback = lua.create_registry_value(callback)?;
+    state.mutations.push(PluginMutation::UndoTree {
+        buf: DocumentId::new(id),
+        callback,
+        owner,
+    });
+    Ok(())
+}
+
+pub(super) fn undo_tree_table(
+    lua: &Lua,
+    nodes: &[crate::history::UndoNode],
+) -> LuaResult<LuaTable> {
+    let tree = lua.create_table_with_capacity(nodes.len(), 0)?;
+    for (index, node) in nodes.iter().enumerate() {
+        let entry = lua.create_table_with_capacity(0, 5)?;
+        entry.raw_set("seq", lua_int(node.seq))?;
+        entry.raw_set("parent", node.parent.map(lua_int))?;
+        entry.raw_set("time", lua_int(node.time))?;
+        entry.raw_set("current", node.current)?;
+        entry.raw_set("saved", node.saved)?;
+        tree.raw_set(index + 1, entry)?;
+    }
+    Ok(tree)
 }
 
 pub(super) fn cursor_at(lua: &Lua, id: u64, chars: usize) -> LuaResult<LuaTable> {
@@ -910,6 +948,13 @@ fn queue_open(lua: &Lua, id: u64, what: &str, mutation: PluginMutation) -> LuaRe
     }
     state.mutations.push(mutation);
     Ok(())
+}
+
+fn unsupported(lua: &Lua, id: u64, name: &str) -> LuaResult<()> {
+    is_open(lua, id)?;
+    Err(LuaError::RuntimeError(format!(
+        "{name} is not supported yet"
+    )))
 }
 
 fn unsupported_callback(what: &str, callback: Option<&LuaFunction>) -> LuaResult<()> {
@@ -1087,20 +1132,25 @@ fn file_options(
     opts: Option<LuaTable>,
     what: &str,
     with_path: bool,
-) -> LuaResult<(bool, Option<String>)> {
+) -> LuaResult<(bool, Option<String>, bool)> {
     let mut force = false;
     let mut path = None;
+    let mut no_hooks = false;
     if let Some(opts) = opts {
         for pair in opts.pairs::<String, LuaValue>() {
             let (key, value) = pair?;
             match key.as_str() {
                 "force" => force = bool::from_lua(value, lua)?,
                 "path" if with_path => path = Some(String::from_lua(value, lua)?),
-                "no_hooks" if with_path => {
-                    return Err(LuaError::RuntimeError(
-                        "b:save option \"no_hooks\" is not supported yet".into(),
-                    ));
-                }
+                "no_hooks" if with_path => match value {
+                    LuaValue::Boolean(value) => no_hooks = value,
+                    other => {
+                        return Err(LuaError::RuntimeError(format!(
+                            "b:save option \"no_hooks\" must be a boolean, got {}",
+                            other.type_name()
+                        )));
+                    }
+                },
                 other => {
                     return Err(LuaError::RuntimeError(format!(
                         "unknown {what} option \"{other}\""
@@ -1109,7 +1159,7 @@ fn file_options(
             }
         }
     }
-    Ok((force, path))
+    Ok((force, path, no_hooks))
 }
 
 fn save(
@@ -1119,7 +1169,7 @@ fn save(
     callback: Option<&LuaFunction>,
 ) -> LuaResult<()> {
     unsupported_callback("b:save", callback)?;
-    let (force, path) = file_options(lua, opts, "b:save", true)?;
+    let (force, path, no_hooks) = file_options(lua, opts, "b:save", true)?;
     queue_open(
         lua,
         id,
@@ -1128,6 +1178,7 @@ fn save(
             buf: DocumentId::new(id),
             force,
             path,
+            no_hooks,
         },
     )
 }
@@ -1139,7 +1190,7 @@ fn reload(
     callback: Option<&LuaFunction>,
 ) -> LuaResult<()> {
     unsupported_callback("b:reload", callback)?;
-    let (force, _) = file_options(lua, opts, "b:reload", false)?;
+    let (force, _, _) = file_options(lua, opts, "b:reload", false)?;
     queue_open(
         lua,
         id,

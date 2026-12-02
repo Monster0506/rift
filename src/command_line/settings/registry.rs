@@ -293,12 +293,7 @@ impl<T> SettingsRegistry<T> {
         Ok(SettingValue::Color(color))
     }
 
-    pub(crate) fn set(
-        &self,
-        name: &str,
-        value: Option<&str>,
-        target: &mut T,
-    ) -> Result<&'static SettingDescriptor<T>, RiftError> {
+    fn resolve_descriptor(&self, name: &str) -> Result<&'static SettingDescriptor<T>, RiftError> {
         let unknown = || RiftError {
             severity: ErrorSeverity::Error,
             kind: ErrorType::Settings,
@@ -318,11 +313,19 @@ impl<T> SettingsRegistry<T> {
             }
             MatchResult::Unknown(_) => return Err(unknown()),
         };
-        let settings: &'static [SettingDescriptor<T>] = self.settings;
-        let desc = settings
+        self.settings
             .iter()
             .find(|d| d.name == matched_name)
-            .ok_or_else(unknown)?;
+            .ok_or_else(unknown)
+    }
+
+    pub(crate) fn set(
+        &self,
+        name: &str,
+        value: Option<&str>,
+        target: &mut T,
+    ) -> Result<&'static SettingDescriptor<T>, RiftError> {
+        let desc = self.resolve_descriptor(name)?;
         let value = value.ok_or_else(|| RiftError {
             severity: ErrorSeverity::Error,
             kind: ErrorType::Settings,

@@ -177,7 +177,7 @@ fn parse_entry_line(line: &str) -> Option<StatusEntry> {
 
 fn bare_entry(path: &str, kind: EntryKind) -> StatusEntry {
     StatusEntry {
-        path: PathBuf::from(path),
+        path: PathBuf::from(super::decoded_path(path).as_ref()),
         orig_path: None,
         index_state: FileState::Unmodified,
         worktree_state: FileState::Unmodified,
@@ -214,7 +214,7 @@ fn parse_ordinary(rest: &str) -> Option<StatusEntry> {
     let (fields, path) = split_fixed_fields(rest, 7)?;
     let (index_state, worktree_state) = parse_xy(fields[0])?;
     Some(StatusEntry {
-        path: PathBuf::from(path),
+        path: PathBuf::from(super::decoded_path(path).as_ref()),
         orig_path: None,
         index_state,
         worktree_state,
@@ -229,8 +229,8 @@ fn parse_renamed(rest: &str) -> Option<StatusEntry> {
     let score = fields[7].to_string();
     let (path, orig_path) = tail.split_once('\t')?;
     Some(StatusEntry {
-        path: PathBuf::from(path),
-        orig_path: Some(PathBuf::from(orig_path)),
+        path: PathBuf::from(super::decoded_path(path).as_ref()),
+        orig_path: Some(PathBuf::from(super::decoded_path(orig_path).as_ref())),
         index_state,
         worktree_state,
         kind: EntryKind::RenamedOrCopied { score },
@@ -242,7 +242,7 @@ fn parse_unmerged(rest: &str) -> Option<StatusEntry> {
     let (fields, path) = split_fixed_fields(rest, 9)?;
     let (index_state, worktree_state) = parse_xy(fields[0])?;
     Some(StatusEntry {
-        path: PathBuf::from(path),
+        path: PathBuf::from(super::decoded_path(path).as_ref()),
         orig_path: None,
         index_state,
         worktree_state,

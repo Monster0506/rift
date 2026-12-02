@@ -60,7 +60,13 @@ impl Document {
             .is_some_and(|tx| !tx.is_empty())
     }
 
+    #[cfg(any(feature = "plugins", test))]
+    pub(crate) const fn join_next_edit(&mut self) {
+        self.history.join_next_edit();
+    }
+
     pub(crate) fn checkpoint_edit_session(&mut self) {
+        self.history.cancel_undo_join();
         if !self.has_pending_edits() {
             return;
         }
@@ -99,16 +105,36 @@ impl Document {
                     self.pending_annotation_snapshot = None;
                 } else {
                     tx.cursor_after = Some(self.buffer.cursor());
-                    self.history.push(tx, None);
-                    if let Some(snapshot) = self.pending_annotation_snapshot.take() {
-                        self.annotation_undo_stack
-                            .push(AnnotationUndo::Snapshot(snapshot));
-                        self.annotation_redo_stack.clear();
-                    }
+                    let snapshot = self.pending_annotation_snapshot.take();
+                    self.commit_history_edit(tx, snapshot.map(AnnotationUndo::Snapshot));
                 }
             }
             self.settle_syntax();
         }
+    }
+
+    pub(in crate::document) fn commit_history_edit(
+        &mut self,
+        tx: EditTransaction,
+        annotations: Option<AnnotationUndo>,
+    ) {
+        let previous = self.history.current_seq();
+        let joined = self.history.push(tx, None) == previous;
+        let Some(entry) = annotations else {
+            return;
+        };
+        let stack = &mut self.annotation_undo_stack;
+        let entry = match if joined { stack.pop() } else { None } {
+            Some(snapshot @ AnnotationUndo::Snapshot(_)) => snapshot,
+            Some(AnnotationUndo::Joined(mut entries)) => {
+                entries.push(entry);
+                AnnotationUndo::Joined(entries)
+            }
+            Some(first) => AnnotationUndo::Joined(vec![first, entry]),
+            None => entry,
+        };
+        stack.push(entry);
+        self.annotation_redo_stack.clear();
     }
 
     #[cfg(test)]
@@ -243,51 +269,44 @@ impl Document {
         resolved.unwrap_or(0) + pos.col as usize
     }
 
-    fn restore_annotations_for_undo(&mut self, entry: AnnotationUndo) {
-        match entry {
-            AnnotationUndo::Snapshot(snapshot) => {
-                self.annotation_redo_stack
-                    .push(AnnotationUndo::Snapshot(self.annotations.snapshot()));
-                self.annotations.restore(snapshot);
-            }
-            AnnotationUndo::Insertion {
-                start,
-                new_end,
-                line_inserts,
-            } => {
-                self.annotation_redo_stack.push(AnnotationUndo::Insertion {
-                    start,
-                    new_end,
-                    line_inserts: line_inserts.clone(),
-                });
-                self.annotations.on_edit(start, new_end, start);
-                for at in line_inserts.iter().rev() {
-                    self.annotations.undo_line_inserted(*at);
-                }
-            }
-        }
+    fn restore_annotations_for_undo(&mut self, mut entry: AnnotationUndo) {
+        self.replay_annotation_undo(&mut entry, true);
+        self.annotation_redo_stack.push(entry);
     }
 
-    fn restore_annotations_for_redo(&mut self, entry: AnnotationUndo) {
+    fn restore_annotations_for_redo(&mut self, mut entry: AnnotationUndo) {
+        self.replay_annotation_undo(&mut entry, false);
+        self.annotation_undo_stack.push(entry);
+    }
+
+    fn replay_annotation_undo(&mut self, entry: &mut AnnotationUndo, undo: bool) {
         match entry {
             AnnotationUndo::Snapshot(snapshot) => {
-                self.annotation_undo_stack
-                    .push(AnnotationUndo::Snapshot(self.annotations.snapshot()));
-                self.annotations.restore(snapshot);
+                let inverse = self.annotations.snapshot();
+                self.annotations
+                    .restore(std::mem::replace(snapshot, inverse));
             }
             AnnotationUndo::Insertion {
                 start,
                 new_end,
                 line_inserts,
             } => {
-                self.annotation_undo_stack.push(AnnotationUndo::Insertion {
-                    start,
-                    new_end,
-                    line_inserts: line_inserts.clone(),
-                });
-                self.annotations.on_edit(start, start, new_end);
-                for at in &line_inserts {
-                    self.annotations.on_line_inserted(*at);
+                if undo {
+                    self.annotations.on_edit(*start, *new_end, *start);
+                    for &at in line_inserts.iter().rev() {
+                        self.annotations.undo_line_inserted(at);
+                    }
+                } else {
+                    self.annotations.on_edit(*start, *start, *new_end);
+                    for &at in line_inserts.iter() {
+                        self.annotations.on_line_inserted(at);
+                    }
+                }
+            }
+            AnnotationUndo::Joined(entries) => {
+                entries.reverse();
+                for entry in entries {
+                    self.replay_annotation_undo(entry, undo);
                 }
             }
         }

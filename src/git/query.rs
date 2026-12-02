@@ -148,6 +148,24 @@ pub(crate) enum GitOutput {
     },
 }
 
+#[cfg(feature = "plugins")]
+pub(crate) fn run_typed(
+    repo_root: &Path,
+    query: &GitQuery,
+    view: GitView,
+) -> Result<GitOutput, RiftError> {
+    let args = query.with_flags(&view.flags().unwrap_or_default());
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let output = super::run_checked(repo_root, &args)?;
+    view.parse(repo_root, &output).ok_or_else(|| {
+        RiftError::new(
+            crate::error::ErrorType::Execution,
+            "GIT_PARSE_FAILED",
+            format!("could not parse git {} output", query.label()),
+        )
+    })
+}
+
 /// # Errors
 /// Returns `Err` when `git` cannot be spawned.
 pub(crate) fn run(

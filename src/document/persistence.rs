@@ -51,6 +51,10 @@ impl Document {
         self.file_path = Some(Self::normalize_path(path.as_ref()));
     }
 
+    pub(crate) fn replace_path(&mut self, path: Option<PathBuf>) -> Option<PathBuf> {
+        std::mem::replace(&mut self.file_path, path)
+    }
+
     /// Normalize a path to an absolute path.
     pub(super) fn normalize_path(path: &Path) -> PathBuf {
         crate::fs_backend::backend().canonicalize(path)

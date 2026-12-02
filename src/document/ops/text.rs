@@ -622,6 +622,7 @@ impl Document {
         self.content_version = self.content_version.wrapping_add(1);
         #[cfg(feature = "lsp")]
         self.pending_lsp_edits.push(op.clone());
+        self.history.note_edit(self.current_transaction.as_ref());
         if let Some(tx) = &mut self.current_transaction {
             tx.record(op);
         } else {
@@ -639,13 +640,11 @@ impl Document {
                     AnnotationUndo::Snapshot(self.annotations.snapshot())
                 }
             };
-            self.annotation_undo_stack.push(entry);
-            self.annotation_redo_stack.clear();
             let mut tx = EditTransaction::new(description);
             tx.cursor_before = Some(cursor_before);
             tx.record(op);
             tx.cursor_after = Some(self.buffer.cursor());
-            self.history.push(tx, None);
+            self.commit_history_edit(tx, Some(entry));
         }
     }
 }

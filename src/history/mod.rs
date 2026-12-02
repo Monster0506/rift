@@ -265,6 +265,15 @@ impl EditNode {
     }
 }
 
+#[cfg(feature = "plugins")]
+pub(crate) struct UndoNode {
+    pub(crate) seq: EditSeq,
+    pub(crate) parent: Option<EditSeq>,
+    pub(crate) time: u64,
+    pub(crate) current: bool,
+    pub(crate) saved: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct ReplayPath {
     pub(crate) undo_ops: Vec<EditTransaction>,
@@ -298,6 +307,8 @@ pub struct UndoTree {
     next_seq: EditSeq,
     pub(crate) root_seq: EditSeq,
     pub(crate) saved_seq: EditSeq,
+    join_next_edit: bool,
+    join_transaction: Option<EditSeq>,
 
     checkpoint_interval: u64,
     checkpoint_memory_threshold: usize,
@@ -323,6 +334,8 @@ impl UndoTree {
             next_seq: 1,
             root_seq: 0,
             saved_seq: 0,
+            join_next_edit: false,
+            join_transaction: None,
             checkpoint_interval,
             checkpoint_memory_threshold: memory_threshold,
             edits_since_checkpoint: 0,
@@ -347,11 +360,43 @@ impl UndoTree {
         self.current
     }
 
+    #[cfg(feature = "plugins")]
+    pub(crate) fn undo_nodes(&self) -> impl ExactSizeIterator<Item = UndoNode> + '_ {
+        self.nodes.values().map(|node| UndoNode {
+            seq: node.seq,
+            parent: node.parent,
+            time: node
+                .timestamp
+                .duration_since(crate::time::UNIX_EPOCH)
+                .map_or(0, |time| time.as_secs()),
+            current: node.seq == self.current,
+            saved: node.seq == self.saved_seq,
+        })
+    }
+
+    #[cfg(any(feature = "plugins", test))]
+    pub(crate) const fn join_next_edit(&mut self) {
+        self.join_next_edit = true;
+    }
+
+    pub(crate) const fn cancel_undo_join(&mut self) {
+        self.join_next_edit = false;
+    }
+
+    pub(crate) fn note_edit(&mut self, transaction: Option<&EditTransaction>) {
+        if std::mem::take(&mut self.join_next_edit)
+            && transaction.is_none_or(EditTransaction::is_empty)
+        {
+            self.join_transaction = Some(self.current);
+        }
+    }
+
     pub fn undo(&mut self) -> Option<&EditTransaction> {
         let current_node = self.nodes.get(&self.current)?;
         let parent_seq = current_node.parent?;
 
         self.current = parent_seq;
+        self.cancel_undo_join();
 
         self.nodes
             .get(&(parent_seq + 1))
@@ -387,6 +432,7 @@ impl UndoTree {
         let child_seq = *current_node.children.get(child_idx)?;
 
         self.current = child_seq;
+        self.cancel_undo_join();
 
         self.nodes.get(&child_seq).map(|n| &n.transaction)
     }
@@ -523,6 +569,9 @@ impl UndoTree {
             }
         }
 
+        if self.current != target {
+            self.cancel_undo_join();
+        }
         self.current = target;
 
         debug_assert_eq!(
@@ -567,6 +616,26 @@ impl UndoTree {
         transaction: EditTransaction,
         snapshot: Option<DocumentSnapshot>,
     ) -> EditSeq {
+        let joinable = self.join_transaction.take() == Some(self.current)
+            && snapshot.is_none()
+            && self.can_undo()
+            && self.current != self.saved_seq;
+        if joinable {
+            if let Some(node) = self.nodes.get_mut(&self.current) {
+                if node.children.is_empty() {
+                    self.total_memory += transaction
+                        .ops
+                        .iter()
+                        .map(EditOperation::estimated_size)
+                        .sum::<usize>();
+                    node.transaction.ops.extend(transaction.ops);
+                    node.transaction.cursor_after = transaction.cursor_after;
+                    node.snapshot = None;
+                    return self.current;
+                }
+            }
+        }
+
         let seq = self.next_seq;
         self.next_seq += 1;
 
@@ -632,6 +701,8 @@ impl UndoTree {
         self.current = self.root_seq;
         self.next_seq = 1;
         self.saved_seq = self.root_seq;
+        self.join_next_edit = false;
+        self.join_transaction = None;
         self.total_memory = 0;
         self.edits_since_checkpoint = 0;
 

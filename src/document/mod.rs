@@ -68,6 +68,7 @@ enum AnnotationUndo {
         line_inserts: Vec<usize>,
     },
     Snapshot(Vec<crate::annotations::Annotation>),
+    Joined(Vec<Self>),
 }
 
 enum AnnotationUndoHint {
