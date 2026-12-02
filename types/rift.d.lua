@@ -6,6 +6,8 @@ function rift.action.list(...) end -- Rust
 function rift.action.register(...) end -- Rust
 function rift.action.run(...) end -- Rust
 function rift.add_package_path(...) end -- Rust
+function rift.api.describe(...) end -- Rust
+function rift.api.list(...) end -- Rust
 function rift.annotation.on_action(...) end -- Rust
 function rift.annotation.on_enter(...) end -- Rust
 function rift.annotation.on_leave(...) end -- Rust
@@ -63,6 +65,9 @@ function rift.event.off(...) end -- Rust
 function rift.event.on(...) end -- Rust
 function rift.event.once(...) end -- Rust
 function rift.exec_action(...) end -- Rust
+function rift.filetype.detect(...) end -- Rust
+function rift.filetype.list(...) end -- Rust
+function rift.filetype.register(...) end -- Rust
 function rift.fs.basename(...) end -- Rust
 function rift.fs.chdir(...) end -- Rust
 function rift.fs.cwd(...) end -- Rust
@@ -105,6 +110,8 @@ function rift.get_scroll(...) end -- Rust
 function rift.get_tab_width(...) end -- Rust
 function rift.get_window_size(...) end -- Rust
 function rift.get_word_at_cursor(...) end -- Lua
+function rift.grammar.register(...) end -- Rust
+function rift.help(...) end -- Rust
 function rift.highlight.add(...) end -- Rust
 function rift.highlight.clear(...) end -- Rust
 function rift.highlight.get(...) end -- Rust
@@ -127,6 +134,11 @@ function rift.json.decode(...) end -- Lua
 function rift.json.encode(...) end -- Lua
 function rift.lsp.cancel(...) end -- Rust
 function rift.lsp.clients(...) end -- Rust
+function rift.log.debug(...) end -- Rust
+function rift.log.error(...) end -- Rust
+function rift.log.info(...) end -- Rust
+function rift.log.warn(...) end -- Rust
+function rift.log.write(...) end -- Rust
 function rift.lsp.code_action(...) end -- Rust
 function rift.lsp.diagnostic_next(...) end -- Rust
 function rift.lsp.diagnostic_prev(...) end -- Rust
@@ -151,6 +163,7 @@ function rift.off(...) end -- Rust
 function rift.on(...) end -- Rust
 function rift.open_file(...) end -- Rust
 function rift.open_float(...) end -- Rust
+function rift.override(...) end -- Rust
 function rift.plugin.add_package_path(...) end -- Rust
 function rift.plugin.config(...) end -- Rust
 function rift.plugin.current(...) end -- Rust

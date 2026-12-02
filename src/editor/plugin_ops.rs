@@ -560,6 +560,7 @@ impl<T: TerminalBackend> Editor<T> {
                 mutation,
                 PluginMutation::UndoBreak { .. }
                     | PluginMutation::Notify { .. }
+                    | PluginMutation::Log { .. }
                     | PluginMutation::SetScroll(..)
                     | PluginMutation::SetWindowScroll { .. }
                     | PluginMutation::SetWindowCursor { .. }
@@ -579,6 +580,7 @@ impl<T: TerminalBackend> Editor<T> {
         }
         match mutation {
             PluginMutation::Notify { .. }
+            | PluginMutation::Log { .. }
             | PluginMutation::OpenFloat(_)
             | PluginMutation::CloseFloat
             | PluginMutation::SetCursorHoldDelay(_)
@@ -696,6 +698,12 @@ impl<T: TerminalBackend> Editor<T> {
         match mutation {
             PluginMutation::Notify { message, level } => {
                 self.notify(level, message);
+            }
+            PluginMutation::Log { message, level } => {
+                self.notify(
+                    super::ops::notify::NotificationDelivery::LogOnly(level),
+                    message,
+                );
             }
             PluginMutation::OpenFloat(content) => self.popup.open(content),
             PluginMutation::CloseFloat => self.popup.close(),

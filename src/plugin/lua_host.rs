@@ -625,9 +625,6 @@ pub(super) struct LuaHost {
 }
 
 const PRELUDE: &str = r#"
--- rift.log level constants
-rift.log = { DEBUG = "debug", INFO = "info", WARN = "warn", ERROR = "error" }
-
 function rift.get_current_line(opts)
     local row = select(1, rift.get_cursor(opts))
     local lines = rift.get_lines(row, row, opts)
@@ -1104,6 +1101,7 @@ impl LuaHost {
         Self::register_search(&lua, &api, &shared)?;
         Self::register_keymaps(&lua, &api, &shared)?;
         Self::register_windows(&lua, &api, &shared)?;
+        core_api::register(&lua, &api, &shared)?;
         windows_api::register(&lua, &api, &shared)?;
         options_api::register(&lua, &api, &shared)?;
         events_api::register(&lua, &api, &shared)?;
@@ -2140,6 +2138,8 @@ mod highlight_api;
 #[path = "lua_timers.rs"]
 mod timer_api;
 
+#[path = "lua_core.rs"]
+mod core_api;
 #[path = "lua_search.rs"]
 mod search_api;
 

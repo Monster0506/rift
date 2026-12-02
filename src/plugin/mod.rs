@@ -199,6 +199,10 @@ pub(crate) enum PluginMutation {
         message: String,
         level: NotificationType,
     },
+    Log {
+        message: String,
+        level: NotificationType,
+    },
     AppendLines {
         buf: DocumentId,
         lines: Vec<String>,
