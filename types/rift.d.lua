@@ -179,6 +179,14 @@ function Buf:opt(name) end
 ---@param name string
 ---@param value OptValue
 function Buf:set_opt(name, value) end
+---@param name string motion id without the "editor:move:" prefix, e.g. "word:next"
+---@param opts? { count?: integer, from?: Pos }
+---@return Pos
+function Buf:resolve_motion(name, opts) end
+---@param spec string "inner:word", "around:paren" or Vim notation such as "iw"
+---@param opts? { count?: integer, pos?: Pos }
+---@return Range?
+function Buf:resolve_textobject(spec, opts) end
 ---@param count? integer
 ---@param callback? fun()
 function Buf:undo(count, callback) end

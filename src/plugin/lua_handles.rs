@@ -172,6 +172,18 @@ fn add_line_methods<M: mlua::UserDataMethods<BufHandle>>(methods: &mut M) {
     methods.add_method("word_at", |lua, this, pos: Option<LuaTable>| {
         word_at(lua, this.id, pos.as_ref())
     });
+    methods.add_method(
+        "resolve_motion",
+        |lua, this, (name, opts): (String, Option<LuaTable>)| {
+            resolve_motion(lua, this.id, &name, opts.as_ref())
+        },
+    );
+    methods.add_method(
+        "resolve_textobject",
+        |lua, this, (spec, opts): (String, Option<LuaTable>)| {
+            resolve_textobject(lua, this.id, &spec, opts.as_ref())
+        },
+    );
     methods.add_method("opt", |lua, this, name: String| opt(lua, this.id, name));
     methods.add_method("set_opt", |lua, this, (name, value): (String, LuaValue)| {
         set_opt(lua, this.id, name, value)
@@ -1137,4 +1149,162 @@ fn reload(
             force,
         },
     )
+}
+
+fn resolve_options(
+    api: &str,
+    opts: Option<&LuaTable>,
+    allowed: &[&str],
+) -> LuaResult<(usize, Option<LuaTable>)> {
+    let mut count = 1;
+    let mut at = None;
+    if let Some(opts) = opts {
+        for pair in opts.pairs::<String, LuaValue>() {
+            let (key, value) = pair?;
+            if !allowed.contains(&key.as_str()) {
+                return Err(LuaError::RuntimeError(format!(
+                    "{api}: unknown option \"{key}\""
+                )));
+            }
+            match (key.as_str(), value) {
+                ("count", LuaValue::Integer(n)) if n >= 1 => {
+                    count = usize::try_from(n).unwrap_or(usize::MAX).min(10_000);
+                }
+                ("count", _) => {
+                    return Err(LuaError::RuntimeError(format!(
+                        "{api}: count must be a positive integer"
+                    )));
+                }
+                (_, LuaValue::Table(table)) => at = Some(table),
+                (key, _) => {
+                    return Err(LuaError::RuntimeError(format!(
+                        "{api}: {key} must be a position table"
+                    )));
+                }
+            }
+        }
+    }
+    Ok((count, at))
+}
+
+fn resolve_motion(lua: &Lua, id: u64, name: &str, opts: Option<&LuaTable>) -> LuaResult<LuaTable> {
+    use crate::action::{Action, EditorAction, Motion};
+    const API: &str = "b:resolve_motion";
+    let (count, from) = resolve_options(API, opts, &["count", "from"])?;
+    let Action::Editor(EditorAction::Move(motion)) =
+        super::parse_action(API, &format!("editor:move:{name}"))?
+    else {
+        return Err(LuaError::RuntimeError(format!(
+            "{API}: \"{name}\" is not a motion"
+        )));
+    };
+    if matches!(
+        motion,
+        Motion::PageUp | Motion::PageDown | Motion::NextMatch | Motion::PreviousMatch
+    ) {
+        return Err(LuaError::RuntimeError(format!(
+            "{API}: motion {name} needs the display"
+        )));
+    }
+    let mut scratch = read_open(lua, id, |_, snap| Ok(snap.buffer.clone()))?;
+    let start = match &from {
+        Some(pos) => char_offset(&scratch, pos_of(pos)?)?,
+        None => scratch.cursor(),
+    };
+    crate::document::ops::standalone::place_cursor(&mut scratch, start);
+    for _ in 0..count {
+        if !crate::document::ops::standalone::move_cursor(&mut scratch, motion) {
+            break;
+        }
+    }
+    pos_table(lua, char_pos(&scratch, scratch.cursor()))
+}
+
+const TEXT_OBJECT_MODIFIERS: [(&str, char); 4] = [
+    ("inner", 'i'),
+    ("around", 'a'),
+    ("inner_strict", 'I'),
+    ("around_loose", 'A'),
+];
+
+const TEXT_OBJECT_KINDS: [(&str, char); 22] = [
+    ("word", 'w'),
+    ("bigword", 'W'),
+    ("double_quote", '"'),
+    ("single_quote", '\''),
+    ("backtick", '`'),
+    ("paren", '('),
+    ("curly", 'B'),
+    ("square", '['),
+    ("angle", '<'),
+    ("bracket", 'b'),
+    ("quote", 'q'),
+    ("paragraph", '{'),
+    ("sentence", 's'),
+    ("line", 'l'),
+    ("buffer", 'g'),
+    ("function_call", 'f'),
+    ("argument", 'a'),
+    ("function", 'F'),
+    ("class", 'c'),
+    ("block", 'o'),
+    ("tag", 't'),
+    ("number", 'd'),
+];
+
+fn text_object_notation(spec: &str) -> LuaResult<String> {
+    let Some((modifier, kind)) = spec.split_once(':') else {
+        return Ok(spec.to_string());
+    };
+    let find = |table: &[(&str, char)], name: &str, what: &str| {
+        table
+            .iter()
+            .find(|(candidate, _)| *candidate == name)
+            .map(|&(_, key)| key)
+            .ok_or_else(|| {
+                LuaError::RuntimeError(format!("b:resolve_textobject: unknown {what} \"{name}\""))
+            })
+    };
+    let modifier = find(&TEXT_OBJECT_MODIFIERS, modifier, "modifier")?;
+    let kind = find(&TEXT_OBJECT_KINDS, kind, "object")?;
+    Ok(format!("{modifier}{kind}"))
+}
+
+fn resolve_textobject(
+    lua: &Lua,
+    id: u64,
+    spec: &str,
+    opts: Option<&LuaTable>,
+) -> LuaResult<Option<LuaTable>> {
+    const API: &str = "b:resolve_textobject";
+    let (count, at) = resolve_options(API, opts, &["count", "pos"])?;
+    let notation = text_object_notation(spec)?;
+    let parsed = crate::action::table::parse_text_object(&notation)
+        .ok_or_else(|| LuaError::RuntimeError(format!("{API}: unknown text object \"{spec}\"")))?;
+    #[cfg(feature = "treesitter")]
+    let needs_tree = crate::text_objects::requires_treesitter(parsed.kind);
+    #[cfg(not(feature = "treesitter"))]
+    let needs_tree = false;
+    if needs_tree {
+        return Err(LuaError::RuntimeError(format!(
+            "{API}: \"{spec}\" is not supported yet (it needs a syntax tree)"
+        )));
+    }
+    let mut scratch = read_open(lua, id, |_, snap| Ok(snap.buffer.clone()))?;
+    let start = match &at {
+        Some(pos) => char_offset(&scratch, pos_of(pos)?)?,
+        None => scratch.cursor(),
+    };
+    crate::document::ops::standalone::place_cursor(&mut scratch, start);
+    let Some(range) = crate::text_objects::resolve(parsed, &scratch, count, None) else {
+        return Ok(None);
+    };
+    let first = range.anchor.min(range.new_cursor);
+    let mut last = range.anchor.max(range.new_cursor);
+    if range.inclusive {
+        last = (last + 1).min(scratch.len());
+    }
+    let first = pos_table(lua, char_pos(&scratch, first))?;
+    let last = pos_table(lua, char_pos(&scratch, last))?;
+    range_table(lua, &first, &last, kind_name(range.kind)).map(Some)
 }

@@ -279,6 +279,20 @@ impl ActionArg for Motion {
     }
 }
 
+#[cfg(feature = "plugins")]
+pub(crate) fn parse_text_object(spec: &str) -> Option<TextObjectSpec> {
+    TextObjectSpec::parse_arg(spec).or_else(|| {
+        let mut chars = spec.chars();
+        let modifier = chars.next()?;
+        let rest = chars.as_str();
+        let (direction, tail) = match rest.chars().next() {
+            Some(prefix @ ('n' | 'p')) => (prefix.to_string(), &rest[1..]),
+            _ => (String::new(), rest),
+        };
+        TextObjectSpec::parse_arg(&format!("{modifier}{direction}0{tail}"))
+    })
+}
+
 impl ActionArg for TextObjectSpec {
     #[cfg(any(feature = "plugins", test))]
     const SHAPE: ArgShape = ArgShape::TextObject;
