@@ -208,25 +208,14 @@ pub(super) fn plugin_identity(path: &std::path::Path) -> String {
     )
 }
 
-pub(super) fn plugin_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut entries: Vec<std::path::PathBuf> = rd
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "lua"))
-        .collect();
-    entries.sort();
-    entries
-}
-
 /// State shared between Lua API closures and the host.
 /// Stored behind `Rc<RefCell>` so closures can be `'static`.
 struct LuaSharedState {
     /// Mutations queued by Lua plugin calls; drained by `PluginHost`.
     mutations: MutationLog,
     plugin_origins: std::collections::HashMap<String, crate::plugin::PluginGeneration>,
+    plugins: plugins_api::Plugins,
+    deadline: Rc<RefCell<Option<std::time::Instant>>>,
     bufs: std::collections::HashMap<u64, BufSnapshot>,
     creation_ids: Vec<u64>,
     creation_failures: std::collections::HashMap<u64, String>,
@@ -356,6 +345,35 @@ fn parse_action(api: &str, action: &str) -> LuaResult<Action> {
     action
         .parse::<Action>()
         .map_err(|e| LuaError::RuntimeError(format!("{api}: {}", e.message)))
+}
+
+fn run_as<T>(shared: &RefCell<LuaSharedState>, plugin: Option<&str>, f: impl FnOnce() -> T) -> T {
+    let (previous_plugin, previous_origin) = {
+        let mut s = shared.borrow_mut();
+        let origin = plugin.and_then(|name| s.plugin_origins.get(name).copied());
+        let previous_origin = std::mem::replace(&mut s.mutations.origin, origin);
+        let previous_plugin = std::mem::replace(&mut s.current_plugin, plugin.map(str::to_owned));
+        (previous_plugin, previous_origin)
+    };
+    let result = f();
+    let mut s = shared.borrow_mut();
+    s.current_plugin = previous_plugin;
+    s.mutations.origin = previous_origin;
+    result
+}
+
+fn run_budgeted<T>(
+    shared: &RefCell<LuaSharedState>,
+    budget: std::time::Duration,
+    f: impl FnOnce() -> LuaResult<T>,
+) -> LuaResult<T> {
+    let deadline = Rc::clone(&shared.borrow().deadline);
+    let previous = deadline
+        .borrow_mut()
+        .replace(std::time::Instant::now() + budget);
+    let result = f();
+    *deadline.borrow_mut() = previous;
+    result
 }
 
 fn same_file(a: &str, b: &str) -> bool {
@@ -537,6 +555,8 @@ impl LuaSharedState {
         Self {
             mutations: MutationLog::default(),
             plugin_origins: std::collections::HashMap::new(),
+            plugins: plugins_api::Plugins::default(),
+            deadline: Rc::new(RefCell::new(None)),
             bufs: std::collections::HashMap::new(),
             creation_ids: Vec::new(),
             creation_failures: std::collections::HashMap::new(),
@@ -929,6 +949,9 @@ function rift.plugins.unload(name)
     _rift_load_errors[name] = nil
 end
 
+_rift_plugin_unload = rift.plugins.unload
+_rift_plugin_info = rift.plugins.info
+
 function rift.job.run(cmd, opts, cb)
     if type(opts) == "function" then
         cb, opts = opts, nil
@@ -1004,7 +1027,7 @@ impl LuaHost {
         )?;
         let shared = Rc::new(RefCell::new(LuaSharedState::new(language_loader)));
         lua.set_app_data(Rc::clone(&shared));
-        let hook_deadline: Rc<RefCell<Option<std::time::Instant>>> = Rc::new(RefCell::new(None));
+        let hook_deadline = Rc::clone(&shared.borrow().deadline);
         {
             let deadline = Rc::clone(&hook_deadline);
             // Checked every 100k VM instructions - cheap enough to run continuously,
@@ -1097,6 +1120,7 @@ impl LuaHost {
         highlight_api::register(&lua, &api, &shared)?;
         treesitter_api::register(&lua, &api, &shared)?;
         Self::register_services(&lua, &api, &shared)?;
+        plugins_api::register(&lua, &api, &shared)?;
         Self::finish(lua, api, shared, hook_deadline, generation)
     }
 
@@ -1944,30 +1968,36 @@ impl LuaHost {
         true
     }
 
+    #[cfg(test)]
     pub(super) fn load_file(&self, path: &std::path::Path) -> Option<String> {
-        self.load_labeled(path, Some(&plugin_identity(path)))
+        self.load_source(&plugins_api::PluginSource::file(path))
+    }
+
+    pub(super) fn load_source(&self, source: &plugins_api::PluginSource) -> Option<String> {
+        plugins_api::collect(&self.lua, &self.shared, source)
+    }
+
+    pub(super) fn finish_loading(&self) -> Vec<String> {
+        plugins_api::finish(&self.lua, &self.shared)
     }
 
     pub(super) fn load_user_file(&self, path: &std::path::Path) -> Option<String> {
-        self.load_labeled(path, None)
+        let label = path.to_string_lossy().replace('\\', "/");
+        let error = self.run_plugin_file(path, &label);
+        if let Ok(load_errors) = self.lua.globals().get::<LuaTable>("_rift_load_errors") {
+            let _ = load_errors.set(label.as_str(), error.as_deref());
+        }
+        error
     }
 
     #[cfg(test)]
     pub(super) fn load_dir(&self, dir: &std::path::Path) -> Vec<String> {
-        plugin_files(dir)
+        let mut errors: Vec<String> = plugins_api::discover(dir)
             .iter()
-            .filter_map(|path| self.load_file(path))
-            .collect()
-    }
-
-    fn load_labeled(&self, path: &std::path::Path, plugin: Option<&str>) -> Option<String> {
-        let label = path.to_string_lossy().replace('\\', "/");
-        let error = self.run_plugin_file(path, &label, plugin);
-        if let Ok(load_errors) = self.lua.globals().get::<LuaTable>("_rift_load_errors") {
-            let key = plugin.unwrap_or(label.as_str());
-            let _ = load_errors.set(key, error.as_deref());
-        }
-        error
+            .filter_map(|source| self.load_source(source))
+            .collect();
+        errors.extend(self.finish_loading());
+        errors
     }
 
     pub(super) fn register_plugin_origin(
@@ -1981,23 +2011,18 @@ impl LuaHost {
             .insert(name.to_owned(), origin);
     }
 
-    fn run_plugin_file(
-        &self,
-        path: &std::path::Path,
-        label: &str,
-        plugin: Option<&str>,
-    ) -> Option<String> {
+    fn run_plugin_file(&self, path: &std::path::Path, label: &str) -> Option<String> {
         let src = match std::fs::read_to_string(path) {
             Ok(s) => s,
             Err(e) => return Some(format!("lua: failed to read {}: {}", path.display(), e)),
         };
-        let env = match self.plugin_environment(label) {
+        let env = match plugins_api::plugin_environment(&self.lua, label) {
             Ok(env) => env,
             Err(e) => return Some(format!("lua: {}: {}", path.display(), e)),
         };
-        self.with_current_plugin(plugin, || {
-            self.call_budgeted(Self::USER_CALL_BUDGET, || {
-                self.exec_plugin_chunk(&src, label, env)
+        run_as(&self.shared, None, || {
+            run_budgeted(&self.shared, Self::USER_CALL_BUDGET, || {
+                plugins_api::exec_chunk(&self.lua, &src, label, env)
             })
         })
         .err()
@@ -2024,29 +2049,6 @@ impl LuaHost {
                         && !self.is_disabled(Self::entry_plugin(&entry).as_deref())
                 })
             })
-    }
-
-    fn exec_plugin_chunk(&self, src: &str, name: &str, env: LuaTable) -> LuaResult<()> {
-        let globals = self.lua.globals();
-        let previous: LuaValue = globals.get("_rift_current_plugin_file")?;
-        globals.set("_rift_current_plugin_file", name)?;
-        let result = self
-            .lua
-            .load(src)
-            .set_name(name)
-            .set_environment(env)
-            .exec();
-        globals.set("_rift_current_plugin_file", previous)?;
-        result
-    }
-
-    fn plugin_environment(&self, name: &str) -> LuaResult<LuaTable> {
-        let env = self.lua.create_table()?;
-        env.set("_rift_current_plugin_file", name)?;
-        let meta = self.lua.create_table()?;
-        meta.set("__index", self.lua.globals())?;
-        env.set_metatable(Some(meta))?;
-        Ok(env)
     }
 
     #[must_use]
@@ -2118,6 +2120,9 @@ mod files_api;
 
 #[path = "lua_floats.rs"]
 mod floats_api;
+
+#[path = "lua_plugins.rs"]
+pub(super) mod plugins_api;
 
 #[path = "lua_jobs.rs"]
 mod jobs_api;

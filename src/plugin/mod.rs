@@ -1131,16 +1131,22 @@ impl PluginHost {
     }
 
     pub(crate) fn lua_load_dir(&mut self, dir: &std::path::Path) -> Vec<String> {
-        lua_host::plugin_files(dir)
+        lua_host::plugins_api::discover(dir)
             .iter()
-            .filter_map(|path| self.lua_load_file(path))
+            .filter_map(|source| self.lua_load_source(source))
             .collect()
     }
 
+    #[cfg(test)]
     pub(crate) fn lua_load_file(&mut self, path: &std::path::Path) -> Option<String> {
+        self.lua_load_source(&lua_host::plugins_api::PluginSource::file(path))
+    }
+
+    fn lua_load_source(&mut self, source: &lua_host::plugins_api::PluginSource) -> Option<String> {
         self.lua.as_ref()?;
         self.lua_used.set(true);
-        let name = lua_host::plugin_identity(path);
+        let name = source.identity();
+        let path = source.path();
         if name == "user" {
             return Some(format!(
                 "lua: {}: plugin name 'user' is reserved",
@@ -1159,7 +1165,13 @@ impl PluginHost {
         let origin = self.new_generation(allocate_next_plugin_id());
         let lua = self.lua.as_ref()?;
         lua.register_plugin_origin(&name, origin);
-        lua.load_file(path)
+        lua.load_source(source)
+    }
+
+    pub(crate) fn lua_finish_loading(&self) -> Vec<String> {
+        self.lua
+            .as_ref()
+            .map_or_else(Vec::new, lua_host::LuaHost::finish_loading)
     }
 
     pub(crate) fn lua_load_user_file(&self, path: &std::path::Path) -> Option<String> {

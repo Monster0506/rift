@@ -151,6 +151,17 @@ function rift.off(...) end -- Rust
 function rift.on(...) end -- Rust
 function rift.open_file(...) end -- Rust
 function rift.open_float(...) end -- Rust
+function rift.plugin.add_package_path(...) end -- Rust
+function rift.plugin.config(...) end -- Rust
+function rift.plugin.current(...) end -- Rust
+function rift.plugin.dir(...) end -- Rust
+function rift.plugin.disable(...) end -- Rust
+function rift.plugin.enable(...) end -- Rust
+function rift.plugin.info(...) end -- Rust
+function rift.plugin.list(...) end -- Rust
+function rift.plugin.reload(...) end -- Rust
+function rift.plugin.require(...) end -- Rust
+function rift.plugin.unload(...) end -- Rust
 function rift.plugins.enable(...) end -- Lua
 function rift.plugins.info(...) end -- Lua
 function rift.plugins.list(...) end -- Lua

@@ -505,6 +505,55 @@ pub(super) fn is_defined(shared: &Shared, name: &str) -> bool {
     s.plugin_options.defs.contains_key(name) || s.plugin_options.config.contains_key(name)
 }
 
+pub(super) fn owned_names(shared: &Shared, plugin: &str) -> Vec<String> {
+    shared
+        .borrow()
+        .plugin_options
+        .defs
+        .iter()
+        .filter(|(_, def)| def.owner == plugin)
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
+pub(super) fn declared_keys(shared: &Shared, plugin: &str) -> Vec<String> {
+    let prefix = format!("{plugin}.");
+    owned_names(shared, plugin)
+        .into_iter()
+        .filter_map(|name| name.strip_prefix(prefix.as_str()).map(str::to_owned))
+        .collect()
+}
+
+pub(super) fn configure(lua: &Lua, shared: &Shared, name: &str, value: &LuaValue) -> LuaResult<()> {
+    let stored = copy_value(lua, value, 0)?;
+    let mut guard = shared.borrow_mut();
+    let store = &mut guard.plugin_options;
+    if let Some(def) = store.defs.get(name) {
+        let effective = configured_value(lua, name, def, &stored)?;
+        store.values.insert(name.to_owned(), effective);
+    }
+    store.config.insert(name.to_owned(), stored);
+    Ok(())
+}
+
+pub(super) fn resolved_table(lua: &Lua, shared: &Shared, plugin: &str) -> LuaResult<LuaTable> {
+    let prefix = format!("{plugin}.");
+    let resolved = lua.create_table()?;
+    let s = shared.borrow();
+    let store = &s.plugin_options;
+    for (name, def) in &store.defs {
+        let Some(key) = name.strip_prefix(prefix.as_str()) else {
+            continue;
+        };
+        if def.owner != plugin {
+            continue;
+        }
+        let value = store.values.get(name).unwrap_or(&def.default);
+        resolved.set(key, copy_value(lua, value, 0)?)?;
+    }
+    Ok(resolved)
+}
+
 pub(super) fn rows(lua: &Lua, shared: &Shared) -> LuaResult<Vec<(String, LuaTable)>> {
     let s = shared.borrow();
     let mut rows = Vec::new();
