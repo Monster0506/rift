@@ -92,6 +92,17 @@ pub(crate) enum LspMessage {
     Progress {
         language: String,
     },
+    #[cfg(feature = "plugins")]
+    PluginResponse {
+        token: u64,
+        result: Result<Value, String>,
+    },
+    #[cfg(feature = "plugins")]
+    ServerNotification {
+        client: u64,
+        method: String,
+        params: Value,
+    },
 }
 
 pub trait LspTarget {
@@ -116,6 +127,10 @@ pub trait LspTarget {
     fn lsp_server_ready(&mut self, language: String);
     fn lsp_log_msg(&mut self, message: String);
     fn lsp_progress(&mut self, language: String);
+    #[cfg(feature = "plugins")]
+    fn lsp_plugin_response(&mut self, token: u64, result: Result<Value, String>);
+    #[cfg(feature = "plugins")]
+    fn lsp_server_notification(&mut self, client: u64, method: String, params: Value);
 }
 
 impl LspMessage {
@@ -146,6 +161,14 @@ impl LspMessage {
             Self::ServerReady { language } => editor.lsp_server_ready(language),
             Self::Log { message } => editor.lsp_log_msg(message),
             Self::Progress { language } => editor.lsp_progress(language),
+            #[cfg(feature = "plugins")]
+            Self::PluginResponse { token, result } => editor.lsp_plugin_response(token, result),
+            #[cfg(feature = "plugins")]
+            Self::ServerNotification {
+                client,
+                method,
+                params,
+            } => editor.lsp_server_notification(client, method, params),
         }
     }
 }
@@ -197,6 +220,10 @@ pub(crate) struct LspManager {
     /// Languages that reached `ServerReady` once; later progress only shows status.
     ready_once: std::collections::HashSet<String>,
     next_client_id: u64,
+    #[cfg(feature = "plugins")]
+    notification_subscriptions: std::collections::HashSet<String>,
+    #[cfg(feature = "plugins")]
+    orphaned_plugin_requests: Vec<u64>,
 }
 
 impl LspManager {
@@ -244,6 +271,10 @@ impl LspManager {
             flycheck_tokens: HashMap::new(),
             ready_once: std::collections::HashSet::new(),
             next_client_id: 0,
+            #[cfg(feature = "plugins")]
+            notification_subscriptions: std::collections::HashSet::new(),
+            #[cfg(feature = "plugins")]
+            orphaned_plugin_requests: Vec::new(),
         }
     }
 
@@ -766,71 +797,7 @@ impl LspManager {
             };
 
             for raw in raw_msgs {
-                match raw {
-                    RawLspMessage::Response { id, result } => {
-                        let pending = self
-                            .clients
-                            .get_mut(lang)
-                            .and_then(|c| c.pending.remove(&id));
-                        let method = pending.as_ref().map_or("", |p| p.method.as_str());
-                        let uri = pending.as_ref().and_then(|p| p.uri.as_deref());
-
-                        // Mark initialized after successful initialize
-                        if method == "initialize" {
-                            self.handle_initialize_response(lang, &result, &mut results);
-                        } else if method.is_empty() {
-                            // Untracked id (e.g. reply to a forgotten server): nothing to route.
-                        } else if let Some(msg) = route_response(method, uri, result) {
-                            results.push(msg);
-                        } else {
-                            results.push(LspMessage::Log {
-                                message: format!(
-                                    "LSP [{lang}]: unrouted response method='{method}'"
-                                ),
-                            });
-                        }
-                    }
-                    RawLspMessage::ResponseError { id, message } => {
-                        let method = self
-                            .clients
-                            .get_mut(lang)
-                            .and_then(|c| c.pending.remove(&id))
-                            .map_or_default(|p| p.method);
-                        if method == "initialize" {
-                            // A server that rejects initialize is unusable; drop it so
-                            // the next didOpen can retry instead of queueing forever.
-                            self.forget_server(lang);
-                            *self.exits.entry(lang.clone()).or_insert(0) += 1;
-                        }
-                        results.push(LspMessage::Error { method, message });
-                    }
-                    RawLspMessage::Notification { method, params } => {
-                        if method == "$/progress" {
-                            self.on_progress(lang, &params, &mut results);
-                        }
-                        if let Some(msg) = route_notification(&method, &params) {
-                            results.push(msg);
-                        } else if method != "$/progress" {
-                            results.push(LspMessage::Log {
-                                message: format!(
-                                    "LSP [{lang}]: unhandled notification '{method}' params={params}"
-                                ),
-                            });
-                        }
-                    }
-                    RawLspMessage::ServerRequest { id, method, params } => {
-                        let response =
-                            self.server_request_response(lang, &method, &params, &mut results);
-                        if let Some(c) = self.clients.get_mut(lang) {
-                            c.send_response(id, response);
-                        }
-                    }
-                    RawLspMessage::ParseError { message } => {
-                        results.push(LspMessage::Log {
-                            message: format!("LSP [{lang}]: {message}"),
-                        });
-                    }
-                }
+                self.route_raw(lang, raw, &mut results);
             }
 
             if disconnected {
@@ -859,7 +826,87 @@ impl LspManager {
             results.push(LspMessage::ServerReady { language: lang });
         }
 
+        #[cfg(feature = "plugins")]
+        self.expire_plugin_requests(&mut results);
         results
+    }
+
+    fn route_raw(&mut self, lang: &str, raw: RawLspMessage, results: &mut Vec<LspMessage>) {
+        match raw {
+            RawLspMessage::Response { id, result } => {
+                let pending = self
+                    .clients
+                    .get_mut(lang)
+                    .and_then(|c| c.pending.remove(&id));
+                #[cfg(feature = "plugins")]
+                if let Some(token) = pending.as_ref().and_then(|p| p.plugin).map(|p| p.token) {
+                    results.push(LspMessage::PluginResponse {
+                        token,
+                        result: Ok(result),
+                    });
+                    return;
+                }
+                let method = pending.as_ref().map_or("", |p| p.method.as_str());
+                let uri = pending.as_ref().and_then(|p| p.uri.as_deref());
+                if method == "initialize" {
+                    self.handle_initialize_response(lang, &result, results);
+                } else if method.is_empty() {
+                } else if let Some(msg) = route_response(method, uri, result) {
+                    results.push(msg);
+                } else {
+                    results.push(LspMessage::Log {
+                        message: format!("LSP [{lang}]: unrouted response method='{method}'"),
+                    });
+                }
+            }
+            RawLspMessage::ResponseError { id, message } => {
+                let pending = self
+                    .clients
+                    .get_mut(lang)
+                    .and_then(|c| c.pending.remove(&id));
+                #[cfg(feature = "plugins")]
+                if let Some(token) = pending.as_ref().and_then(|p| p.plugin).map(|p| p.token) {
+                    results.push(LspMessage::PluginResponse {
+                        token,
+                        result: Err(message),
+                    });
+                    return;
+                }
+                let method = pending.map_or_default(|p| p.method);
+                if method == "initialize" {
+                    self.forget_server(lang);
+                    *self.exits.entry(lang.to_string()).or_insert(0) += 1;
+                }
+                results.push(LspMessage::Error { method, message });
+            }
+            RawLspMessage::Notification { method, params } => {
+                #[cfg(feature = "plugins")]
+                self.forward_notification(lang, &method, &params, results);
+                if method == "$/progress" {
+                    self.on_progress(lang, &params, results);
+                }
+                if let Some(msg) = route_notification(&method, &params) {
+                    results.push(msg);
+                } else if method != "$/progress" {
+                    results.push(LspMessage::Log {
+                        message: format!(
+                            "LSP [{lang}]: unhandled notification '{method}' params={params}"
+                        ),
+                    });
+                }
+            }
+            RawLspMessage::ServerRequest { id, method, params } => {
+                let response = self.server_request_response(lang, &method, &params, results);
+                if let Some(c) = self.clients.get_mut(lang) {
+                    c.send_response(id, response);
+                }
+            }
+            RawLspMessage::ParseError { message } => {
+                results.push(LspMessage::Log {
+                    message: format!("LSP [{lang}]: {message}"),
+                });
+            }
+        }
     }
 
     fn handle_initialize_response(
@@ -1035,6 +1082,8 @@ impl LspManager {
     /// Drop every trace of `language`'s server: the client (killing an owned
     /// process), its documents, and its readiness/progress bookkeeping.
     fn forget_server(&mut self, language: &str) {
+        #[cfg(feature = "plugins")]
+        self.orphan_plugin_requests(language);
         self.clients.remove(language);
         self.open_docs.retain(|_, s| s.language != language);
         self.pending_opens.remove(language);
@@ -1259,6 +1308,8 @@ mod mod_fns;
 
 #[cfg(test)]
 mod annotation_tests;
+#[cfg(all(test, feature = "plugins"))]
+mod plugin_api_tests;
 #[cfg(test)]
 mod tests;
 // Re-export LspMessage for test access

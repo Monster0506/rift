@@ -4,12 +4,18 @@ impl LspClient {
     /// Build a client around an arbitrary writer with no real process/reader
     /// behind it, for unit-testing the send path in isolation.
     pub(in crate::lsp) fn new_for_test(writer: Box<dyn Write + Send>) -> Self {
+        Self::new_for_test_with_inbox(writer).0
+    }
+
+    pub(in crate::lsp) fn new_for_test_with_inbox(
+        writer: Box<dyn Write + Send>,
+    ) -> (Self, Sender<RawLspMessage>) {
         let (tx, rx) = mpsc::channel::<RawLspMessage>();
-        let reader_thread = spawn_reader_thread(std::io::empty(), tx);
+        let reader_thread = spawn_reader_thread(std::io::empty(), tx.clone());
         let (writer_tx, writer_rx) = mpsc::channel::<Vec<u8>>();
         let writer_thread = spawn_writer_thread(writer, writer_rx);
 
-        Self {
+        let client = Self {
             process: None,
             writer_tx,
             _writer_thread: writer_thread,
@@ -20,7 +26,8 @@ impl LspClient {
             initialized: false,
             id: 0,
             root_uri: None,
-        }
+        };
+        (client, tx)
     }
 
     /// OS process id of the server, for tests verifying it doesn't leak.

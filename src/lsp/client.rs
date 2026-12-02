@@ -33,6 +33,13 @@ pub(super) struct PendingRequest {
     pub(super) method: String,
     /// Normalized URI of the document the request was issued for, if any.
     pub(super) uri: Option<String>,
+    pub(super) plugin: Option<PluginRequest>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PluginRequest {
+    pub(super) token: u64,
+    pub(super) deadline: Option<std::time::Instant>,
 }
 
 /// One live connection to a language server, either a spawned child process
@@ -153,6 +160,7 @@ impl LspClient {
             PendingRequest {
                 method: method.clone(),
                 uri,
+                plugin: None,
             },
         );
         let req = protocol::JsonRpcRequest {

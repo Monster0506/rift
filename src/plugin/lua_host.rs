@@ -1259,6 +1259,8 @@ impl LuaHost {
                 }
                 Self::stop_plugin_jobs(lua, &sh, &owner)?;
                 plugin_options_api::remove_owner(&sh, &owner);
+                #[cfg(feature = "lsp")]
+                Self::drop_plugin_lsp(lua, &sh, &owner)?;
                 let mut s = sh.borrow_mut();
                 s.plugin_health.remove(&owner);
                 s.timers.remove_owned(&owner);

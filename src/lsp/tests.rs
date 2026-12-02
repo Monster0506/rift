@@ -4,11 +4,61 @@ use super::*;
 use std::path::Path;
 
 #[cfg(feature = "plugins")]
+pub(crate) struct WireSession {
+    requests: std::sync::mpsc::Receiver<Vec<u8>>,
+    inbox: std::sync::mpsc::Sender<RawLspMessage>,
+}
+
+#[cfg(feature = "plugins")]
+impl WireSession {
+    pub(crate) fn next_request(&self) -> Value {
+        let frame = self
+            .requests
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("no request reached the wire");
+        let body = crate::transport::read_framed(&mut frame.as_slice()).unwrap();
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    pub(crate) fn respond(&self, id: u64, result: Value) {
+        self.inbox
+            .send(RawLspMessage::Response { id, result })
+            .unwrap();
+    }
+
+    pub(crate) fn respond_error(&self, id: u64, message: &str) {
+        self.inbox
+            .send(RawLspMessage::ResponseError {
+                id,
+                message: message.to_owned(),
+            })
+            .unwrap();
+    }
+
+    pub(crate) fn notify(&self, method: &str, params: Value) {
+        self.inbox
+            .send(RawLspMessage::Notification {
+                method: method.to_owned(),
+                params,
+            })
+            .unwrap();
+    }
+}
+
+#[cfg(feature = "plugins")]
 impl LspManager {
     pub(crate) fn capture_wire_requests(
         &mut self,
         paths: &[&Path],
     ) -> std::sync::mpsc::Receiver<Vec<u8>> {
+        self.install_wire_client(paths, false).requests
+    }
+
+    pub(crate) fn capture_wire_session(&mut self, paths: &[&Path]) -> WireSession {
+        self.install_wire_client(paths, true)
+    }
+
+    fn install_wire_client(&mut self, paths: &[&Path], initialized: bool) -> WireSession {
         struct Capture(std::sync::mpsc::Sender<Vec<u8>>);
 
         impl std::io::Write for Capture {
@@ -22,10 +72,11 @@ impl LspManager {
             }
         }
 
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, requests) = std::sync::mpsc::channel();
         let language = "wire-test";
-        let mut client = LspClient::new_for_test(Box::new(Capture(tx)));
+        let (mut client, inbox) = LspClient::new_for_test_with_inbox(Box::new(Capture(tx)));
         client.id = 1;
+        client.initialized = initialized;
         self.clients.insert(language.into(), client);
         for path in paths {
             self.open_docs.insert(
@@ -36,7 +87,7 @@ impl LspManager {
                 },
             );
         }
-        rx
+        WireSession { requests, inbox }
     }
 }
 

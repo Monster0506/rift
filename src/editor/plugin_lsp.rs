@@ -1,6 +1,9 @@
 use super::Editor;
+use crate::notification::NotificationType;
 use crate::plugin::lua_host::LspClientInfo;
+use crate::plugin::PluginMutation;
 use crate::term::TerminalBackend;
+use std::time::Duration;
 
 impl<T: TerminalBackend> Editor<T> {
     pub(super) fn lua_lsp_clients(&self) -> Vec<LspClientInfo> {
@@ -41,5 +44,41 @@ impl<T: TerminalBackend> Editor<T> {
                 encoding: view.encoding.as_wire(),
             })
             .collect()
+    }
+
+    pub(super) fn apply_lsp_mutation(&mut self, mutation: PluginMutation) {
+        match mutation {
+            PluginMutation::LspRequest {
+                token,
+                client,
+                method,
+                params,
+                timeout_ms,
+            } => {
+                let timeout = timeout_ms.map(Duration::from_millis);
+                if let Err(error) = self
+                    .lsp_manager
+                    .plugin_request(client, token, method, params, timeout)
+                {
+                    self.call_plugins(|editor| {
+                        editor.plugin_host.deliver_lsp_response(token, Err(error));
+                    });
+                }
+            }
+            PluginMutation::LspNotify {
+                client,
+                method,
+                params,
+            } => {
+                if let Err(error) = self.lsp_manager.plugin_notify(client, method, params) {
+                    self.notify(NotificationType::Warning, format!("lsp notify: {error}"));
+                }
+            }
+            PluginMutation::LspCancel { token } => self.lsp_manager.cancel_plugin_request(token),
+            PluginMutation::LspSubscribe { method } => {
+                self.lsp_manager.subscribe_notifications(method);
+            }
+            _ => self.report_misrouted(),
+        }
     }
 }

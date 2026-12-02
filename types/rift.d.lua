@@ -125,6 +125,7 @@ function rift.job.start(...) end -- Rust
 function rift.job.stop(...) end -- Rust
 function rift.json.decode(...) end -- Lua
 function rift.json.encode(...) end -- Lua
+function rift.lsp.cancel(...) end -- Rust
 function rift.lsp.clients(...) end -- Rust
 function rift.lsp.code_action(...) end -- Rust
 function rift.lsp.diagnostic_next(...) end -- Rust
@@ -134,10 +135,13 @@ function rift.lsp.format(...) end -- Rust
 function rift.lsp.get_diagnostics(...) end -- Rust
 function rift.lsp.goto_definition(...) end -- Rust
 function rift.lsp.hover(...) end -- Rust
+function rift.lsp.notify(...) end -- Rust
+function rift.lsp.on(...) end -- Rust
 function rift.lsp.references(...) end -- Rust
 function rift.lsp.register(...) end -- Rust
 function rift.lsp.rename(...) end -- Rust
 function rift.lsp.rename_dialog(...) end -- Rust
+function rift.lsp.request(...) end -- Rust
 function rift.map(...) end -- Rust
 function rift.map.del(...) end -- Rust
 function rift.map.set(...) end -- Rust

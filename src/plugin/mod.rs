@@ -411,6 +411,28 @@ pub(crate) enum PluginMutation {
     LspRename {
         new_name: String,
     },
+    #[cfg(feature = "lsp")]
+    LspRequest {
+        token: u64,
+        client: u64,
+        method: String,
+        params: serde_json::Value,
+        timeout_ms: Option<u64>,
+    },
+    #[cfg(feature = "lsp")]
+    LspNotify {
+        client: u64,
+        method: String,
+        params: serde_json::Value,
+    },
+    #[cfg(feature = "lsp")]
+    LspCancel {
+        token: u64,
+    },
+    #[cfg(feature = "lsp")]
+    LspSubscribe {
+        method: String,
+    },
     AddAnnotation {
         buf: DocumentId,
         id: u64,
@@ -1225,6 +1247,33 @@ impl PluginHost {
         if let Some(lua) = &self.lua {
             if self.is_generation_active(lua.generation()) {
                 lua.deliver_job_event(job, event);
+            }
+        }
+    }
+
+    #[cfg(feature = "lsp")]
+    pub(crate) fn deliver_lsp_response(
+        &self,
+        token: u64,
+        result: Result<serde_json::Value, String>,
+    ) {
+        if let Some(lua) = &self.lua {
+            if self.is_generation_active(lua.generation()) {
+                lua.deliver_lsp_response(token, result);
+            }
+        }
+    }
+
+    #[cfg(feature = "lsp")]
+    pub(crate) fn deliver_lsp_notification(
+        &self,
+        client: u64,
+        method: &str,
+        params: &serde_json::Value,
+    ) {
+        if let Some(lua) = &self.lua {
+            if self.is_generation_active(lua.generation()) {
+                lua.deliver_lsp_notification(client, method, params);
             }
         }
     }

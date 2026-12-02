@@ -192,6 +192,20 @@ impl<T: TerminalBackend> LspTarget for Editor<T> {
             server_name: name,
         });
     }
+
+    #[cfg(feature = "plugins")]
+    fn lsp_plugin_response(&mut self, token: u64, result: Result<serde_json::Value, String>) {
+        self.call_plugins(|editor| editor.plugin_host.deliver_lsp_response(token, result));
+    }
+
+    #[cfg(feature = "plugins")]
+    fn lsp_server_notification(&mut self, client: u64, method: String, params: serde_json::Value) {
+        self.call_plugins(|editor| {
+            editor
+                .plugin_host
+                .deliver_lsp_notification(client, &method, &params);
+        });
+    }
 }
 
 impl<T: TerminalBackend> Editor<T> {

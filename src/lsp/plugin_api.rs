@@ -1,7 +1,10 @@
+use super::client::{LspClient, PluginRequest};
 use super::config::LspCapability;
 use super::protocol::{normalize_uri, path_to_uri, uri_to_path, PositionEncoding};
-use super::LspManager;
+use super::{LspManager, LspMessage};
+use serde_json::{json, Value};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 pub(crate) struct ClientView {
     pub(crate) id: u64,
@@ -54,5 +57,135 @@ impl LspManager {
             .get(&normalize_uri(&path_to_uri(path)))?
             .language;
         self.clients.get(language).map(|client| client.id)
+    }
+
+    fn running_client(&mut self, id: u64) -> Result<&mut LspClient, String> {
+        let client = self
+            .clients
+            .values_mut()
+            .find(|client| client.id == id)
+            .ok_or_else(|| format!("lsp client {id} is not running"))?;
+        if client.initialized {
+            Ok(client)
+        } else {
+            Err(format!("lsp client {id} is still starting"))
+        }
+    }
+
+    pub(crate) fn plugin_request(
+        &mut self,
+        client: u64,
+        token: u64,
+        method: String,
+        params: Value,
+        timeout: Option<Duration>,
+    ) -> Result<(), String> {
+        let client = self.running_client(client)?;
+        let id = client.send_request(method, params, None);
+        if let Some(pending) = client.pending.get_mut(&id) {
+            pending.plugin = Some(PluginRequest {
+                token,
+                deadline: timeout.map(|timeout| Instant::now() + timeout),
+            });
+        }
+        Ok(())
+    }
+
+    pub(crate) fn plugin_notify(
+        &mut self,
+        client: u64,
+        method: String,
+        params: Value,
+    ) -> Result<(), String> {
+        self.running_client(client)?
+            .send_notification(method, params);
+        Ok(())
+    }
+
+    pub(crate) fn cancel_plugin_request(&mut self, token: u64) {
+        for client in self.clients.values_mut() {
+            let id = client
+                .pending
+                .iter()
+                .find(|(_, pending)| pending.plugin.is_some_and(|plugin| plugin.token == token))
+                .map(|(id, _)| *id);
+            if let Some(id) = id {
+                client.pending.remove(&id);
+                client.send_notification("$/cancelRequest", json!({ "id": id }));
+                return;
+            }
+        }
+    }
+
+    pub(crate) fn subscribe_notifications(&mut self, method: String) {
+        self.notification_subscriptions.insert(method);
+    }
+
+    pub(super) fn forward_notification(
+        &self,
+        language: &str,
+        method: &str,
+        params: &Value,
+        results: &mut Vec<LspMessage>,
+    ) {
+        if !self.notification_subscriptions.contains(method) {
+            return;
+        }
+        if let Some(client) = self.clients.get(language) {
+            results.push(LspMessage::ServerNotification {
+                client: client.id,
+                method: method.to_owned(),
+                params: params.clone(),
+            });
+        }
+    }
+
+    pub(super) fn orphan_plugin_requests(&mut self, language: &str) {
+        if let Some(client) = self.clients.get(language) {
+            self.orphaned_plugin_requests.extend(
+                client
+                    .pending
+                    .values()
+                    .filter_map(|pending| pending.plugin)
+                    .map(|plugin| plugin.token),
+            );
+        }
+    }
+
+    pub(super) fn expire_plugin_requests(&mut self, results: &mut Vec<LspMessage>) {
+        for token in self.orphaned_plugin_requests.drain(..) {
+            results.push(LspMessage::PluginResponse {
+                token,
+                result: Err("language server exited".to_owned()),
+            });
+        }
+        let now = Instant::now();
+        for client in self.clients.values_mut() {
+            let expired: Vec<u64> = client
+                .pending
+                .iter()
+                .filter(|(_, pending)| {
+                    pending
+                        .plugin
+                        .and_then(|plugin| plugin.deadline)
+                        .is_some_and(|deadline| deadline <= now)
+                })
+                .map(|(id, _)| *id)
+                .collect();
+            for id in expired {
+                let Some(plugin) = client
+                    .pending
+                    .remove(&id)
+                    .and_then(|pending| pending.plugin)
+                else {
+                    continue;
+                };
+                client.send_notification("$/cancelRequest", json!({ "id": id }));
+                results.push(LspMessage::PluginResponse {
+                    token: plugin.token,
+                    result: Err("request timed out".to_owned()),
+                });
+            }
+        }
     }
 }

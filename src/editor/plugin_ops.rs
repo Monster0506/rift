@@ -644,6 +644,11 @@ impl<T: TerminalBackend> Editor<T> {
             PluginMutation::LspRegisterServer { language, config } => {
                 self.register_lsp_server(language, config);
             }
+            #[cfg(feature = "lsp")]
+            PluginMutation::LspRequest { .. }
+            | PluginMutation::LspNotify { .. }
+            | PluginMutation::LspCancel { .. }
+            | PluginMutation::LspSubscribe { .. } => self.apply_lsp_mutation(mutation),
             PluginMutation::AddAnnotation { .. }
             | PluginMutation::UpdateAnnotation { .. }
             | PluginMutation::SetAnnotations { .. }

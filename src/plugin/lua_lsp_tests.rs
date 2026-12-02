@@ -1,4 +1,5 @@
 use super::*;
+use serde_json::json;
 
 fn client(id: u64, language: &str, encoding: &'static str, buffers: &[u64]) -> LspClientInfo {
     LspClientInfo {
@@ -151,4 +152,231 @@ fn lsp_position_conversions_raise_on_bad_clients_and_positions() {
         let error = raises(&host, code);
         assert!(error.contains(message), "{code}: {error}");
     }
+}
+
+const RECORD: &str =
+    "function(err, res) _G.calls = (_G.calls or 0) + 1 _G.err = err _G.res = res end";
+
+fn requested(host: &LuaHost) -> (u64, PluginMutation) {
+    let mut mutations = host.drain_mutations();
+    assert_eq!(mutations.len(), 1, "{mutations:?}");
+    let mutation = mutations.remove(0);
+    match &mutation {
+        PluginMutation::LspRequest { token, .. } => (*token, mutation),
+        other => panic!("expected LspRequest, got {other:?}"),
+    }
+}
+
+#[test]
+fn request_queues_json_params_and_delivers_the_result_once() {
+    let host = host_with(two_clients(), &["a"]);
+    let shape: String = eval(
+        &host,
+        &format!(
+            r#"
+            local ok, id = rift.lsp.request("custom/echo", {{ a = 1, list = {{ 1, 2 }} }},
+                {RECORD}, {{ timeout_ms = 500 }})
+            _G.rid = id
+            return tostring(ok) .. "|" .. math.type(id)
+            "#
+        ),
+    );
+    assert_eq!(shape, "true|integer");
+    let (token, mutation) = requested(&host);
+    match mutation {
+        PluginMutation::LspRequest {
+            client,
+            method,
+            params,
+            timeout_ms,
+            ..
+        } => {
+            assert_eq!(client, 1);
+            assert_eq!(method, "custom/echo");
+            assert_eq!(params, json!({ "a": 1, "list": [1, 2] }));
+            assert_eq!(timeout_ms, Some(500));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(eval::<u64>(&host, "return _G.rid"), token);
+
+    host.deliver_lsp_response(token, Ok(json!({ "x": [10, 20], "s": "t", "gone": null })));
+    host.deliver_lsp_response(token, Ok(json!({})));
+    let seen: String = eval(
+        &host,
+        "return table.concat({ _G.calls, tostring(_G.err), _G.res.x[2], _G.res.s, tostring(_G.res.gone) }, '|')",
+    );
+    assert_eq!(seen, "1|nil|20|t|nil");
+}
+
+#[test]
+fn request_error_reaches_the_callback_as_its_first_argument() {
+    let host = host_with(two_clients(), &["a"]);
+    host.exec(&format!(
+        r#"rift.lsp.request("custom/fail", {{}}, {RECORD}, {{ client = 2 }})"#
+    ))
+    .is_none()
+    .then_some(())
+    .expect("request should queue");
+    let (token, mutation) = requested(&host);
+    assert!(matches!(
+        mutation,
+        PluginMutation::LspRequest { client: 2, .. }
+    ));
+
+    host.deliver_lsp_response(token, Err("boom".to_owned()));
+    let seen: String = eval(&host, "return _G.err .. '|' .. tostring(_G.res)");
+    assert_eq!(seen, "boom|nil");
+}
+
+#[test]
+fn request_without_a_serving_client_returns_nil_and_a_message() {
+    let host = host_with(vec![client(1, "rust", "utf-16", &[1])], &["a"]);
+    let result: String = eval(
+        &host,
+        &format!(
+            r#"
+            local ok, err = rift.lsp.request("m", {{}}, {RECORD}, {{ buf = 2 }})
+            local ok2, err2 = rift.lsp.notify("m", {{}}, {{ buf = 2 }})
+            return tostring(ok) .. "|" .. err .. "|" .. tostring(ok2) .. "|" .. err2
+            "#
+        ),
+    );
+    assert_eq!(
+        result,
+        "nil|no lsp client for buffer 2|nil|no lsp client for buffer 2"
+    );
+    assert!(host.drain_mutations().is_empty());
+}
+
+#[test]
+fn request_and_notify_raise_on_misuse() {
+    let host = host_with(two_clients(), &["a"]);
+    for (code, message) in [
+        (
+            format!(r#"rift.lsp.request("m", {{}}, {RECORD}, {{ client = 99 }})"#),
+            "unknown lsp client 99",
+        ),
+        (
+            r#"rift.lsp.notify("m", {}, { client = 99 })"#.to_owned(),
+            "unknown lsp client 99",
+        ),
+        (
+            format!(r#"rift.lsp.request("m", {{}}, {RECORD}, {{ timeout_ms = 0 }})"#),
+            "timeout_ms must be positive",
+        ),
+        (
+            format!(r#"rift.lsp.request("m", {{}}, {RECORD}, {{ buf = 77 }})"#),
+            "no open buffer 77",
+        ),
+        (
+            format!(r#"rift.lsp.request("m", {{ f = print }}, {RECORD})"#),
+            "rift.lsp.request: params",
+        ),
+        (
+            r#"rift.lsp.request("m", {}, "not a function")"#.to_owned(),
+            "function",
+        ),
+        (r#"rift.lsp.on("m", 5)"#.to_owned(), "function"),
+    ] {
+        let error = raises(&host, &code);
+        assert!(error.contains(message), "{code}: {error}");
+    }
+    assert!(host.drain_mutations().is_empty());
+}
+
+#[test]
+fn cancel_forgets_the_callback_and_queues_a_cancel_once() {
+    let host = host_with(two_clients(), &["a"]);
+    let _ = host.exec(&format!(
+        r#"_, _G.rid = rift.lsp.request("m", {{}}, {RECORD})"#
+    ));
+    let (token, _) = requested(&host);
+
+    let _ = host.exec("rift.lsp.cancel(_G.rid)");
+    let _ = host.exec("rift.lsp.cancel(_G.rid)");
+    let _ = host.exec("rift.lsp.cancel(123456)");
+    let mutations = host.drain_mutations();
+    assert!(
+        matches!(mutations.as_slice(), [PluginMutation::LspCancel { token: t }] if *t == token),
+        "{mutations:?}"
+    );
+    host.deliver_lsp_response(token, Ok(json!(1)));
+    assert!(eval::<LuaValue>(&host, "return _G.calls").is_nil());
+}
+
+#[test]
+fn notify_queues_and_on_handlers_get_params_and_client() {
+    let host = host_with(two_clients(), &["a"]);
+    let _ = host.exec(
+        r#"
+        rift.lsp.notify("custom/n", { a = true }, { client = rift.lsp.clients()[2] })
+        rift.lsp.on("custom/ev", function(params, client)
+            _G.seen = params.k .. ":" .. client.language .. ":" .. client.encoding
+        end)
+        "#,
+    );
+    let mutations = host.drain_mutations();
+    assert!(
+        matches!(
+            &mutations[0],
+            PluginMutation::LspNotify { client: 2, method, params }
+                if method == "custom/n" && *params == json!({ "a": true })
+        ),
+        "{mutations:?}"
+    );
+    assert!(
+        matches!(&mutations[1], PluginMutation::LspSubscribe { method } if method == "custom/ev"),
+        "{mutations:?}"
+    );
+
+    host.deliver_lsp_notification(2, "custom/ev", &json!({ "k": "v" }));
+    host.deliver_lsp_notification(2, "custom/unrelated", &json!({ "k": "x" }));
+    assert_eq!(eval::<String>(&host, "return _G.seen"), "v:python:utf-8");
+}
+
+#[test]
+fn unloading_a_plugin_cancels_its_requests_and_drops_its_handlers() {
+    let host = host_with(two_clients(), &["a"]);
+    let dir = tempfile::tempdir().expect("tempdir failed");
+    let write = |file: &str, src: &str| {
+        let path = dir.path().join(file);
+        std::fs::write(&path, src).unwrap();
+        assert!(host.load_file(&path).is_none());
+    };
+    write(
+        "leaving.lua",
+        &format!(
+            "rift.lsp.request('m', {{}}, {RECORD})\n\
+             rift.lsp.on('custom/ev', function() _G.leaving = true end)"
+        ),
+    );
+    let (leaving_token, _) = {
+        let mut mutations = host.drain_mutations();
+        mutations.retain(|m| matches!(m, PluginMutation::LspRequest { .. }));
+        let token = match &mutations[0] {
+            PluginMutation::LspRequest { token, .. } => *token,
+            other => panic!("{other:?}"),
+        };
+        (token, mutations)
+    };
+    write(
+        "staying.lua",
+        "rift.lsp.on('custom/ev', function() _G.staying = true end)",
+    );
+    let _ = host.drain_mutations();
+
+    assert!(host.exec("rift.plugins.unload('leaving')").is_none());
+    let mutations = host.drain_mutations();
+    assert!(
+        mutations
+            .iter()
+            .any(|m| matches!(m, PluginMutation::LspCancel { token } if *token == leaving_token)),
+        "{mutations:?}"
+    );
+    host.deliver_lsp_response(leaving_token, Ok(json!(1)));
+    host.deliver_lsp_notification(1, "custom/ev", &json!({}));
+    assert!(eval::<LuaValue>(&host, "return _G.calls").is_nil());
+    assert!(eval::<LuaValue>(&host, "return _G.leaving").is_nil());
+    assert!(eval::<bool>(&host, "return _G.staying"));
 }
