@@ -606,7 +606,6 @@ impl<T: TerminalBackend> Editor<T> {
             | PluginMutation::ExecAction(_)
             | PluginMutation::SetOption { .. }
             | PluginMutation::SetSearchPattern(_)
-            | PluginMutation::Yank { .. }
             | PluginMutation::SetSystemClipboard(_)
             | PluginMutation::RequestRedraw => self.apply_ui_mutation(mutation),
             PluginMutation::UiPrompt { .. }
@@ -747,14 +746,6 @@ impl<T: TerminalBackend> Editor<T> {
             }
             PluginMutation::SetSearchPattern(pattern) => {
                 self.set_search_pattern(pattern.as_deref());
-            }
-            PluginMutation::Yank { text, kind } => {
-                let text = crate::clipboard::normalize_newlines(&text);
-                let chars = text
-                    .chars()
-                    .map(crate::character::Character::from)
-                    .collect();
-                self.yank(crate::clipboard::Clip::new(chars, kind));
             }
             PluginMutation::SetSystemClipboard(text) => {
                 if !crate::clipboard::write_system_clipboard_text(&text) {

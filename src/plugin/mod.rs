@@ -216,10 +216,6 @@ pub(crate) enum PluginMutation {
         message: String,
         level: NotificationType,
     },
-    Yank {
-        text: String,
-        kind: crate::wrap::RangeKind,
-    },
     SetSystemClipboard(String),
     ReplaceText {
         buf: DocumentId,

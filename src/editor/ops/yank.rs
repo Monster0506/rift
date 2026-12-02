@@ -15,7 +15,6 @@ impl<T: TerminalBackend> Editor<T> {
             }
             EventPayload::TextYank {
                 buf: self.active_document_id(),
-                regname: "\"",
                 kind: clip.kind(),
                 range: clip.span(),
                 text,

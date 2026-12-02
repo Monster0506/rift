@@ -49,58 +49,6 @@ fn ring_reads_follow_later_yanks_after_a_resync() {
     lua_ok(&editor, "assert(rift.clipboard.ring()[1].text == 'fresh')");
 }
 
-#[test]
-fn reg_set_pushes_the_ring_and_infers_linewise_from_a_trailing_newline() {
-    let mut editor = lua_editor("one\n");
-    lua_ok(&editor, "rift.reg.set(nil, 'from lua\\n')");
-    editor.apply_plugin_mutations();
-
-    let top = editor.clipboard_ring.most_recent().expect("ring entry");
-    assert_eq!(top.kind(), RangeKind::Linewise);
-    assert_eq!(top.to_text(), "from lua\n");
-
-    editor.update_lua_state();
-    lua_ok(
-        &editor,
-        "assert(rift.reg.get().text == 'from lua\\n' and rift.reg.get('\"').kind == 'line')",
-    );
-}
-
-#[test]
-fn reg_set_accepts_an_explicit_kind_and_rejects_unknown_ones() {
-    let mut editor = lua_editor("one\n");
-    lua_ok(&editor, "rift.reg.set('', 'abc', 'block')");
-    editor.apply_plugin_mutations();
-    assert_eq!(
-        editor.clipboard_ring.most_recent().unwrap().kind(),
-        RangeKind::Blockwise
-    );
-
-    lua_ok(
-        &editor,
-        "local ok, err = pcall(rift.reg.set, '', 'abc', 'weird')
-         assert(not ok and tostring(err):find('unknown kind'), tostring(err))",
-    );
-}
-
-#[test]
-fn named_registers_are_separate_from_the_ring_and_listed() {
-    let editor = lua_editor("one\n");
-    lua_ok(
-        &editor,
-        "rift.reg.set('a', 'alpha')
-         rift.reg.set('b', 'beta\\n', 'block')
-         local a, b = rift.reg.get('a'), rift.reg.get('b')
-         assert(a.text == 'alpha' and a.kind == 'char', a.text)
-         assert(b.kind == 'block')
-         assert(rift.reg.get('missing') == nil)
-         assert(#rift.clipboard.ring() == 0)
-         assert(table.concat(rift.reg.list(), ',') == 'a,b')
-         rift.reg.set('a', '')
-         assert(rift.reg.get('a') == nil and table.concat(rift.reg.list(), ',') == 'b')",
-    );
-}
-
 #[cfg(not(feature = "system_clipboard"))]
 #[test]
 fn system_set_raises_when_the_system_clipboard_is_not_compiled_in() {

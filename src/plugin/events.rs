@@ -193,7 +193,6 @@ pub(crate) enum EventPayload {
     },
     TextYank {
         buf: DocumentId,
-        regname: &'static str,
         kind: RangeKind,
         range: Option<(EventPos, EventPos)>,
         text: Vec<u8>,
@@ -529,13 +528,11 @@ impl EventPayload {
             }
             Self::TextYank {
                 buf,
-                regname,
                 kind,
                 range,
                 text,
             } => {
                 set_buf(lua, t, "buf", *buf)?;
-                t.set("regname", *regname)?;
                 t.set("kind", range_kind_name(*kind))?;
                 if let Some((start, stop)) = range {
                     let range = lua.create_table()?;
@@ -891,11 +888,7 @@ fn build_specs() -> Vec<EventSpec> {
         spec("InsertEnter", "sync", &["buf", "mode"]),
         spec("InsertLeave", "sync", &["buf", "mode"]),
         spec("SearchChanged", "coalesced", &["buf", "pattern", "count"]),
-        spec(
-            "TextYank",
-            "coalesced",
-            &["buf", "regname", "kind", "range", "text"],
-        ),
+        spec("TextYank", "coalesced", &["buf", "kind", "range", "text"]),
         spec(
             "OptionSet",
             "sync",

@@ -998,15 +998,6 @@ function rift.clipboard.system.get() end
 function rift.clipboard.system.refresh(callback) end
 ---@param text string
 function rift.clipboard.system.set(text) end
----@param name? string
----@return ClipboardEntry?
-function rift.reg.get(name) end
----@param name? string
----@param text string
----@param kind? RangeKind
-function rift.reg.set(name, text, kind) end
----@return string[]
-function rift.reg.list() end
 
 ---@return string?
 function rift.search.pattern() end

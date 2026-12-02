@@ -275,7 +275,6 @@ struct LuaSharedState {
     clipboard_ring: Vec<RingEntry>,
     #[cfg(feature = "terminal_emulation")]
     terminals: std::collections::HashMap<u64, crate::term::terminal::TerminalLive>,
-    registers: std::collections::HashMap<String, RingEntry>,
     system_clipboard: crate::clipboard::SystemClipboardCache,
     #[cfg(feature = "treesitter")]
     language_loader: Arc<crate::syntax::loader::LanguageLoader>,
@@ -607,7 +606,6 @@ impl LuaSharedState {
             clipboard_ring: Vec::new(),
             #[cfg(feature = "terminal_emulation")]
             terminals: std::collections::HashMap::new(),
-            registers: std::collections::HashMap::new(),
             system_clipboard: crate::clipboard::SystemClipboardCache::new(),
             #[cfg(feature = "treesitter")]
             language_loader,
