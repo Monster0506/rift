@@ -297,6 +297,8 @@ fn test_expiration_logic() {
         kind: NotificationType::Info,
         timestamp: now.checked_sub(Duration::from_millis(100)).unwrap(),
         ttl: Some(ttl),
+        #[cfg(feature = "plugins")]
+        id: None,
     };
 
     let n_active = Notification {
@@ -304,6 +306,8 @@ fn test_expiration_logic() {
         kind: NotificationType::Info,
         timestamp: now,
         ttl: Some(ttl),
+        #[cfg(feature = "plugins")]
+        id: None,
     };
 
     let n_perma = Notification {
@@ -311,6 +315,8 @@ fn test_expiration_logic() {
         kind: NotificationType::Info,
         timestamp: now.checked_sub(Duration::from_secs(100)).unwrap(),
         ttl: None,
+        #[cfg(feature = "plugins")]
+        id: None,
     };
 
     // Use a slightly future time to ensure the 'active' check works as expected relative to creation

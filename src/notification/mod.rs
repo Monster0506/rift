@@ -98,6 +98,8 @@ pub(crate) struct Notification {
     timestamp: Instant,
     /// Optional time-to-live. If None, it persists until manually dismissed.
     pub(crate) ttl: Option<Duration>,
+    #[cfg(feature = "plugins")]
+    id: Option<String>,
 }
 
 impl Notification {
@@ -108,6 +110,8 @@ impl Notification {
             kind,
             timestamp: Instant::now(),
             ttl,
+            #[cfg(feature = "plugins")]
+            id: None,
         }
     }
 
@@ -157,6 +161,24 @@ impl NotificationManager {
         self.notifications
             .push(Notification::new(kind, message, ttl));
         self.generation += 1;
+    }
+
+    #[cfg(feature = "plugins")]
+    pub(crate) fn notify_timed(
+        &mut self,
+        kind: NotificationType,
+        message: impl Into<String>,
+        ttl: Option<Duration>,
+        id: Option<String>,
+    ) {
+        if let Some(id) = &id {
+            self.notifications
+                .retain(|n| n.id.as_deref() != Some(id.as_str()));
+        }
+        self.add(kind, message, ttl);
+        if let Some(last) = self.notifications.last_mut() {
+            last.id = id;
+        }
     }
 
     #[cfg(feature = "plugins")]

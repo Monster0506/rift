@@ -190,44 +190,42 @@ fn register_notify(lua: &Lua, api: &LuaTable, shared: &Shared) -> LuaResult<()> 
         lua.create_function(
             move |_, (message, level, opts): (String, Option<String>, Option<LuaTable>)| {
                 let mut message = message;
+                let mut timeout_ms = None;
+                let mut id = None;
                 if let Some(opts) = opts {
-                    for field in ["timeout_ms", "id"] {
-                        if opts.get::<LuaValue>(field)? != LuaValue::Nil {
-                            return Err(error(format!(
-                                "rift.notify: option {field} is not supported yet"
-                            )));
-                        }
-                    }
+                    timeout_ms = opts.get::<Option<u64>>("timeout_ms")?;
+                    id = opts.get::<Option<String>>("id")?;
                     if let Some(title) = opts.get::<Option<String>>("title")? {
                         message = format!("{title}: {message}");
                     }
                 }
-                let mutation = match level.as_deref().unwrap_or("info") {
-                    "debug" => PluginMutation::Log {
-                        message,
-                        level: NotificationType::Info,
-                    },
-                    "info" => PluginMutation::Notify {
-                        message,
-                        level: NotificationType::Info,
-                    },
-                    "warn" => PluginMutation::Notify {
-                        message,
-                        level: NotificationType::Warning,
-                    },
-                    "error" => PluginMutation::Notify {
-                        message,
-                        level: NotificationType::Error,
-                    },
-                    "success" => PluginMutation::Notify {
-                        message,
-                        level: NotificationType::Success,
-                    },
+                let level = match level.as_deref().unwrap_or("info") {
+                    "debug" => {
+                        sh.borrow_mut().mutations.push(PluginMutation::Log {
+                            message,
+                            level: NotificationType::Info,
+                        });
+                        return Ok(());
+                    }
+                    "info" => NotificationType::Info,
+                    "warn" => NotificationType::Warning,
+                    "error" => NotificationType::Error,
+                    "success" => NotificationType::Success,
                     other => {
                         return Err(error(format!(
                             "rift.notify: unknown level \"{other}\"; expected debug, info, warn, error or success"
                         )));
                     }
+                };
+                let mutation = if timeout_ms.is_some() || id.is_some() {
+                    PluginMutation::NotifyTimed {
+                        message,
+                        level,
+                        timeout_ms,
+                        id,
+                    }
+                } else {
+                    PluginMutation::Notify { message, level }
                 };
                 sh.borrow_mut().mutations.push(mutation);
                 Ok(())

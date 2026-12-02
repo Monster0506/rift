@@ -198,6 +198,12 @@ pub(crate) enum PluginMutation {
         message: String,
         level: NotificationType,
     },
+    NotifyTimed {
+        message: String,
+        level: NotificationType,
+        timeout_ms: Option<u64>,
+        id: Option<String>,
+    },
     Log {
         message: String,
         level: NotificationType,

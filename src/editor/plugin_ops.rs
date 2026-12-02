@@ -564,6 +564,7 @@ impl<T: TerminalBackend> Editor<T> {
                 mutation,
                 PluginMutation::UndoBreak { .. }
                     | PluginMutation::Notify { .. }
+                    | PluginMutation::NotifyTimed { .. }
                     | PluginMutation::Log { .. }
                     | PluginMutation::SetWindowScroll { .. }
                     | PluginMutation::SetWindowCursor { .. }
@@ -583,6 +584,7 @@ impl<T: TerminalBackend> Editor<T> {
         }
         match mutation {
             PluginMutation::Notify { .. }
+            | PluginMutation::NotifyTimed { .. }
             | PluginMutation::Log { .. }
             | PluginMutation::OpenFloat(_)
             | PluginMutation::CloseFloat
@@ -686,6 +688,21 @@ impl<T: TerminalBackend> Editor<T> {
         match mutation {
             PluginMutation::Notify { message, level } => {
                 self.notify(level, message);
+            }
+            PluginMutation::NotifyTimed {
+                message,
+                level,
+                timeout_ms,
+                id,
+            } => {
+                let ttl = match timeout_ms {
+                    Some(0) => None,
+                    Some(ms) => Some(std::time::Duration::from_millis(ms)),
+                    None => Some(level.ttl()),
+                };
+                self.state
+                    .notifications
+                    .notify_timed(level, message, ttl, id);
             }
             PluginMutation::Log { message, level } => {
                 self.notify(
