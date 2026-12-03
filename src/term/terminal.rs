@@ -179,11 +179,21 @@ impl Drop for Terminal {
 }
 
 fn default_shell() -> String {
-    if cfg!(target_os = "windows") {
-        std::env::var("SHELL").unwrap_or_else(|_| "powershell.exe".to_string())
-    } else {
-        std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_string())
-    }
+    std::env::var("SHELL").unwrap_or_else(|_| {
+        if cfg!(target_os = "windows") {
+            if std::process::Command::new("pwsh.exe")
+                .args(["-NoProfile", "-Command", "exit"])
+                .status()
+                .is_ok_and(|s| s.success())
+            {
+                "pwsh.exe".to_string()
+            } else {
+                "powershell.exe".to_string()
+            }
+        } else {
+            "/bin/bash".to_string()
+        }
+    })
 }
 
 fn window_size(rows: u16, cols: u16) -> WindowSize {
