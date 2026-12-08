@@ -161,7 +161,7 @@ pub(crate) const DEFAULT_BINDINGS: &[(Contexts, &str, &str, &str)] = &[
     (CS, "<C-Left>", "editor:move:word:prev", "Move to the previous word"),
     (CS, "<Right>", "editor:move:right", "Move the cursor one character right"),
     (CS, "<C-Right>", "editor:move:word:next", "Move to the next word"),
-    (T, "<C-\\>", "terminal:exit", "Leave terminal Insert mode"),
+    (T, "<C-/>", "terminal:exit", "Leave terminal Insert mode"),
     (T, "<C-d>", "terminal:scroll:-10", "Scroll the terminal (positive is up)"),
     (T, "<C-u>", "terminal:scroll:10", "Scroll the terminal (positive is up)"),
     (TN, "<C-d>", "terminal:scroll:-10", "Scroll the terminal (positive is up)"),
