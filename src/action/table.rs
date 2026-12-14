@@ -42,6 +42,8 @@ pub(crate) struct ActionSpec {
     pub(crate) id: &'static str,
     #[cfg(any(feature = "plugins", test))]
     pub(crate) args: &'static [ArgShape],
+    #[cfg(test)]
+    pub(crate) arg_names: &'static [&'static str],
     #[cfg(feature = "plugins")]
     pub(crate) op: &'static str,
     #[cfg(feature = "plugins")]
@@ -421,6 +423,8 @@ macro_rules! action_table {
                     id: $id,
                     #[cfg(any(feature = "plugins", test))]
                     args: &[$($(<$ty as ActionArg>::SHAPE),+)?],
+                    #[cfg(test)]
+                    arg_names: &[$($(stringify!($arg)),+)?],
                     #[cfg(feature = "plugins")]
                     op: $op,
                     #[cfg(feature = "plugins")]

@@ -1,10 +1,3 @@
-//! Command line management
-//!
-//! Handles rendering, cursor positioning, and command parsing for the command line input window.
-//!
-//! Rendering only displays state (never mutates it) and only runs in Command
-//! mode; cursor position is derived from window dimensions and content.
-
 use crate::color::Color;
 use crate::floating_window::{BorderChars, FloatingWindow, WindowPosition, WindowStyle};
 use crate::layer::Layer;
@@ -15,7 +8,6 @@ use crate::viewport::Viewport;
 pub(crate) mod commands;
 pub(crate) mod settings;
 
-/// Options for rendering the command line
 pub(crate) struct RenderOptions<'a> {
     pub(crate) default_border_chars: Option<BorderChars>,
     pub(crate) window_settings: &'a CommandLineWindowSettings,
@@ -28,8 +20,6 @@ pub(crate) struct RenderOptions<'a> {
 pub(crate) struct CommandLine;
 
 impl CommandLine {
-    /// Render the command line window to a layer; returns
-    /// `(window_row, window_col, cmd_width)` for cursor positioning.
     pub(crate) fn render_to_layer(
         layer: &mut Layer,
         viewport: &Viewport,

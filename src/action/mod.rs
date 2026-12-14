@@ -2,6 +2,8 @@
 use crate::text_objects::TextObjectSpec;
 
 pub(crate) mod table;
+#[cfg(all(test, feature = "plugins"))]
+pub(crate) mod reference;
 
 /// Represents a motion in the editor
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -1,4 +1,6 @@
 pub(crate) mod defaults;
+#[cfg(all(test, feature = "plugins"))]
+pub(crate) mod reference;
 pub(crate) mod trie;
 
 use crate::action::Action;
