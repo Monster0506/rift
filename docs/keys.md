@@ -184,7 +184,7 @@ Bindings listed under both Normal and Operator-pending also work as motions afte
 
 | Keys | Action | Description |
 | :-- | :--- | :--- |
-| `<C-\>` | `terminal:exit` | Leave terminal Insert mode |
+| `<C-/>` | `terminal:exit` | Leave terminal Insert mode |
 | `<C-d>` | `terminal:scroll:-10` | Scroll the terminal (positive is up) |
 | `<C-u>` | `terminal:scroll:10` | Scroll the terminal (positive is up) |
 
