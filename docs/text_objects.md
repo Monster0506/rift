@@ -92,8 +92,7 @@ A leading count before `s` repeats the delimiter character(s) on each side, for 
 - `2sc"(` replaces a doubled `""` pair with `( ( ... ) )`.
 - `2sgiw"` wraps a word in `""`.
 
-For `sd`/`sc`, the existing pair is located the normal way, then the match is extended outward while the same delimiter char repeats. `sgg` accepts a *second*, independent count typed between the two `g`
-presses, which extends the wrapped span to that many lines (like `2yy`):
+For `sd`/`sc`, the existing pair is located the normal way, then the match is extended outward while the same delimiter char repeats. `sgg` accepts a *second*, independent count typed between the two `g` presses, which extends the wrapped span to that many lines (like `2yy`):
 
 ```
 2sgg"     ->  ""line""
