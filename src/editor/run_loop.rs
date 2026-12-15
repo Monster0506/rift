@@ -104,6 +104,8 @@ impl<T: TerminalBackend> Editor<T> {
             // batch limits cannot lose a wakeup or reorder a stream.
             if let Some(timeout) = timeout {
                 if wait.try_ready().is_err() {
+                    #[cfg(windows)]
+                    let _resolution = crate::time::windows::TimerResolution::for_wait(timeout);
                     let _ = wait.ready_timeout(timeout.saturating_sub(now.elapsed()));
                 }
             } else {
