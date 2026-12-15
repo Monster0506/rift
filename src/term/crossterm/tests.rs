@@ -1,9 +1,141 @@
 //! Tests for crossterm backend
 
 use crate::color::Color;
-use crate::key::Key;
+use crate::key::{InputEvent, Key};
 use crate::term::crossterm::{color_from_crossterm, color_to_crossterm, CrosstermBackend};
 use crate::term::TerminalBackend;
+use crossbeam_channel::{bounded, Select, TryRecvError};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use std::time::Duration;
+
+use super::{InputReader, INPUT_CAPACITY};
+
+const TEST_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[test]
+fn input_between_probe_and_wait_remains_ready_after_repeated_polls() {
+    let (send, source) = bounded(1);
+    let (processed, done) = bounded(1);
+    let mut backend = CrosstermBackend::with_writer(std::io::sink());
+    let mut delivered = false;
+    backend.input = Some(
+        InputReader::spawn(move |timeout| {
+            if delivered {
+                let _ = processed.try_send(());
+            }
+            let event = source.recv_timeout(timeout).ok();
+            delivered |= event.is_some();
+            Ok(event)
+        })
+        .unwrap(),
+    );
+    assert!(!backend.poll(Duration::ZERO).unwrap());
+    send.send(Event::FocusGained).unwrap();
+    done.recv_timeout(TEST_TIMEOUT).unwrap();
+
+    assert!(backend.poll(Duration::ZERO).unwrap());
+    assert!(backend.poll(Duration::ZERO).unwrap());
+    let mut wait = Select::new();
+    assert!(backend.register_input(&mut wait));
+    wait.try_ready().unwrap();
+    drop(wait);
+    assert_eq!(backend.read_event().unwrap(), Some(InputEvent::Focus(true)));
+    assert!(!backend.poll(Duration::ZERO).unwrap());
+}
+
+#[test]
+fn input_keeps_order_and_errors_but_skips_ignored_keys() {
+    let press = KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE);
+    let mut release = press;
+    release.kind = KeyEventKind::Release;
+    let mut events = [
+        Event::Key(press),
+        Event::Key(release),
+        Event::Resize(80, 24),
+        Event::Paste("paste".into()),
+        Event::FocusLost,
+    ]
+    .into_iter();
+    let mut backend = CrosstermBackend::with_writer(std::io::sink());
+    backend.input = Some(
+        InputReader::spawn(move |_| {
+            events
+                .next()
+                .map(Some)
+                .ok_or_else(|| "console failure".into())
+        })
+        .unwrap(),
+    );
+
+    for expected in [
+        InputEvent::Key(Key::char('j')),
+        InputEvent::Resize(80, 24),
+        InputEvent::Paste("paste".into()),
+        InputEvent::Focus(false),
+    ] {
+        assert!(backend.poll(TEST_TIMEOUT).unwrap());
+        assert_eq!(backend.read_event().unwrap(), Some(expected));
+    }
+    assert!(backend.poll(TEST_TIMEOUT).unwrap());
+    assert!(backend.poll(Duration::ZERO).unwrap());
+    assert_eq!(backend.read_event().unwrap_err().message, "console failure");
+}
+
+#[test]
+fn deinit_stops_idle_reader_without_another_key() {
+    let (started, ready) = bounded(1);
+    let mut first_poll = true;
+    let mut backend = CrosstermBackend::with_writer(std::io::sink());
+    backend.input = Some(
+        InputReader::spawn(move |timeout| {
+            if first_poll {
+                started.send(()).unwrap();
+                first_poll = false;
+            }
+            Ok(crossbeam_channel::never().recv_timeout(timeout).ok())
+        })
+        .unwrap(),
+    );
+    ready.recv_timeout(TEST_TIMEOUT).unwrap();
+    let (finished, stopped) = bounded(1);
+    let worker = std::thread::spawn(move || {
+        backend.deinit();
+        finished.send(ready.try_recv()).unwrap();
+    });
+    assert_eq!(
+        stopped.recv_timeout(TEST_TIMEOUT).unwrap(),
+        Err(TryRecvError::Disconnected)
+    );
+    worker.join().unwrap();
+}
+
+#[test]
+fn drop_releases_reader_backpressured_by_full_queue() {
+    let (full, ready) = bounded(1);
+    let mut n = 0;
+    let mut backend = CrosstermBackend::with_writer(std::io::sink());
+    backend.input = Some(
+        InputReader::spawn(move |_| {
+            n += 1;
+            if n == INPUT_CAPACITY + 1 {
+                full.send(()).unwrap();
+            }
+            Ok(Some(Event::FocusGained))
+        })
+        .unwrap(),
+    );
+    ready.recv_timeout(TEST_TIMEOUT).unwrap();
+    let (finished, stopped) = bounded(1);
+    let worker = std::thread::spawn(move || {
+        drop(backend);
+        finished.send(ready.try_recv()).unwrap();
+    });
+    assert_eq!(
+        stopped.recv_timeout(TEST_TIMEOUT).unwrap(),
+        Err(TryRecvError::Disconnected)
+    );
+    worker.join().unwrap();
+}
 
 #[test]
 fn test_color_basic() {
@@ -144,6 +276,7 @@ fn deinit_restores_raw_mode_and_alternate_screen_flags() {
     // Simulate post-init state without touching the real terminal.
     let mut backend = CrosstermBackend {
         writer: std::io::BufWriter::with_capacity(8192, std::io::stdout()),
+        input: None,
         raw_mode_enabled: true,
         alternate_screen_enabled: true,
     };

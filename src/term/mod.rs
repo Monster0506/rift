@@ -31,6 +31,20 @@ pub trait TerminalBackend {
     /// Restore terminal to original state
     fn deinit(&mut self);
 
+    /// Start input delivery for the event loop.
+    ///
+    /// # Errors
+    /// Returns an error if the backend cannot start its input reader.
+    fn start_input(&mut self) -> Result<(), RiftError> {
+        Ok(())
+    }
+
+    /// Register an input queue that wakes the loop on events and disconnect.
+    /// Backends without a queue use `poll` with a bounded timeout instead.
+    fn register_input<'a>(&'a self, _wait: &mut crossbeam_channel::Select<'a>) -> bool {
+        false
+    }
+
     /// Check if a key is available within the given duration
     ///
     /// # Errors

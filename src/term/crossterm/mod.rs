@@ -1,7 +1,7 @@
 //! Crossterm-based terminal backend
 //! Cross-platform terminal operations using crossterm
 
-use crate::term::CursorShape;
+use crossbeam_channel::{bounded, Receiver, Select};
 use crossterm::{
     cursor,
     event::{self, Event, KeyCode, KeyEvent, KeyModifiers},
@@ -10,12 +10,16 @@ use crossterm::{
     terminal::{self, ClearType},
 };
 use std::io::{stdout, BufWriter, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use crate::color::Color;
 use crate::error::RiftError;
 use crate::key::{InputEvent, Key, KeyCode as RiftCode, Mods};
 use crate::screen_buffer::{AttrKind, StyleOp};
-use crate::term::{Size, TerminalBackend};
+use crate::term::{CursorShape, Size, TerminalBackend};
 
 /// Convert the core `Color` type to crossterm's `Color`.
 #[must_use]
@@ -121,10 +125,97 @@ pub(crate) fn encode_style_ops(ops: &[StyleOp], buf: &mut Vec<u8>) -> Result<(),
     Ok(())
 }
 
+const INPUT_CAPACITY: usize = 128;
+// Synchronous crossterm has no public wake handle. Only the reader wakes
+// on this timeout, to check for shutdown; input ends the wait immediately.
+const STOP_CHECK_INTERVAL: Duration = Duration::from_millis(200);
+
+struct InputReader {
+    events: Receiver<Result<InputEvent, RiftError>>,
+    stopping: Arc<AtomicBool>,
+    worker: JoinHandle<()>,
+}
+
+impl InputReader {
+    fn spawn(
+        mut next: impl FnMut(Duration) -> Result<Option<Event>, RiftError> + Send + 'static,
+    ) -> Result<Self, RiftError> {
+        let (tx, events) = bounded(INPUT_CAPACITY);
+        let stopping = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&stopping);
+        let worker = thread::Builder::new()
+            .name("rift-input".into())
+            .spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    match next(STOP_CHECK_INTERVAL) {
+                        Ok(Some(event)) => {
+                            if let Some(input) = translate_event(event) {
+                                if tx.send(Ok(input)).is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(err) => {
+                            let _ = tx.send(Err(err));
+                            break;
+                        }
+                    }
+                }
+            })
+            .map_err(|e| format!("Failed to start terminal input reader: {e}"))?;
+        Ok(Self {
+            events,
+            stopping,
+            worker,
+        })
+    }
+
+    fn stop(self) {
+        self.stopping.store(true, Ordering::Relaxed);
+        // Release a blocked send before joining, even if the queue is full.
+        drop(self.events);
+        let _ = self.worker.join();
+    }
+
+    fn poll(&self, duration: Duration) -> bool {
+        // Leave the payload in the queue: a render-time probe must not
+        // hide the next event (or error) from the editor's select.
+        if !duration.is_zero() && self.events.is_empty() {
+            let mut wait = Select::new();
+            wait.recv(&self.events);
+            let _ = wait.ready_timeout(duration);
+        }
+        !self.events.is_empty() || self.worker.is_finished()
+    }
+}
+
+fn poll_console(duration: Duration) -> Result<bool, RiftError> {
+    event::poll(duration).map_err(|e| format!("Failed to poll event: {e}").into())
+}
+
+fn read_console() -> Result<Event, RiftError> {
+    event::read().map_err(|e| format!("Failed to read event: {e}").into())
+}
+
+fn translate_event(event: Event) -> Option<InputEvent> {
+    match event {
+        Event::Key(key) if key.kind == event::KeyEventKind::Press => {
+            translate_key_event(key).map(InputEvent::Key)
+        }
+        Event::Paste(text) => Some(InputEvent::Paste(text)),
+        Event::Resize(cols, rows) => Some(InputEvent::Resize(cols, rows)),
+        Event::FocusGained => Some(InputEvent::Focus(true)),
+        Event::FocusLost => Some(InputEvent::Focus(false)),
+        _ => None,
+    }
+}
+
 /// Crossterm-based terminal backend implementation, generic over its output
 /// sink so the same ANSI encoding path can target a buffer instead of a TTY.
 pub struct CrosstermBackend<W: Write = std::io::Stdout> {
     writer: BufWriter<W>,
+    input: Option<InputReader>,
     raw_mode_enabled: bool,
     alternate_screen_enabled: bool,
 }
@@ -135,12 +226,7 @@ impl CrosstermBackend<std::io::Stdout> {
     /// # Errors
     /// Never returns `Err` today; the `Result` keeps the constructor fallible.
     pub fn new() -> Result<Self, String> {
-        Ok(Self {
-            // Sized so a full colored frame flushes in one write syscall.
-            writer: BufWriter::with_capacity(256 * 1024, stdout()),
-            raw_mode_enabled: false,
-            alternate_screen_enabled: false,
-        })
+        Ok(Self::with_writer(stdout()))
     }
 }
 
@@ -149,7 +235,9 @@ impl<W: Write> CrosstermBackend<W> {
     /// `new()` but writes to `writer` instead of stdout (no TTY required).
     pub(crate) fn with_writer(writer: W) -> Self {
         Self {
+            // Sized so a full colored frame flushes in one write syscall.
             writer: BufWriter::with_capacity(256 * 1024, writer),
+            input: None,
             raw_mode_enabled: false,
             alternate_screen_enabled: false,
         }
@@ -191,6 +279,10 @@ impl<W: Write> TerminalBackend for CrosstermBackend<W> {
     }
 
     fn deinit(&mut self) {
+        if let Some(input) = self.input.take() {
+            input.stop();
+        }
+
         // Frames retain SGR state; do not leak it back to the shell.
         let _ = execute!(self.writer, ResetColor, cursor::Show);
 
@@ -211,24 +303,39 @@ impl<W: Write> TerminalBackend for CrosstermBackend<W> {
         let _ = self.writer.flush();
     }
 
-    fn poll(&mut self, duration: std::time::Duration) -> Result<bool, RiftError> {
-        event::poll(duration).map_err(|e| format!("Failed to poll event: {e}").into())
+    fn start_input(&mut self) -> Result<(), RiftError> {
+        if self.input.is_none() {
+            // Only this thread may call crossterm poll/read until deinit.
+            self.input = Some(InputReader::spawn(|timeout| {
+                poll_console(timeout)?.then(read_console).transpose()
+            })?);
+        }
+        Ok(())
+    }
+
+    fn register_input<'a>(&'a self, wait: &mut Select<'a>) -> bool {
+        let Some(input) = &self.input else {
+            return false;
+        };
+        wait.recv(&input.events);
+        true
+    }
+
+    fn poll(&mut self, duration: Duration) -> Result<bool, RiftError> {
+        match &self.input {
+            Some(input) => Ok(input.poll(duration)),
+            None => poll_console(duration),
+        }
     }
 
     fn read_event(&mut self) -> Result<Option<InputEvent>, RiftError> {
-        match event::read().map_err(|e| format!("Failed to read event: {e}"))? {
-            Event::Key(key_event) => {
-                if key_event.kind == event::KeyEventKind::Press {
-                    Ok(translate_key_event(key_event).map(InputEvent::Key))
-                } else {
-                    Ok(None)
-                }
-            }
-            Event::Paste(text) => Ok(Some(InputEvent::Paste(text))),
-            Event::Resize(cols, rows) => Ok(Some(InputEvent::Resize(cols, rows))),
-            Event::FocusGained => Ok(Some(InputEvent::Focus(true))),
-            Event::FocusLost => Ok(Some(InputEvent::Focus(false))),
-            _ => Ok(None),
+        match &self.input {
+            Some(input) => input
+                .events
+                .recv()
+                .map_err(|_| "Terminal input reader disconnected")?
+                .map(Some),
+            None => Ok(translate_event(read_console()?)),
         }
     }
 
