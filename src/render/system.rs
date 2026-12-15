@@ -104,6 +104,8 @@ pub struct RenderSystem {
     last_soft_cursor: Option<(usize, usize)>,
     last_cursor_shape: Option<CursorShape>,
     cursor_animator: crate::cursor::CursorAnimator,
+    /// The shared animation clock, set by the editor before each paint.
+    pub(crate) motion: crate::motion::Frame,
 
     content_paint_frame: crate::paint::PaintFrame,
     pub(crate) content_blit_key: Option<crate::render::ContentBlitKey>,
@@ -146,6 +148,10 @@ impl RenderSystem {
             last_soft_cursor: None,
             last_cursor_shape: None,
             cursor_animator: crate::cursor::CursorAnimator::new(),
+            motion: crate::motion::Frame::new(
+                crate::time::Instant::now(),
+                &crate::motion::InputPace::default(),
+            ),
             content_paint_frame: crate::paint::PaintFrame::new(0),
             content_blit_key: None,
             window_paint_caches: std::collections::HashMap::new(),

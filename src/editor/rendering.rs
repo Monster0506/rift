@@ -275,6 +275,9 @@ impl<T: TerminalBackend> Editor<T> {
     /// # Errors
     /// Returns an error if the frame fails to render or the terminal cannot be written.
     pub(super) fn update_and_render(&mut self) -> Result<(), RiftError> {
+        let started = crate::time::Instant::now();
+        self.render_system.motion = crate::motion::Frame::new(started, &self.scheduler.input_pace)
+            .after(&self.render_system.motion);
         let visible = self.visible_document_ids();
         for &id in &visible {
             if let Some(doc) = self.document_manager.get_document_mut(id) {
@@ -293,9 +296,10 @@ impl<T: TerminalBackend> Editor<T> {
             }
         }
         let result = self.paint_frame();
+        self.scheduler.animation_at = self.render_system.motion.wake();
         if result.is_ok() {
-            self.scheduler.last_frame_at = Some(crate::time::Instant::now());
             self.state.notifications.mark_rendered();
+            self.scheduler.last_frame_at = Some(started);
             self.scheduler.background_frame_pending = false;
             for (_, window) in self.split_tree.windows() {
                 if let Some(doc) = self.document_manager.get_document_mut(window.document_id) {

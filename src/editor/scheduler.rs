@@ -36,6 +36,9 @@ pub(super) struct Scheduler {
     pub(super) deferred_keys: VecDeque<crate::key::Key>,
     pub(super) background_frame_pending: bool,
     pub(super) last_frame_at: Option<Instant>,
+    /// The paint the last frame's animations asked for.
+    pub(super) animation_at: Option<Instant>,
+    pub(super) input_pace: crate::motion::InputPace,
     pub(super) syntax_reparse: Debounced<DocumentId>,
     pub(super) search_refresh: Option<Instant>,
     pub(super) git_gutter_diff: Debounced<DocumentId>,
@@ -97,6 +100,8 @@ impl Scheduler {
             frame_request: FrameRequest::None,
             background_frame_pending: false,
             last_frame_at: None,
+            animation_at: None,
+            input_pace: crate::motion::InputPace::default(),
             syntax_reparse: Debounced::new(SYNTAX_REPARSE_DEBOUNCE),
             search_refresh: None,
             git_gutter_diff: Debounced::new(GIT_GUTTER_DEBOUNCE),
@@ -142,6 +147,7 @@ impl Scheduler {
             self.git_gutter_diff.deadline(active_document),
             self.key_sequence_deadline(),
             self.background_frame_delay(now).map(|delay| now + delay),
+            self.animation_at,
         ]
         .into_iter()
         .flatten();

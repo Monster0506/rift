@@ -191,6 +191,7 @@ impl<T: TerminalBackend> Editor<T> {
                 .notifications
                 .next_expiry()
                 .is_some_and(|at| at <= now)
+            || self.scheduler.animation_at.is_some_and(|at| at <= now)
             || plugin_frame
         {
             self.update_and_render()?;
@@ -269,6 +270,9 @@ impl<T: TerminalBackend> Editor<T> {
     }
 
     fn handle_input_event(&mut self, event: InputEvent) {
+        if matches!(event, InputEvent::Key(_) | InputEvent::Paste(_)) {
+            self.scheduler.input_pace.note(Instant::now());
+        }
         match event {
             InputEvent::Paste(text) => self.handle_paste(&text),
             InputEvent::Resize(cols, rows) => self.handle_terminal_resize(rows, cols),
