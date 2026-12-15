@@ -383,6 +383,14 @@ function Timer:stop() end
 ---@return boolean
 function Timer:is_valid() end
 
+---@class AnimFrame
+---@field id integer
+local AnimFrame = {}
+---@return boolean cancelled false when the callback already ran
+function AnimFrame:cancel() end
+---@return boolean
+function AnimFrame:is_valid() end
+
 ---@class TermOpenOpts
 ---@field cmd? string program to run; the default shell when omitted
 ---@field args? string[] requires `cmd`

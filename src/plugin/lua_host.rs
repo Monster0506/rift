@@ -269,6 +269,7 @@ struct LuaSharedState {
     diverged: std::collections::HashSet<u64>,
     closing: std::collections::HashSet<u64>,
     timers: timer_api::Timers,
+    frames: anim_api::FrameRequests,
     completions: completion_api::Completions,
     plugin_options: plugin_options_api::PluginOptions,
     ui: prompts_api::PendingUi,
@@ -607,6 +608,7 @@ impl LuaSharedState {
             diverged: std::collections::HashSet::new(),
             closing: std::collections::HashSet::new(),
             timers: timer_api::Timers::default(),
+            frames: anim_api::FrameRequests::default(),
             completions: completion_api::Completions::default(),
             plugin_options: plugin_options_api::PluginOptions::default(),
             ui: prompts_api::PendingUi::default(),
@@ -927,6 +929,7 @@ impl LuaHost {
         floats_api::register(lua, &ui, shared)?;
         api.set("ui", ui)?;
         timer_api::register(lua, api, shared)?;
+        anim_api::register(lua, api, shared)?;
         search_api::register(lua, api, shared)?;
         clipboard_api::register(lua, api, shared)?;
         ui_api::register(lua, api, shared)
@@ -1029,6 +1032,7 @@ impl LuaHost {
                 let mut s = sh.borrow_mut();
                 s.plugin_health.remove(&owner);
                 s.timers.remove_owned(&owner);
+                s.frames.remove_owned(&owner);
                 s.completions.remove_owned(&owner);
                 s.ui.remove_owned(&owner);
                 s.status.remove_owned(&owner);
@@ -2005,6 +2009,9 @@ mod highlight_api;
 
 #[path = "lua_timers.rs"]
 mod timer_api;
+
+#[path = "lua_anim.rs"]
+mod anim_api;
 
 #[path = "lua_term.rs"]
 mod term_api;

@@ -654,6 +654,84 @@ fn slow_jobs_show_progress_until_their_worker_exits() {
     );
 }
 
+#[cfg(feature = "plugins")]
+fn lua(editor: &Editor<FrameTerminal>, code: &str) {
+    let err = editor.plugin_host.lua_exec(code);
+    assert!(err.is_none(), "{err:?}");
+}
+
+#[cfg(feature = "plugins")]
+fn wait_for_plugin_frame(editor: &mut Editor<FrameTerminal>) {
+    let at = editor
+        .plugin_frame_at(Instant::now())
+        .expect("a frame is requested");
+    std::thread::sleep(at.saturating_duration_since(Instant::now()));
+    editor.process_background().unwrap();
+}
+
+#[cfg(feature = "plugins")]
+#[test]
+fn plugin_frame_callbacks_run_once_per_frame_after_the_last_paint() {
+    let mut editor = editor();
+    editor.plugin_host.mark_lua_used();
+    editor.update_and_render().unwrap();
+    lua(
+        &editor,
+        "_G.calls = {} _G.before = rift.sys.now() \
+         local function step(now, still) \
+           table.insert(_G.calls, {now = now, still = still}) \
+           if #_G.calls < 3 then rift.anim.frame(step) end \
+         end \
+         rift.anim.frame(step)",
+    );
+    let last = editor.scheduler.last_frame_at.unwrap();
+    assert_eq!(
+        editor.plugin_frame_at(Instant::now()),
+        Some(last + FRAME_INTERVAL),
+        "callbacks wait for the frame slot"
+    );
+    assert!(!editor.fire_due_plugin_frames(last), "not before the slot");
+    lua(&editor, "assert(#_G.calls == 0)");
+
+    for count in 1..=3 {
+        wait_for_plugin_frame(&mut editor);
+        lua(&editor, &format!("assert(#_G.calls == {count}, #_G.calls)"));
+    }
+    lua(
+        &editor,
+        "for i, call in ipairs(_G.calls) do \
+           assert(call.still == false) \
+           assert(call.now >= _G.before and (i == 1 or call.now > _G.calls[i - 1].now)) \
+         end",
+    );
+    assert_eq!(
+        editor.plugin_frame_at(Instant::now()),
+        None,
+        "no request left"
+    );
+}
+
+#[cfg(feature = "plugins")]
+#[test]
+fn plugin_frames_report_still_during_rapid_input_and_can_be_cancelled() {
+    let mut editor = editor();
+    editor.plugin_host.mark_lua_used();
+    editor.update_and_render().unwrap();
+    let now = Instant::now();
+    editor.scheduler.input_pace.note(now);
+    editor.scheduler.input_pace.note(now);
+    lua(
+        &editor,
+        "_G.still = nil rift.anim.frame(function(_, still) _G.still = still end) \
+         _G.cancelled = rift.anim.frame(function() error('cancelled frame ran') end) \
+         assert(_G.cancelled:is_valid() and _G.cancelled:cancel()) \
+         assert(not _G.cancelled:is_valid() and not _G.cancelled:cancel())",
+    );
+    wait_for_plugin_frame(&mut editor);
+    lua(&editor, "assert(_G.still == true, tostring(_G.still))");
+    assert_eq!(editor.plugin_frame_at(Instant::now()), None);
+}
+
 #[test]
 fn rapid_input_suspends_animation() {
     let mut editor = editor();

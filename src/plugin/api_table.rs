@@ -86,6 +86,8 @@ pub(crate) const FUNCTIONS: &[ApiFn] = &[
     ApiFn { name: "timer.start", lua: false, doc: &["---@param ms integer", "---@param fn fun()", "---@param opts? TimerOpts", "---@return Timer"], params: "ms, fn, opts" },
     ApiFn { name: "timer.list", lua: false, doc: &["---@return Timer[]"], params: "" },
     ApiFn { name: "defer", lua: false, doc: &["---@param fn fun()", "---@return Timer"], params: "fn" },
+    ApiFn { name: "anim.frame", lua: false, doc: &["---Runs `fn` once before the next paint, one frame after the last one. Request again from `fn` to keep animating.", "---@param fn fun(now: integer, still: boolean) `now` is `rift.sys.now()` time; `still` is true while fast input suppresses motion, so jump to the end state", "---@return AnimFrame"], params: "fn" },
+    ApiFn { name: "anim.ease_out", lua: false, doc: &["---The easing curve rift's own animations use: fast at first, slowing into the end.", "---@param t number linear progress, clamped to 0..1", "---@return number"], params: "t" },
     ApiFn { name: "schedule", lua: true, doc: &["---@param fn fun()"], params: "fn" },
     ApiFn { name: "debounce", lua: true, doc: &["---@param fn fun(...)", "---@param ms integer", "---@return fun(...)"], params: "fn, ms" },
     ApiFn { name: "git.root", lua: false, doc: &["---@overload fun(cb: fun(err: string?, root: string?))", "---@param path? string", "---@param cb fun(err: string?, root: string?)"], params: "path, cb" },

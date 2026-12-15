@@ -386,6 +386,14 @@ function Timer:stop() end
 ---@return boolean
 function Timer:is_valid() end
 
+---@class AnimFrame
+---@field id integer
+local AnimFrame = {}
+---@return boolean cancelled false when the callback already ran
+function AnimFrame:cancel() end
+---@return boolean
+function AnimFrame:is_valid() end
+
 ---@class TermOpenOpts
 ---@field cmd? string program to run; the default shell when omitted
 ---@field args? string[] requires `cmd`
@@ -1190,6 +1198,15 @@ function rift.timer.list() end
 ---@param fn fun()
 ---@return Timer
 function rift.defer(fn) end
+
+---Runs `fn` once before the next paint, one frame after the last one. Request again from `fn` to keep animating.
+---@param fn fun(now: integer, still: boolean) `now` is `rift.sys.now()` time; `still` is true while fast input suppresses motion, so jump to the end state
+---@return AnimFrame
+function rift.anim.frame(fn) end
+---The easing curve rift's own animations use: fast at first, slowing into the end.
+---@param t number linear progress, clamped to 0..1
+---@return number
+function rift.anim.ease_out(t) end
 
 ---@layer Lua
 ---@param fn fun()

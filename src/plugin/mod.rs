@@ -1413,6 +1413,17 @@ impl PluginHost {
             .is_some_and(|lua| lua.fire_due_timers(now))
     }
 
+    /// Whether a plugin asked to run before the next paint (`rift.anim.frame`).
+    pub(crate) fn wants_frame(&self) -> bool {
+        self.active_lua()
+            .is_some_and(lua_host::LuaHost::wants_frame)
+    }
+
+    pub(crate) fn fire_frames(&self, now: crate::time::Instant, still: bool) -> bool {
+        self.active_lua()
+            .is_some_and(|lua| lua.fire_frames(now, still))
+    }
+
     pub(crate) fn next_timer_deadline(&self) -> Option<crate::time::Instant> {
         self.active_lua()
             .and_then(lua_host::LuaHost::next_timer_deadline)

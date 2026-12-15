@@ -165,7 +165,7 @@ impl<T: TerminalBackend> Editor<T> {
 
         let now = Instant::now();
         #[cfg(feature = "plugins")]
-        let plugin_frame = false;
+        let plugin_frame = self.fire_due_plugin_frames(now);
         #[cfg(not(feature = "plugins"))]
         let plugin_frame = false;
         if self.state.notifications.generation != self.last_notification_generation {
@@ -197,8 +197,28 @@ impl<T: TerminalBackend> Editor<T> {
             self.update_and_render()?;
         }
         Ok(())
+    }
 
+    /// When the next `rift.anim.frame` callbacks run: one frame after the
+    /// last paint, so plugin animation shares the editor's frame pacing.
+    #[cfg(feature = "plugins")]
+    fn plugin_frame_at(&self, now: Instant) -> Option<Instant> {
+        self.plugin_host.wants_frame().then(|| {
+            self.scheduler
+                .last_frame_at
+                .map_or(now, |last| last + crate::time::FRAME_INTERVAL)
+        })
+    }
 
+    /// Run due frame callbacks. True when the frame they asked for is due.
+    #[cfg(feature = "plugins")]
+    fn fire_due_plugin_frames(&mut self, now: Instant) -> bool {
+        if self.plugin_frame_at(now).is_none_or(|at| at > now) {
+            return false;
+        }
+        let still = self.scheduler.input_pace.rapid_until(now).is_some();
+        self.call_plugins(|editor| editor.plugin_host.fire_frames(now, still));
+        true
     }
 
     fn next_deadline(&self, now: crate::time::Instant) -> Option<crate::time::Instant> {
@@ -209,7 +229,9 @@ impl<T: TerminalBackend> Editor<T> {
         .into_iter()
         .flatten();
         #[cfg(feature = "plugins")]
-        let deadlines = deadlines.chain(self.plugin_host.next_timer_deadline());
+        let deadlines = deadlines
+            .chain(self.plugin_host.next_timer_deadline())
+            .chain(self.plugin_frame_at(now));
         #[cfg(feature = "lsp")]
         let deadlines = deadlines.chain(self.lsp_manager.next_deadline());
         deadlines.min()

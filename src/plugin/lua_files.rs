@@ -1,11 +1,11 @@
 use super::LuaSharedState;
 use crate::fs_backend::backend;
+use crate::time::Instant;
 use mlua::prelude::*;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::LazyLock;
-use std::time::Instant;
 
 const DEFAULT_MAX_BYTES: u64 = 16 * 1024 * 1024;
 const DEFAULT_LIMIT: usize = 10_000;
@@ -478,6 +478,11 @@ fn register_env(lua: &Lua, api: &LuaTable, shared: &Shared) -> LuaResult<()> {
 
 static START: LazyLock<Instant> = LazyLock::new(Instant::now);
 
+/// Milliseconds on the `rift.sys.now()` clock.
+pub(super) fn clock_ms(at: Instant) -> u64 {
+    u64::try_from(at.saturating_duration_since(*START).as_millis()).unwrap_or(u64::MAX)
+}
+
 fn hostname() -> String {
     std::env::var("HOSTNAME")
         .or_else(|_| std::env::var("COMPUTERNAME"))
@@ -528,9 +533,7 @@ fn register_sys(lua: &Lua, api: &LuaTable) -> LuaResult<()> {
     )?;
     sys.set(
         "now",
-        lua.create_function(|_, ()| {
-            Ok(u64::try_from(START.elapsed().as_millis()).unwrap_or(u64::MAX))
-        })?,
+        lua.create_function(|_, ()| Ok(clock_ms(Instant::now())))?,
     )?;
     api.set("sys", sys)
 }

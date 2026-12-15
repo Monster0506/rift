@@ -80,6 +80,18 @@ fn closing_the_last_split_grows_the_kept_window_then_draws_it_alone() {
     assert!(editor.scheduler.animation_at.is_none());
 }
 
+#[test]
+fn ease_out_matches_the_editor_curve() {
+    let mut editor = moving_editor("one\n");
+    run(
+        &mut editor,
+        "local e = rift.anim.ease_out \
+         assert(e(0) == 0 and e(1) == 1 and e(-1) == 0 and e(2) == 1) \
+         assert(e(0.5) > 0.5 and e(0.5) < 1) \
+         assert(not pcall(e, 0/0))",
+    );
+}
+
 fn numbered_rows() -> String {
     (0..200).map(|i| format!("row{i:03}\n")).collect()
 }
