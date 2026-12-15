@@ -133,6 +133,7 @@ pub(crate) struct UserSettings {
     selection_fg: Option<Color>,
     cursor_color: Option<Color>,
     cursor_speed: f64,
+    pub(crate) motion: crate::motion::MotionSettings,
     lsp: LspSettings,
     undo: UndoSettings,
 }
@@ -161,6 +162,7 @@ impl UserSettings {
             selection_fg: None,
             cursor_color: None,
             cursor_speed: 0.8,
+            motion: crate::motion::MotionSettings::default(),
             lsp: LspSettings::default(),
             undo: UndoSettings::default(),
         };

@@ -688,6 +688,37 @@ fn get_border_chars(s: &UserSettings) -> SettingValue {
     )
 }
 
+fn motion_ms(value: &SettingValue) -> Result<u64, SettingError> {
+    match *value {
+        SettingValue::Integer(ms) => Ok(ms as u64),
+        _ => Err(SettingError::ValidationError("Expected integer".into())),
+    }
+}
+
+fn display_ms(ms: u64) -> SettingValue {
+    SettingValue::Integer(usize::try_from(ms).unwrap_or(usize::MAX))
+}
+
+macro_rules! motion_duration {
+    ($field:ident, $description:literal) => {
+        SettingDescriptor {
+            name: concat!("appearance.", stringify!($field)),
+            aliases: &[],
+            description: $description,
+            ty: SettingType::Integer {
+                min: Some(0),
+                max: Some(1000),
+            },
+            set: |settings, value| {
+                settings.motion.$field = motion_ms(value)?;
+                Ok(())
+            },
+            get: |settings| display_ms(settings.motion.$field),
+            effect: SettingEffect::Redraw,
+        }
+    };
+}
+
 const SETTINGS: &[SettingDescriptor<UserSettings>] = &[
     SettingDescriptor {
         name: "command_line.borderstyle",
@@ -820,6 +851,22 @@ const SETTINGS: &[SettingDescriptor<UserSettings>] = &[
         get: get_cursor_speed,
         effect: SettingEffect::None,
     },
+    motion_duration!(
+        scroll_duration,
+        "Scroll animation duration in ms (0 disables animation)"
+    ),
+    motion_duration!(
+        split_duration,
+        "Split resize animation duration in ms (0 disables animation)"
+    ),
+    motion_duration!(
+        window_duration,
+        "Window open and close animation duration in ms (0 disables animation)"
+    ),
+    motion_duration!(
+        notification_duration,
+        "Notification animation duration in ms (0 disables animation)"
+    ),
     SettingDescriptor {
         name: "appearance.theme",
         aliases: &["colorscheme"],

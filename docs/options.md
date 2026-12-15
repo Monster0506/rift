@@ -39,6 +39,10 @@ A color is a name (`red`, `darkgrey`, `grey`, …), `#rrggbb` or `#rgb`, `rgb(r,
 | `appearance.selection_background` | `selbg` | color | `#4f4c3d` | Visual selection background color (default: derived from the theme) |
 | `appearance.selection_foreground` | `selfg` | color | `none` | Visual selection text color (default: none, syntax colors show through) |
 | `appearance.cursor_speed` | `cursorspeed` | number, 0.0–1.0 | `0.8` | Cursor animation speed: fraction of remaining distance covered per frame (0.0-1.0) |
+| `appearance.scroll_duration` |  | integer, 0–1000 | `250` | Scroll animation duration in ms (0 disables animation) |
+| `appearance.split_duration` |  | integer, 0–1000 | `250` | Split resize animation duration in ms (0 disables animation) |
+| `appearance.window_duration` |  | integer, 0–1000 | `250` | Window open and close animation duration in ms (0 disables animation) |
+| `appearance.notification_duration` |  | integer, 0–1000 | `250` | Notification animation duration in ms (0 disables animation) |
 | `appearance.theme` | `colorscheme` | one of `light`, `dark`, `gruvbox`, `nordic` | `gruvbox` | Color theme |
 | `status_line.show_filename` |  | boolean | `true` | Show filename in status line |
 | `status_line.reverse_video` |  | boolean | `false` | Use reverse video for status line |

@@ -753,6 +753,44 @@ fn get(settings: &UserSettings, name: &str) -> String {
         .to_display_string()
 }
 
+#[test]
+fn motion_options_round_trip_independently() {
+    let mut settings = UserSettings::new();
+    let options = [
+        ("appearance.cursor_speed", "0.25"),
+        ("appearance.scroll_duration", "1000"),
+        ("appearance.split_duration", "123"),
+        ("appearance.window_duration", "234"),
+        ("appearance.notification_duration", "345"),
+    ];
+    for (name, value) in options {
+        set(&mut settings, name, value);
+    }
+    for (name, value) in options {
+        assert_eq!(get(&settings, name), value, "{name}");
+    }
+}
+
+#[test]
+fn invalid_motion_options_preserve_current_settings() {
+    let mut settings = UserSettings::new();
+    set(&mut settings, "appearance.scroll_duration", "400");
+    let before = settings.motion;
+    let registry = create_settings_registry();
+    for (name, value) in [
+        ("appearance.scroll_duration", "-1"),
+        ("appearance.split_duration", "1001"),
+        ("appearance.notification_duration", "soon"),
+        ("appearance.window_duration", "-5"),
+    ] {
+        assert!(
+            registry.set(name, Some(value), &mut settings).is_err(),
+            "{name}={value}"
+        );
+        assert_eq!(settings.motion, before, "{name}={value}");
+    }
+}
+
 fn selection(settings: &UserSettings) -> Option<crate::layer::CellStyle> {
     settings
         .syntax_colors()
