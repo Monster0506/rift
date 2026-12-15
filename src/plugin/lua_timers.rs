@@ -64,6 +64,7 @@ impl Timers {
     fn due(&self, now: Instant) -> Vec<u64> {
         self.queue
             .range(..=(now, u64::MAX))
+            .take(32)
             .map(|(&(_, id), _)| id)
             .collect()
     }
@@ -269,7 +270,12 @@ impl LuaHost {
     pub(in crate::plugin) fn fire_due_timers(&self, now: Instant) -> bool {
         let due = self.shared.borrow().timers.due(now);
         let mut fired = false;
+        let started = Instant::now();
         for id in due {
+            // Leave overdue timers in the ordered queue for the next turn.
+            if fired && started.elapsed() >= Duration::from_millis(2) {
+                break;
+            }
             let Some((callback, plugin)) = self.shared.borrow_mut().timers.take(id, now) else {
                 continue;
             };

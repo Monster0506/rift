@@ -1940,6 +1940,28 @@ fn test_repeating_timer_fires_every_interval_until_stopped() {
 }
 
 #[test]
+fn due_timer_burst_yields_without_losing_callbacks() {
+    let host = make_host();
+    assert!(host.exec(
+        "_G.fired = {} for i = 1, 48 do rift.defer(function() table.insert(_G.fired, i) end) end"
+    ).is_none());
+    let now = crate::time::Instant::now();
+    assert!(host.fire_due_timers(now));
+    assert!(host
+        .exec("assert(#_G.fired > 0 and #_G.fired < 48)")
+        .is_none());
+    for _ in 1..48 {
+        if !host.fire_due_timers(now) {
+            break;
+        }
+    }
+    assert!(host
+        .exec("for i = 1, 48 do assert(_G.fired[i] == i) end")
+        .is_none());
+    assert_eq!(host.next_timer_deadline(), None);
+}
+
+#[test]
 fn test_defer_runs_on_the_next_fire() {
     let host = make_host();
     assert!(host
