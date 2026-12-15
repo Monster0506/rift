@@ -1,5 +1,5 @@
 use crate::job_manager::{JobMessage, JobPayload};
-use std::sync::mpsc::Receiver;
+use crossbeam_channel::Receiver;
 
 /// The first `Custom` payload of type `T` received, downcast and unboxed.
 pub(super) fn recv_custom_payload<T: JobPayload>(rx: &Receiver<JobMessage>) -> Option<Box<T>> {

@@ -2,7 +2,7 @@ use crate::document::DocumentId;
 use crate::git::query::{GitOutput, GitQuery, GitView};
 use crate::job_manager::{CancellationSignal, Job, JobMessage, JobPayload, JobRef, JobTarget};
 use std::path::PathBuf;
-use std::sync::mpsc::Sender;
+use crossbeam_channel::Sender;
 
 #[cfg(feature = "plugins")]
 #[path = "plugin_git.rs"]

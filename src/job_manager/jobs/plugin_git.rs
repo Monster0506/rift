@@ -7,9 +7,10 @@ use crate::git::status::BranchInfo;
 use crate::git::status::StatusSnapshot;
 use crate::job_manager::{CancellationSignal, Job, JobMessage, JobPayload, JobRef, JobTarget};
 use crate::plugin::PluginGeneration;
+use crossbeam_channel::Sender;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc::Sender, Arc};
+use std::sync::Arc;
 
 #[derive(Debug)]
 pub(crate) struct PluginGitRequest {

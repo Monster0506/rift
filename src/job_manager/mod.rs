@@ -1,9 +1,9 @@
 use crate::document::runtime::{BufferKindId, DocumentHandle};
 use crate::document::DocumentId;
 use crate::error::RiftError;
+use crossbeam_channel::{Receiver, Sender};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 
@@ -387,7 +387,7 @@ impl JobManager {
     /// Create a new `JobManager`
     #[must_use]
     pub fn new() -> Self {
-        let (sender, receiver) = mpsc::channel();
+        let (sender, receiver) = crossbeam_channel::unbounded();
         Self {
             sender,
             receiver,
@@ -470,10 +470,8 @@ impl JobManager {
         id
     }
 
-    // ... rest of implementation updated for enum match ...
-
-    /// Get the receiver to poll for messages.
-    /// The editor should call `receiver.try_recv()` to get messages without blocking.
+    /// Register this receiver with `crossbeam_channel::Select` to wait for work,
+    /// then drain messages with `try_recv` on the editor thread.
     #[must_use]
     pub const fn receiver(&self) -> &Receiver<JobMessage> {
         &self.receiver

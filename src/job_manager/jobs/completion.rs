@@ -11,7 +11,8 @@ use crate::document::definitions::{create_document_settings_registry, DocumentOp
 use crate::job_manager::{CancellationSignal, Job, JobMessage, JobPayload, JobRef, JobTarget};
 use crate::state::definitions::create_settings_registry;
 use crate::state::UserSettings;
-use std::sync::{mpsc::Sender, LazyLock};
+use crossbeam_channel::Sender;
+use std::sync::LazyLock;
 
 static SETTINGS_REGISTRY: LazyLock<SettingsRegistry<UserSettings>> =
     LazyLock::new(create_settings_registry);
@@ -369,7 +370,6 @@ fn complete_filepath(
 mod tests {
     use super::*;
     use crate::job_manager::jobs::test_support::recv_custom_payload;
-    use std::sync::mpsc;
 
     #[test]
     fn option_completion_follows_command_scope() {
@@ -382,7 +382,7 @@ mod tests {
             (":setlocal command_line.h", &[][..]),
             (":setlocal command_line.height ", &[][..]),
         ] {
-            let (tx, rx) = mpsc::channel();
+            let (tx, rx) = crossbeam_channel::unbounded();
             let job = CompletionJob {
                 input: input.into(),
                 current_settings: Some(UserSettings::new()),

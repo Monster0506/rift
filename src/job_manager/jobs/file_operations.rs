@@ -5,10 +5,10 @@ use crate::document::DocumentId;
 use crate::document::LineEnding;
 use crate::history::EditSeq;
 use crate::job_manager::{CancellationSignal, Job, JobMessage, JobPayload, JobRef, JobTarget};
+use crossbeam_channel::Sender;
 use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Sender;
 #[derive(Debug)]
 pub struct FileSaveResult {
     pub(crate) document_id: DocumentId,

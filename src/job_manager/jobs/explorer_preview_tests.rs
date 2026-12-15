@@ -1,6 +1,5 @@
 use super::*;
 use crate::job_manager::{CancellationSignal, JobMessage};
-use std::sync::mpsc;
 
 fn make_signal(cancelled: bool) -> CancellationSignal {
     CancellationSignal::new(cancelled)
@@ -24,7 +23,7 @@ fn test_explorer_preview_dir_returns_entries() {
         tmp.clone(),
         false,
     ));
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = crossbeam_channel::unbounded();
     job.run(1, tx, make_signal(false));
 
     let result =
@@ -48,7 +47,7 @@ fn test_explorer_preview_nonexistent_file_returns_placeholder() {
         path,
         false,
     ));
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = crossbeam_channel::unbounded();
     job.run(1, tx, make_signal(false));
 
     let result =
@@ -72,7 +71,7 @@ fn test_explorer_preview_cancelled_before_run() {
         std::env::temp_dir(),
         false,
     ));
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = crossbeam_channel::unbounded();
     job.run(1, tx, make_signal(true));
     let msgs: Vec<JobMessage> = rx.try_iter().collect();
     assert!(!msgs.iter().any(|m| matches!(m, JobMessage::Custom(_, _))));
@@ -86,7 +85,7 @@ fn test_explorer_preview_dir_entries_sorted_dirs_first() {
         dir,
         true,
     ));
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = crossbeam_channel::unbounded();
     job.run(1, tx, make_signal(false));
 
     let result =
@@ -113,7 +112,7 @@ fn test_explorer_preview_finished_message_is_sent() {
         std::env::temp_dir(),
         false,
     ));
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = crossbeam_channel::unbounded();
     job.run(1, tx, make_signal(false));
     let msgs: Vec<JobMessage> = rx.try_iter().collect();
     assert!(msgs
@@ -142,7 +141,7 @@ fn test_explorer_preview_valid_utf8_split_at_boundary_is_not_binary() {
         path.clone(),
         false,
     ));
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = crossbeam_channel::unbounded();
     job.run(1, tx, make_signal(false));
     let result =
         crate::job_manager::jobs::test_support::recv_custom_payload::<ExplorerPreviewResult>(&rx)
@@ -193,7 +192,7 @@ fn test_explorer_preview_recognizes_a_persisted_undo_file() {
         undo_file_path,
         false,
     ));
-    let (tx_chan, rx) = mpsc::channel();
+    let (tx_chan, rx) = crossbeam_channel::unbounded();
     job.run(1, tx_chan, make_signal(false));
     let result =
         crate::job_manager::jobs::test_support::recv_custom_payload::<ExplorerPreviewResult>(&rx)

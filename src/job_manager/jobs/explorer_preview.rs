@@ -1,7 +1,7 @@
 use crate::document::{DirEntry, DocumentId};
 use crate::job_manager::{CancellationSignal, Job, JobMessage, JobPayload, JobRef, JobTarget};
+use crossbeam_channel::Sender;
 use std::path::PathBuf;
-use std::sync::mpsc::Sender;
 
 #[derive(Debug)]
 pub struct ExplorerPreviewResult {

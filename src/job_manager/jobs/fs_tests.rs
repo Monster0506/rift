@@ -163,7 +163,7 @@ fn create_job_errors_and_keeps_contents_when_file_exists() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("keep.txt");
     std::fs::write(&path, b"precious").unwrap();
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, rx) = crossbeam_channel::unbounded();
 
     Box::new(FsCreateJob::new(path.clone(), false)).run(0, tx, fresh_signal());
 

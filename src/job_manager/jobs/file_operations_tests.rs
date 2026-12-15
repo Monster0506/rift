@@ -1,14 +1,13 @@
 use super::*;
 use crate::character::Character;
 use crate::job_manager::{CancellationSignal, Job, JobMessage};
-use std::sync::mpsc;
 
 fn make_signal() -> CancellationSignal {
     CancellationSignal::new(false)
 }
 
 fn run_load_job(path: PathBuf) -> FileLoadResult {
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = crossbeam_channel::unbounded();
     let doc_id: crate::document::DocumentId = crate::document::DocumentId::new(42);
     let job = Box::new(FileLoadJob::new(doc_id, path, FileLoadMode::Open));
     job.run(1, tx, make_signal());
@@ -31,7 +30,7 @@ fn file_load_job_strips_utf8_bom() {
 }
 
 fn run_save_job(path: PathBuf, content: &str, overwrite: bool) -> bool {
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = crossbeam_channel::unbounded();
     let chars: Vec<Character> = content.chars().map(Character::Unicode).collect();
     let piece_table = crate::buffer::rope::PieceTable::new(chars);
     let job = Box::new(FileSaveJob::new(
@@ -104,7 +103,7 @@ fn file_load_then_save_job_preserves_bytes() {
     std::fs::write(&path, bytes).unwrap();
 
     let loaded = run_load_job(path.clone());
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = crossbeam_channel::unbounded();
     let job = Box::new(FileSaveJob::new(
         crate::document::DocumentId::new(1),
         loaded.line_index.table,

@@ -1,7 +1,7 @@
 use crate::buffer::TextBuffer;
 use crate::document::DocumentId;
 use crate::job_manager::{CancellationSignal, Job, JobMessage, JobPayload, JobRef, JobTarget};
-use std::sync::mpsc::Sender;
+use crossbeam_channel::Sender;
 use std::sync::Arc;
 use tree_sitter::{Parser, Tree};
 

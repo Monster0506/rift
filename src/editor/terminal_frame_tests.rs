@@ -5,7 +5,7 @@ use crate::job_manager::{AsyncOpDomain, CancellationSignal, Job, JobMessage};
 use crate::test_utils::MockTerminal;
 use crate::time::FRAME_INTERVAL;
 #[cfg(feature = "terminal_emulation")]
-use std::sync::mpsc::{self, Sender};
+use crossbeam_channel::Sender;
 use std::collections::VecDeque;
 use std::time::Duration;
 
@@ -329,7 +329,7 @@ fn terminal_output_batch_drains_past_ten_without_bypassing_frame_deadline() {
     let token = editor
         .job_manager
         .next_token(handle, kind, AsyncOpDomain::Terminal);
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = crossbeam_channel::bounded(1);
     let job_id = editor.job_manager.spawn(CaptureJobSender(tx));
     let sender = rx.recv().unwrap();
     let started = editor.job_manager.receiver().recv().unwrap();

@@ -64,22 +64,23 @@ fn test_job_lifecycle() {
     let id = manager.spawn(job);
     let receiver = manager.receiver();
 
-    // We should receive Started
-    let msg = receiver.recv().unwrap();
-    matches!(msg, JobMessage::Started(mid, _) if mid == id);
-
-    // We should receive progress
-    loop {
-        let msg = receiver.recv().unwrap();
-        match msg {
-            JobMessage::Progress(mid, _, _) => assert_eq!(mid, id),
-            JobMessage::Finished(mid, _) => {
-                assert_eq!(mid, id);
-                break;
-            }
-            _ => panic!("Unexpected message"),
+    // End each batch after one message, even if more are already queued.
+    let mut wait = crossbeam_channel::Select::new();
+    wait.recv(receiver);
+    let mut next = || loop {
+        wait.ready_timeout(Duration::from_secs(5)).unwrap();
+        if let Ok(msg) = receiver.try_recv() {
+            break msg;
         }
+    };
+    assert!(matches!(next(), JobMessage::Started(mid, _) if mid == id));
+    for step in 0..5 {
+        assert!(matches!(
+            next(),
+            JobMessage::Progress(mid, percent, _) if mid == id && percent == step * 20
+        ));
     }
+    assert!(matches!(next(), JobMessage::Finished(mid, _) if mid == id));
 }
 
 #[test]
@@ -572,7 +573,7 @@ fn terminal_listeners_do_not_starve_short_jobs_or_swallow_child_exit() {
             let handle = DocumentHandle::new(doc, 1);
             let kind = crate::document::runtime::BufferKindId::TERMINAL;
             let token = AsyncToken::with_domain(handle, kind, 1, AsyncOpDomain::Terminal);
-            let (tx, rx) = mpsc::channel();
+            let (tx, rx) = std::sync::mpsc::channel();
             let job = manager.spawn(TerminalInputJob::new(token, rx));
             (job, tx)
         })

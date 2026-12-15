@@ -1,7 +1,7 @@
 use criterion::{criterion_group, criterion_main, Criterion};
+use crossbeam_channel::Sender;
 use monster_rift::bench_api::job_manager::{CancellationSignal, Job, JobManager, JobMessage};
 use std::hint::black_box;
-use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::Duration;
 

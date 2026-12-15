@@ -1,7 +1,8 @@
 use crate::job_manager::{CancellationSignal, Job, JobMessage, JobPayload, JobRef, JobTarget};
+use crossbeam_channel::Sender;
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -193,7 +194,7 @@ mod windows_job {
 #[derive(Debug)]
 pub(crate) struct PluginJobHandle {
     process: Arc<PluginProcess>,
-    control: Sender<JobControl>,
+    control: mpsc::Sender<JobControl>,
 }
 
 impl PluginJobHandle {
@@ -241,7 +242,7 @@ pub(crate) struct PluginProcessJob {
     stdout: std::process::ChildStdout,
     stderr: std::process::ChildStderr,
     control: Receiver<JobControl>,
-    control_tx: Sender<JobControl>,
+    control_tx: mpsc::Sender<JobControl>,
 }
 
 pub(crate) fn start(
@@ -386,7 +387,7 @@ fn spawn_reader(
     job: u64,
     id: usize,
     sender: &Sender<JobMessage>,
-    control: &Sender<JobControl>,
+    control: &mpsc::Sender<JobControl>,
 ) -> JoinHandle<()> {
     let sender = sender.clone();
     let control = control.clone();

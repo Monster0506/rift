@@ -1,8 +1,8 @@
 use crate::job_manager::{CancellationSignal, Job, JobMessage};
+use crossbeam_channel::Sender;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Sender;
 
 #[cfg(unix)]
 const CROSS_DEVICE_OS_CODE: i32 = 18;

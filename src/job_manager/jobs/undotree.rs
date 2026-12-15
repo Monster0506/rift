@@ -2,8 +2,8 @@ use crate::color::Color;
 use crate::document::DocumentId;
 use crate::history::{EditSeq, UndoTree};
 use crate::job_manager::{CancellationSignal, Job, JobMessage, JobPayload, JobRef, JobTarget};
+use crossbeam_channel::Sender;
 use std::ops::Range;
-use std::sync::mpsc::Sender;
 
 /// Result of a background undo-tree render
 #[derive(Debug)]

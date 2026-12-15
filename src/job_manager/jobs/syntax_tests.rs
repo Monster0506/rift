@@ -2,7 +2,6 @@ use super::*;
 use crate::syntax::loader::{LanguageLoader, LoadedLanguage};
 use crate::syntax::Syntax;
 use std::path::PathBuf;
-use std::sync::mpsc;
 use tree_sitter::Query;
 
 type Highlights = Vec<(std::ops::Range<usize>, u32)>;
@@ -39,7 +38,7 @@ fn make_buffer(src: &str) -> TextBuffer {
 }
 
 fn run_job(job: SyntaxParseJob) -> SyntaxParseResult {
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = crossbeam_channel::unbounded();
     Box::new(job).run(1, tx, make_signal());
 
     *crate::job_manager::jobs::test_support::recv_custom_payload::<SyntaxParseResult>(&rx)

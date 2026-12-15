@@ -3,8 +3,9 @@ use crate::job_manager::{
     AsyncToken, CancellationSignal, Job, JobMessage, JobPayload, JobRef, JobTarget,
 };
 use crate::term::TerminalEvent;
+use crossbeam_channel::Sender;
 use std::fmt;
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::Receiver;
 
 #[derive(Debug)]
 pub(crate) struct TerminalOutput;
