@@ -1,7 +1,9 @@
 use super::*;
 use crate::error::RiftError;
+use crate::ipc::channel_backend::ChannelBackend;
 use crate::term::{CursorShape, Size};
 use crate::test_utils::MockTerminal;
+use crate::transport::read_framed;
 use std::collections::VecDeque;
 use std::io::BufReader;
 use std::net::TcpListener;
@@ -82,19 +84,26 @@ fn session_end_exits_promptly() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     let (mut server, _) = listener.accept().unwrap();
-    let mut term = ScriptedTerminal {
-        inner: MockTerminal::new(24, 80),
-        events: VecDeque::new(),
-    };
+    let (_input_tx, input_rx) = crossbeam_channel::bounded(1);
+    let (output_tx, output_rx) = crossbeam_channel::unbounded();
+    let (detach_tx, _detach_rx) = crossbeam_channel::bounded(1);
+    let mut term = ChannelBackend::new(input_rx, output_tx, detach_tx, Size { rows: 24, cols: 80 });
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = done_tx.send(event_loop(&mut term, client).is_ok());
     });
 
+    let frame = serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": "render.update",
+        "params": { "screen": crate::ipc::protocol::b64_encode(b"final"), "last_seq": 0 },
+    });
+    write_framed(&mut server, &frame).unwrap();
     let end =
         serde_json::json!({"jsonrpc":"2.0","method":"session.ending","params":{"reason":"test"}});
     write_framed(&mut server, &end).unwrap();
 
+    assert_eq!(output_rx.recv_timeout(EXIT_DEADLINE).unwrap(), b"final");
     assert_eq!(done_rx.recv_timeout(EXIT_DEADLINE), Ok(true));
     drop(server);
 }

@@ -1,19 +1,19 @@
 use super::*;
 use crate::key::Key;
-use std::sync::mpsc::{channel, sync_channel};
+use crossbeam_channel::{bounded, unbounded, TryRecvError};
 
 fn make_backend(
     rows: u16,
     cols: u16,
 ) -> (
     ChannelBackend,
-    std::sync::mpsc::SyncSender<InputEvent>,
-    std::sync::mpsc::Receiver<Vec<u8>>,
-    std::sync::mpsc::Receiver<()>,
+    Sender<InputEvent>,
+    Receiver<Vec<u8>>,
+    Receiver<()>,
 ) {
-    let (input_tx, input_rx) = sync_channel::<InputEvent>(8);
-    let (output_tx, output_rx) = channel::<Vec<u8>>();
-    let (detach_tx, detach_rx) = sync_channel::<()>(1);
+    let (input_tx, input_rx) = bounded(8);
+    let (output_tx, output_rx) = unbounded();
+    let (detach_tx, detach_rx) = bounded(1);
     let backend = ChannelBackend::new(input_rx, output_tx, detach_tx, Size { rows, cols });
     (backend, input_tx, output_rx, detach_rx)
 }
@@ -91,6 +91,9 @@ fn editor_receives_all_keys_typed_over_channel() {
     }
 
     for _ in keys {
+        if !editor.term.poll(Duration::ZERO).unwrap() {
+            break;
+        }
         editor.tick().unwrap();
     }
 
@@ -125,8 +128,31 @@ fn flush_returns_err_when_output_disconnected() {
 #[test]
 fn poll_returns_err_when_input_disconnected() {
     let (mut backend, input_tx, _, _) = make_backend(24, 80);
+    let mut wait = Select::new();
+    assert!(backend.register_input(&mut wait));
     drop(input_tx);
-    assert!(backend.poll(Duration::from_millis(10)).is_err());
+    assert!(wait.try_ready().is_ok());
+    drop(wait);
+    assert!(backend.poll(Duration::ZERO).is_err());
+}
+
+#[test]
+fn readiness_preserves_resize_before_disconnect() {
+    let (mut backend, input_tx, _, _) = make_backend(24, 80);
+    let mut wait = Select::new();
+    assert!(backend.register_input(&mut wait));
+    assert!(wait.try_ready().is_err());
+    input_tx.send(InputEvent::Resize(120, 40)).unwrap();
+    assert!(wait.try_ready().is_ok());
+    drop(wait);
+    assert!(backend.poll(Duration::ZERO).unwrap());
+    drop(input_tx);
+    assert_eq!(
+        backend.read_event().unwrap(),
+        Some(InputEvent::Resize(120, 40))
+    );
+    assert_eq!(backend.get_size().unwrap().cols, 120);
+    assert!(backend.poll(Duration::ZERO).is_err());
 }
 
 #[test]
@@ -149,9 +175,6 @@ fn quit_detaches_only_the_current_remote_client() {
 
         input.send(InputEvent::Resize(80, 24)).unwrap();
         editor.tick().unwrap();
-        assert!(matches!(
-            detach.try_recv(),
-            Err(std::sync::mpsc::TryRecvError::Empty)
-        ));
+        assert!(matches!(detach.try_recv(), Err(TryRecvError::Empty)));
     }
 }

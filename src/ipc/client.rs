@@ -1,7 +1,8 @@
 use std::io::Read;
 use std::net::TcpStream;
-use std::sync::mpsc::TryRecvError;
 use std::time::Duration;
+
+use crossbeam_channel::{Select, TryRecvError};
 
 use crate::ipc::protocol::{
     b64_decode, InitializeParams, InputKeyParams, InputPasteParams, RenderUpdateParams,
@@ -10,7 +11,7 @@ use crate::ipc::protocol::{
 use crate::key::notation::format_key;
 use crate::key::{InputEvent, Key};
 use crate::term::TerminalBackend;
-use crate::transport::{read_framed, write_framed};
+use crate::transport::write_framed;
 
 struct AttachConfig {
     session_file: std::path::PathBuf,
@@ -222,30 +223,34 @@ fn send_paste(stream: &mut TcpStream, text: String, seq: u64) -> anyhow::Result<
 }
 
 fn event_loop<T: TerminalBackend>(local_term: &mut T, stream: TcpStream) -> anyhow::Result<()> {
+    local_term.start_input().map_err(|e| anyhow::anyhow!(e))?;
     let mut write_stream = stream.try_clone()?;
-    let (frame_tx, frame_rx) = std::sync::mpsc::channel::<std::io::Result<Vec<u8>>>();
-    std::thread::spawn(move || {
-        let mut net_reader = std::io::BufReader::new(stream);
-        loop {
-            match read_framed(&mut net_reader) {
-                Ok(bytes) => {
-                    if frame_tx.send(Ok(bytes)).is_err() {
-                        break;
-                    }
-                }
-                Err(e) => {
-                    let _ = frame_tx.send(Err(e));
-                    break;
-                }
-            }
-        }
-    });
+    super::with_frame_reader(
+        std::io::BufReader::new(stream),
+        &mut write_stream,
+        |stream, frames| forward_events(local_term, stream, frames),
+    )
+}
 
-    let one_ms = Duration::from_millis(1);
+fn forward_events(
+    local_term: &mut impl TerminalBackend,
+    write_stream: &mut TcpStream,
+    frame_rx: &super::Frames,
+) -> anyhow::Result<()> {
     let mut seq: u64 = 0;
 
     loop {
-        if local_term.poll(one_ms).map_err(|e| anyhow::anyhow!(e))? {
+        let timeout = {
+            let mut wait = Select::new();
+            if local_term.register_input(&mut wait) {
+                wait.recv(frame_rx);
+                wait.ready();
+                Duration::ZERO
+            } else {
+                Duration::from_millis(1)
+            }
+        };
+        if local_term.poll(timeout).map_err(|e| anyhow::anyhow!(e))? {
             if let Some(event) = local_term.read_event().map_err(|e| anyhow::anyhow!(e))? {
                 match event {
                     InputEvent::Resize(cols, rows) => {
@@ -254,11 +259,11 @@ fn event_loop<T: TerminalBackend>(local_term: &mut T, stream: TcpStream) -> anyh
                             "method": "resize",
                             "params": ResizeParams { rows, cols },
                         });
-                        write_framed(&mut write_stream, &msg)?;
+                        write_framed(write_stream, &msg)?;
                     }
                     InputEvent::Paste(text) => {
                         seq += 1;
-                        send_paste(&mut write_stream, text, seq)?;
+                        send_paste(write_stream, text, seq)?;
                     }
                     InputEvent::Focus(gained) => {
                         let msg = serde_json::json!({
@@ -266,11 +271,11 @@ fn event_loop<T: TerminalBackend>(local_term: &mut T, stream: TcpStream) -> anyh
                             "method": "focus",
                             "params": { "gained": gained },
                         });
-                        write_framed(&mut write_stream, &msg)?;
+                        write_framed(write_stream, &msg)?;
                     }
                     InputEvent::Key(key) => {
                         seq += 1;
-                        send_key(&mut write_stream, key, seq)?;
+                        send_key(write_stream, key, seq)?;
                     }
                 }
             }
@@ -308,7 +313,6 @@ fn event_loop<T: TerminalBackend>(local_term: &mut T, stream: TcpStream) -> anyh
         }
     }
 
-    let _ = write_stream.shutdown(std::net::Shutdown::Both);
     Ok(())
 }
 

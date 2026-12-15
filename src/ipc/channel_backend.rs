@@ -1,5 +1,6 @@
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::time::Duration;
+
+use crossbeam_channel::{Receiver, RecvTimeoutError, Select, Sender};
 
 use crate::error::RiftError;
 use crate::key::InputEvent;
@@ -8,7 +9,7 @@ use crate::term::{CursorShape, Size, TerminalBackend};
 pub(super) struct ChannelBackend {
     input_rx: Receiver<InputEvent>,
     output_tx: Sender<Vec<u8>>,
-    detach_tx: Option<SyncSender<()>>,
+    detach_tx: Sender<()>,
     size: Size,
     render_buf: Vec<u8>,
     pending_event: Option<InputEvent>,
@@ -19,13 +20,13 @@ impl ChannelBackend {
     pub(super) const fn new(
         input_rx: Receiver<InputEvent>,
         output_tx: Sender<Vec<u8>>,
-        detach_tx: SyncSender<()>,
+        detach_tx: Sender<()>,
         size: Size,
     ) -> Self {
         Self {
             input_rx,
             output_tx,
-            detach_tx: Some(detach_tx),
+            detach_tx,
             size,
             render_buf: Vec::new(),
             pending_event: None,
@@ -39,6 +40,15 @@ impl TerminalBackend for ChannelBackend {
     }
 
     fn deinit(&mut self) {}
+
+    fn register_input<'a>(&'a self, wait: &mut Select<'a>) -> bool {
+        // A previous poll may already have taken the only queued event.
+        if self.pending_event.is_some() {
+            return false;
+        }
+        wait.recv(&self.input_rx);
+        true
+    }
 
     fn poll(&mut self, duration: Duration) -> Result<bool, RiftError> {
         if self.pending_event.is_some() {
@@ -118,9 +128,7 @@ impl TerminalBackend for ChannelBackend {
     }
 
     fn request_detach(&mut self) {
-        if let Some(tx) = &self.detach_tx {
-            let _ = tx.try_send(());
-        }
+        let _ = self.detach_tx.try_send(());
     }
 }
 

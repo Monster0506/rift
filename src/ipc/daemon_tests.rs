@@ -4,7 +4,6 @@ use crate::key::Key;
 use crate::transport::{read_framed, write_framed};
 use std::io::BufReader;
 use std::net::{TcpListener, TcpStream};
-use std::sync::mpsc::{channel, sync_channel};
 use std::time::Duration;
 
 fn connected_pair() -> (TcpStream, TcpStream) {
@@ -35,18 +34,18 @@ fn do_handshake_client(client: &mut TcpStream, token: &str, rows: u16, cols: u16
 }
 
 type Channels = (
-    SyncSender<InputEvent>,
+    Sender<InputEvent>,
     Receiver<InputEvent>,
-    std::sync::mpsc::Sender<Vec<u8>>,
+    Sender<Vec<u8>>,
     Receiver<Vec<u8>>,
-    SyncSender<()>,
+    Sender<()>,
     Receiver<()>,
 );
 
 fn make_channels() -> Channels {
-    let (input_tx, input_rx) = sync_channel::<InputEvent>(64);
-    let (output_tx, output_rx) = channel::<Vec<u8>>();
-    let (detach_tx, detach_rx) = sync_channel::<()>(1);
+    let (input_tx, input_rx) = bounded(64);
+    let (output_tx, output_rx) = unbounded();
+    let (detach_tx, detach_rx) = bounded(1);
     (
         input_tx, input_rx, output_tx, output_rx, detach_tx, detach_rx,
     )
@@ -83,7 +82,7 @@ fn flag_is_published_before_os_handler_is_installed() {
 #[test]
 fn forward_input_blocks_instead_of_dropping_under_burst() {
     const TOTAL: usize = 100;
-    let (input_tx, input_rx) = sync_channel::<InputEvent>(64);
+    let (input_tx, input_rx) = bounded(64);
     let sender = std::thread::spawn(move || {
         for i in 0..TOTAL {
             let c = char::from(b'a' + u8::try_from(i % 26).unwrap());
@@ -227,6 +226,7 @@ fn serve_session_detach_returns_detach() {
             &input_tx,
             &output_rx,
             &detach_rx,
+            None,
         )
     });
     do_handshake_client(&mut client, token, 24, 80);
@@ -256,6 +256,7 @@ fn serve_editor_quit_sends_session_ending() {
             &input_tx,
             &output_rx,
             &detach_rx,
+            None,
         )
     });
     do_handshake_client(&mut client, token, 24, 80);
@@ -283,6 +284,7 @@ fn serve_input_key_routes_to_editor() {
             &input_tx,
             &output_rx,
             &detach_rx,
+            None,
         )
     });
     do_handshake_client(&mut client, token, 24, 80);
@@ -314,6 +316,7 @@ fn remote_paste(text: &str) -> String {
             &input_tx,
             &output_rx,
             &detach_rx,
+            None,
         );
         output_rx
     });
@@ -359,6 +362,7 @@ fn serve_resize_routes_to_editor() {
             &input_tx,
             &output_rx,
             &detach_rx,
+            None,
         )
     });
     do_handshake_client(&mut client, token, 24, 80);
@@ -390,6 +394,7 @@ fn serve_render_update_sent_to_client() {
             &input_tx,
             &output_rx,
             &detach_rx,
+            None,
         )
     });
     do_handshake_client(&mut client, token, 24, 80);
@@ -421,6 +426,7 @@ fn serve_editor_detach_signal_returns_detach() {
             &input_tx,
             &output_rx,
             &detach_rx,
+            None,
         )
     });
     do_handshake_client(&mut client, token, 24, 80);
@@ -449,6 +455,7 @@ fn serve_seq_echoed_in_render_update() {
             &input_tx,
             &output_rx,
             &detach_rx,
+            None,
         )
     });
     do_handshake_client(&mut client, token, 24, 80);
@@ -483,6 +490,7 @@ fn serve_stale_renders_drained_on_connect() {
             &input_tx,
             &output_rx,
             &detach_rx,
+            None,
         )
     });
     do_handshake_client(&mut client, token, 24, 80);
@@ -512,6 +520,7 @@ fn serve_bad_token_returns_error() {
             &input_tx,
             &output_rx,
             &detach_rx,
+            None,
         )
     });
     send_initialize(&mut client, "wrong", 24, 80);
@@ -534,6 +543,7 @@ fn serve_multiple_render_frames_ordered() {
             &input_tx,
             &output_rx,
             &detach_rx,
+            None,
         )
     });
     do_handshake_client(&mut client, token, 24, 80);
@@ -574,12 +584,41 @@ fn serve_client_disconnect_returns_error() {
             &input_tx,
             &output_rx,
             &detach_rx,
+            None,
         )
     });
     do_handshake_client(&mut client, token, 24, 80);
     drop(client);
     drop(input_rx);
     assert!(matches!(handle.join().unwrap(), ServeResult::Error));
+}
+
+#[test]
+fn reconnect_delivers_new_viewport_to_same_editor_after_disconnect() {
+    let (input_tx, input_rx, _output_tx, output_rx, _detach_tx, detach_rx) = make_channels();
+    for (rows, cols) in [(24, 80), (40, 120)] {
+        let (mut client, server) = connected_pair();
+        client.set_read_timeout(Some(EVENT_DEADLINE)).unwrap();
+        std::thread::scope(|scope| {
+            let handle = scope.spawn(|| {
+                serve_client(
+                    BufReader::new(server),
+                    "reconnect",
+                    &input_tx,
+                    &output_rx,
+                    &detach_rx,
+                    None,
+                )
+            });
+            do_handshake_client(&mut client, "reconnect", rows, cols);
+            assert_eq!(
+                input_rx.recv_timeout(EVENT_DEADLINE).unwrap(),
+                InputEvent::Resize(cols, rows)
+            );
+            drop(client);
+            assert!(matches!(handle.join().unwrap(), ServeResult::Error));
+        });
+    }
 }
 
 #[test]
@@ -597,6 +636,7 @@ fn serve_unknown_method_ignored() {
             &input_tx,
             &output_rx,
             &detach_rx,
+            None,
         )
     });
     do_handshake_client(&mut client, token, 24, 80);
@@ -629,24 +669,36 @@ fn join_with_timeout<T: Send + 'static>(
     rx.recv_timeout(timeout).ok().map(|r| r.unwrap())
 }
 
-fn spawn_reader_loop(
-    mut reader: BufReader<TcpStream>,
-    shutdown: Arc<AtomicBool>,
-) -> std::thread::JoinHandle<()> {
-    let (msg_tx, _msg_rx) = std::sync::mpsc::channel::<std::io::Result<Vec<u8>>>();
-    std::thread::spawn(move || reader_loop(&mut reader, &shutdown, &msg_tx))
+#[test]
+fn shutdown_wakes_idle_editor_before_join() {
+    let editor = spawn_editor(None);
+    editor.output_rx.recv_timeout(EVENT_DEADLINE).unwrap();
+    let shutdown = std::thread::spawn(move || editor.shutdown());
+    assert_eq!(join_with_timeout(shutdown, EVENT_DEADLINE), Some(()));
 }
 
 #[test]
-fn reader_thread_exits_on_shutdown_flag_without_socket_shutdown() {
-    let (client, server) = connected_pair();
+fn shutdown_stops_idle_session_without_client_input() {
+    let (mut client, server) = connected_pair();
     let shutdown = Arc::new(AtomicBool::new(false));
-    let reader_thread = spawn_reader_loop(BufReader::new(server), Arc::clone(&shutdown));
-
-    std::thread::sleep(Duration::from_millis(150));
+    let signal = Arc::clone(&shutdown);
+    let (input_tx, input_rx, _output_tx, output_rx, _detach_tx, detach_rx) = make_channels();
+    let handle = std::thread::spawn(move || {
+        serve_client(
+            BufReader::new(server),
+            "idle",
+            &input_tx,
+            &output_rx,
+            &detach_rx,
+            Some(&signal),
+        )
+    });
+    do_handshake_client(&mut client, "idle", 24, 80);
+    wait_until_serving(&input_rx);
     shutdown.store(true, Ordering::Relaxed);
-
-    let joined = join_with_timeout(reader_thread, Duration::from_secs(3));
-    assert!(joined.is_some(), "reader thread did not exit in time");
+    assert!(matches!(
+        join_with_timeout(handle, EVENT_DEADLINE),
+        Some(ServeResult::Shutdown)
+    ));
     drop(client);
 }

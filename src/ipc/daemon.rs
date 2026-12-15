@@ -1,11 +1,12 @@
 use std::io::{BufReader, ErrorKind};
 use std::net::{TcpListener, TcpStream};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
 use std::time::Duration;
+
+use crossbeam_channel::{bounded, unbounded, Receiver, Sender};
 
 use crate::ipc::channel_backend::ChannelBackend;
 use crate::ipc::protocol::{
@@ -20,21 +21,30 @@ use crate::transport::{read_framed, write_framed};
 enum ServeResult {
     Detach,
     EditorExited,
+    Shutdown,
     Error,
 }
 
 struct EditorInstance {
     thread: std::thread::JoinHandle<()>,
-    input_tx: SyncSender<InputEvent>,
+    input_tx: Sender<InputEvent>,
     output_rx: Receiver<Vec<u8>>,
     detach_rx: Receiver<()>,
 }
 
+impl EditorInstance {
+    fn shutdown(self) {
+        // An idle editor may be waiting indefinitely on its input receiver.
+        drop(self.input_tx);
+        let _ = self.thread.join();
+    }
+}
+
 fn spawn_editor(file: Option<&str>) -> EditorInstance {
     let file = file.map(str::to_owned);
-    let (input_tx, input_rx) = std::sync::mpsc::sync_channel::<InputEvent>(64);
-    let (output_tx, output_rx) = std::sync::mpsc::channel::<Vec<u8>>();
-    let (detach_tx, detach_rx) = std::sync::mpsc::sync_channel::<()>(1);
+    let (input_tx, input_rx) = bounded(64);
+    let (output_tx, output_rx) = unbounded();
+    let (detach_tx, detach_rx) = bounded(1);
 
     let thread = std::thread::spawn(move || {
         let backend =
@@ -87,6 +97,8 @@ pub fn run(file: Option<&str>) -> anyhow::Result<()> {
     let shutdown = Arc::new(AtomicBool::new(false));
     install_sigterm_handler(Arc::clone(&shutdown));
 
+    // Only Unix has a signal flag to check while awaiting a client.
+    listener.set_nonblocking(cfg!(unix))?;
     let mut instance = spawn_editor(file);
 
     loop {
@@ -95,7 +107,6 @@ pub fn run(file: Option<&str>) -> anyhow::Result<()> {
             break;
         }
 
-        listener.set_nonblocking(true)?;
         let pair = loop {
             if shutdown.load(Ordering::Relaxed) {
                 break None;
@@ -111,14 +122,12 @@ pub fn run(file: Option<&str>) -> anyhow::Result<()> {
                 }
             }
         };
-        listener.set_nonblocking(false)?;
 
         let Some((stream, peer)) = pair else {
             break;
         };
 
-        // The accepted socket inherits non-blocking mode from the listener on
-        // Windows; restore blocking so timeouts in serve_client work correctly.
+        // Restore blocking I/O on platforms that inherit the listener mode.
         if let Err(e) = stream.set_nonblocking(false) {
             eprintln!("rift: failed to set stream blocking: {e}");
             continue;
@@ -128,6 +137,7 @@ pub fn run(file: Option<&str>) -> anyhow::Result<()> {
 
         if instance.thread.is_finished() {
             eprintln!("rift: editor was not running, starting fresh");
+            instance.shutdown();
             instance = spawn_editor(file);
         }
 
@@ -138,22 +148,24 @@ pub fn run(file: Option<&str>) -> anyhow::Result<()> {
             &instance.input_tx,
             &instance.output_rx,
             &instance.detach_rx,
+            cfg!(unix).then_some(shutdown.as_ref()),
         ) {
             ServeResult::Detach => {
                 eprintln!("rift: client detached, waiting for reconnect...");
             }
             ServeResult::EditorExited => {
                 eprintln!("rift: editor quit, restarting for next session...");
-                let _ = instance.thread.join();
+                instance.shutdown();
                 instance = spawn_editor(file);
             }
+            ServeResult::Shutdown => break,
             ServeResult::Error => {
                 eprintln!("rift: client disconnected unexpectedly, waiting for reconnect...");
             }
         }
     }
 
-    let _ = instance.thread.join();
+    instance.shutdown();
     Ok(())
 }
 
@@ -351,7 +363,7 @@ fn clamp_dimension(value: u64, default: u16) -> u16 {
         .unwrap_or(default)
 }
 
-fn forward_input(input_tx: &SyncSender<InputEvent>, event: InputEvent) -> bool {
+fn forward_input(input_tx: &Sender<InputEvent>, event: InputEvent) -> bool {
     input_tx.send(event).is_ok()
 }
 
@@ -365,36 +377,6 @@ fn parse_resize_params(params: &serde_json::Value) -> InputEvent {
     InputEvent::Resize(cols, rows)
 }
 
-const READER_POLL_INTERVAL: Duration = Duration::from_millis(200);
-
-fn reader_loop(
-    reader: &mut BufReader<TcpStream>,
-    shutdown: &Arc<AtomicBool>,
-    msg_tx: &std::sync::mpsc::Sender<std::io::Result<Vec<u8>>>,
-) {
-    reader
-        .get_ref()
-        .set_read_timeout(Some(READER_POLL_INTERVAL))
-        .ok();
-    loop {
-        if shutdown.load(Ordering::Relaxed) {
-            break;
-        }
-        match read_framed(reader) {
-            Ok(bytes) => {
-                if msg_tx.send(Ok(bytes)).is_err() {
-                    break;
-                }
-            }
-            Err(e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::TimedOut => {}
-            Err(e) => {
-                let _ = msg_tx.send(Err(e));
-                break;
-            }
-        }
-    }
-}
-
 fn send_session_ending(stream: &mut TcpStream, reason: &str) {
     let end = serde_json::json!({
         "jsonrpc": "2.0",
@@ -406,7 +388,7 @@ fn send_session_ending(stream: &mut TcpStream, reason: &str) {
 
 fn handle_client_msg(
     bytes: &[u8],
-    input_tx: &SyncSender<InputEvent>,
+    input_tx: &Sender<InputEvent>,
     write_stream: &mut TcpStream,
     last_seq: &mut u64,
 ) -> Option<ServeResult> {
@@ -457,42 +439,13 @@ fn handle_client_msg(
     }
 }
 
-fn forward_renders(
-    write_stream: &mut TcpStream,
-    output_rx: &Receiver<Vec<u8>>,
-    last_seq: u64,
-) -> Option<ServeResult> {
-    loop {
-        match output_rx.try_recv() {
-            Ok(render_bytes) => {
-                let params = RenderUpdateParams {
-                    screen: b64_encode(&render_bytes),
-                    last_seq,
-                };
-                let msg = serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "method": "render.update",
-                    "params": params,
-                });
-                if write_framed(write_stream, &msg).is_err() {
-                    return Some(ServeResult::Error);
-                }
-            }
-            Err(TryRecvError::Empty) => return None,
-            Err(TryRecvError::Disconnected) => {
-                send_session_ending(write_stream, "editor-quit");
-                return Some(ServeResult::EditorExited);
-            }
-        }
-    }
-}
-
 fn serve_client(
     mut reader: BufReader<TcpStream>,
     expected_token: &str,
-    input_tx: &SyncSender<InputEvent>,
+    input_tx: &Sender<InputEvent>,
     output_rx: &Receiver<Vec<u8>>,
     detach_rx: &Receiver<()>,
+    shutdown: Option<&AtomicBool>,
 ) -> ServeResult {
     reader
         .get_ref()
@@ -520,45 +473,58 @@ fn serve_client(
 
     while output_rx.try_recv().is_ok() {}
     while detach_rx.try_recv().is_ok() {}
-    let _ = input_tx.try_send(InputEvent::Resize(size.cols, size.rows));
+    // A reconnect needs a fresh frame even when the previous client filled the queue.
+    let _ = input_tx.send(InputEvent::Resize(size.cols, size.rows));
 
-    let reader_shutdown = Arc::new(AtomicBool::new(false));
-    let reader_shutdown_clone = Arc::clone(&reader_shutdown);
-    let (msg_tx, msg_rx) = std::sync::mpsc::channel::<std::io::Result<Vec<u8>>>();
-    let reader_thread = std::thread::spawn(move || {
-        reader_loop(&mut reader, &reader_shutdown_clone, &msg_tx);
-    });
-
-    let one_ms = Duration::from_millis(1);
-    let mut last_seq: u64 = 0;
-
-    let result = loop {
-        match msg_rx.recv_timeout(one_ms) {
-            Ok(Ok(bytes)) => {
-                if let Some(result) =
-                    handle_client_msg(&bytes, input_tx, &mut write_stream, &mut last_seq)
-                {
-                    break result;
+    super::with_frame_reader(reader, &mut write_stream, |stream, messages| {
+        // The Unix signal handler can only set a flag, not send on a channel.
+        let check_signal = match shutdown {
+            Some(_) => crossbeam_channel::tick(Duration::from_millis(200)),
+            None => crossbeam_channel::never(),
+        };
+        let mut last_seq = 0;
+        let closed = crossbeam_channel::never();
+        let mut detach = detach_rx;
+        loop {
+            crossbeam_channel::select! {
+                recv(check_signal) -> _ => {
+                    if shutdown.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                        break ServeResult::Shutdown;
+                    }
+                }
+                recv(messages) -> frame => {
+                    let Ok(Ok(bytes)) = frame else {
+                        break ServeResult::Error;
+                    };
+                    if let Some(result) = handle_client_msg(&bytes, input_tx, stream, &mut last_seq) {
+                        break result;
+                    }
+                }
+                recv(detach) -> request => {
+                    if request.is_ok() {
+                        send_session_ending(stream, "detached");
+                        break ServeResult::Detach;
+                    }
+                    // Drain any final renders before reporting editor exit.
+                    detach = &closed;
+                }
+                recv(output_rx) -> render => {
+                    let Ok(bytes) = render else {
+                        send_session_ending(stream, "editor-quit");
+                        break ServeResult::EditorExited;
+                    };
+                    let msg = serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "method": "render.update",
+                        "params": RenderUpdateParams { screen: b64_encode(&bytes), last_seq },
+                    });
+                    if write_framed(stream, &msg).is_err() {
+                        break ServeResult::Error;
+                    }
                 }
             }
-            Ok(Err(_)) | Err(RecvTimeoutError::Disconnected) => break ServeResult::Error,
-            Err(RecvTimeoutError::Timeout) => {}
         }
-
-        if detach_rx.try_recv().is_ok() {
-            send_session_ending(&mut write_stream, "detached");
-            break ServeResult::Detach;
-        }
-
-        if let Some(result) = forward_renders(&mut write_stream, output_rx, last_seq) {
-            break result;
-        }
-    };
-
-    reader_shutdown.store(true, Ordering::Relaxed);
-    let _ = write_stream.shutdown(std::net::Shutdown::Both);
-    reader_thread.join().ok();
-    result
+    })
 }
 
 #[cfg(test)]
