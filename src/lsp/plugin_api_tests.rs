@@ -111,7 +111,8 @@ fn plugin_request_times_out_with_an_error_and_a_cancel() {
         )
         .unwrap();
     let id = request_id(&wire.next_request());
-    std::thread::sleep(Duration::from_millis(20));
+    let deadline = manager.next_deadline().expect("scheduled request timeout");
+    std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
 
     assert_eq!(
         plugin_responses(manager.poll()),
@@ -129,10 +130,43 @@ fn plugin_requests_fail_when_their_server_goes_away() {
     let _ = wire.next_request();
 
     manager.forget_server("wire-test");
+    assert!(manager.has_pending_logs());
     assert_eq!(
         plugin_responses(manager.poll()),
         vec![(5, Err("language server exited".to_owned()))]
     );
+}
+
+#[test]
+fn a_batch_limit_cannot_time_out_a_response_already_in_the_inbox() {
+    let (mut manager, wire) = session();
+    manager
+        .plugin_request(1, 7, "custom/echo".into(), json!({}), None)
+        .unwrap();
+    let id = request_id(&wire.next_request());
+    for _ in 0..POLL_LIMIT {
+        wire.notify("window/logMessage", json!({ "message": "busy" }));
+    }
+    wire.respond(id, json!(42));
+    let client = manager.clients.get_mut("wire-test").unwrap();
+    let request = client
+        .pending
+        .get_mut(&id)
+        .unwrap()
+        .plugin
+        .as_mut()
+        .unwrap();
+    request.deadline = Some(Instant::now());
+
+    let mut replies = Vec::new();
+    for _ in 0..=POLL_LIMIT {
+        replies.extend(plugin_responses(manager.poll()));
+        if !replies.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(replies, vec![(7, Ok(json!(42)))]);
+    assert_eq!(manager.next_deadline(), None);
 }
 
 #[test]

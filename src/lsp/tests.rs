@@ -6,7 +6,7 @@ use std::path::Path;
 #[cfg(feature = "plugins")]
 pub(crate) struct WireSession {
     requests: std::sync::mpsc::Receiver<Vec<u8>>,
-    inbox: std::sync::mpsc::Sender<RawLspMessage>,
+    inbox: crossbeam_channel::Sender<(Instant, RawLspMessage)>,
 }
 
 #[cfg(feature = "plugins")]
@@ -22,25 +22,31 @@ impl WireSession {
 
     pub(crate) fn respond(&self, id: u64, result: Value) {
         self.inbox
-            .send(RawLspMessage::Response { id, result })
+            .send((Instant::now(), RawLspMessage::Response { id, result }))
             .unwrap();
     }
 
     pub(crate) fn respond_error(&self, id: u64, message: &str) {
         self.inbox
-            .send(RawLspMessage::ResponseError {
-                id,
-                message: message.to_owned(),
-            })
+            .send((
+                Instant::now(),
+                RawLspMessage::ResponseError {
+                    id,
+                    message: message.to_owned(),
+                },
+            ))
             .unwrap();
     }
 
     pub(crate) fn notify(&self, method: &str, params: Value) {
         self.inbox
-            .send(RawLspMessage::Notification {
-                method: method.to_owned(),
-                params,
-            })
+            .send((
+                Instant::now(),
+                RawLspMessage::Notification {
+                    method: method.to_owned(),
+                    params,
+                },
+            ))
             .unwrap();
     }
 }
@@ -337,6 +343,124 @@ fn manager_poll_with_no_clients_returns_empty() {
 }
 
 #[test]
+fn manager_wait_wakes_for_a_reply_and_then_for_disconnect() {
+    let mut mgr = LspManager::new(None);
+    let (idle, _idle_tx) = LspClient::new_for_test_with_inbox(Box::new(std::io::sink()));
+    let (active, tx) = LspClient::new_for_test_with_inbox(Box::new(std::io::sink()));
+    mgr.clients.insert("a".into(), idle);
+    mgr.clients.insert("b".into(), active);
+
+    {
+        let mut wait = crossbeam_channel::Select::new();
+        mgr.register_wait(&mut wait);
+        tx.send((
+            Instant::now(),
+            RawLspMessage::ParseError {
+                message: "bad".into(),
+            },
+        ))
+        .unwrap();
+        assert!(wait.try_ready().is_ok());
+    }
+    assert!(
+        matches!(mgr.poll().as_slice(), [LspMessage::Log { message }] if message.contains("bad"))
+    );
+    drop(tx);
+    {
+        let mut wait = crossbeam_channel::Select::new();
+        mgr.register_wait(&mut wait);
+        assert!(wait.try_ready().is_ok());
+    }
+    assert!(
+        matches!(mgr.poll().as_slice(), [LspMessage::ServerExited { language }] if language == "b")
+    );
+    let mut wait = crossbeam_channel::Select::new();
+    mgr.register_wait(&mut wait);
+    assert!(wait.try_ready().is_err());
+}
+
+#[test]
+fn manager_bursts_resume_fairly_and_deliver_all_replies_before_exit() {
+    let mut mgr = LspManager::new(None);
+    let mut expected = Vec::new();
+    for language in ["a", "b"] {
+        let (client, tx) = LspClient::new_for_test_with_inbox(Box::new(std::io::sink()));
+        mgr.clients.insert(language.into(), client);
+        for index in 0..=POLL_LIMIT {
+            tx.send((
+                Instant::now(),
+                RawLspMessage::ParseError {
+                    message: index.to_string(),
+                },
+            ))
+            .unwrap();
+        }
+    }
+    for index in 0..=POLL_LIMIT {
+        expected.push(format!("LSP [a]: {index}"));
+        expected.push(format!("LSP [b]: {index}"));
+    }
+    expected.extend(["exit a".to_owned(), "exit b".to_owned()]);
+    let mut actual = Vec::new();
+    while actual.len() < expected.len() {
+        {
+            let mut wait = crossbeam_channel::Select::new();
+            mgr.register_wait(&mut wait);
+            assert!(wait.try_ready().is_ok());
+        }
+        let batch = mgr.poll();
+        assert!(!batch.is_empty() && batch.len() <= POLL_LIMIT);
+        for message in batch {
+            actual.push(match message {
+                LspMessage::Log { message } => message,
+                LspMessage::ServerExited { language } => format!("exit {language}"),
+                other => panic!("unexpected {other:?}"),
+            });
+        }
+    }
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn manager_failed_initialization_and_eof_report_a_single_exit() {
+    let mut mgr = LspManager::new(None);
+    let (mut client, tx) = LspClient::new_for_test_with_inbox(Box::new(std::io::sink()));
+    let id = client.send_request("initialize", Value::Null, None);
+    mgr.clients.insert("rust".into(), client);
+    tx.send((
+        Instant::now(),
+        RawLspMessage::ResponseError {
+            id,
+            message: "failed".into(),
+        },
+    ))
+    .unwrap();
+    drop(tx);
+
+    assert!(matches!(
+        mgr.poll().as_slice(),
+        [LspMessage::Error { method, .. }, LspMessage::ServerExited { language }]
+            if method == "initialize" && language == "rust"
+    ));
+    assert_eq!(mgr.exits["rust"], 1);
+    assert!(mgr.poll().is_empty());
+}
+
+#[test]
+fn manager_local_log_overflow_stays_runnable_without_a_server() {
+    let mut mgr = LspManager::new(None);
+    for i in 0..=POLL_LIMIT {
+        mgr.queue_log(i.to_string());
+    }
+    assert_eq!(mgr.poll().len(), POLL_LIMIT);
+    assert!(mgr.has_pending_logs());
+    assert!(
+        matches!(mgr.poll().as_slice(), [LspMessage::Log { message }] if message == &POLL_LIMIT.to_string())
+    );
+    assert!(!mgr.has_pending_logs());
+}
+
+#[test]
 fn manager_did_open_unknown_filetype_is_noop() {
     let mut mgr = LspManager::new(None);
     let p = Path::new("/tmp/file.cobol");
@@ -404,7 +528,10 @@ fn flycheck_progress_never_gates_requests_and_readiness_is_permanent() {
         before,
         "flycheck begin must not push a Progress message"
     );
-    std::thread::sleep(std::time::Duration::from_millis(650));
+    let idle = mgr.indexing_idle_since.get_mut("rust").unwrap();
+    *idle = Instant::now() - INDEXING_GRACE;
+    let deadline = *idle + INDEXING_GRACE;
+    assert_eq!(mgr.next_deadline(), Some(deadline));
     let ready = mgr
         .poll()
         .iter()
@@ -414,6 +541,7 @@ fn flycheck_progress_never_gates_requests_and_readiness_is_permanent() {
         "ServerReady must fire while only a flycheck token is active"
     );
     assert!(!mgr.is_indexing("rust"));
+    assert_eq!(mgr.next_deadline(), None);
 
     // A flycheck end likewise pushes nothing and never gates.
     let before = out.len();

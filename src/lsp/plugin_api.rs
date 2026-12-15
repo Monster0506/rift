@@ -153,7 +153,10 @@ impl LspManager {
     }
 
     pub(super) fn expire_plugin_requests(&mut self, results: &mut Vec<LspMessage>) {
-        for token in self.orphaned_plugin_requests.drain(..) {
+        let mut remaining = super::POLL_LIMIT;
+        let count = self.orphaned_plugin_requests.len().min(remaining);
+        remaining -= count;
+        for token in self.orphaned_plugin_requests.drain(..count) {
             results.push(LspMessage::PluginResponse {
                 token,
                 result: Err("language server exited".to_owned()),
@@ -161,6 +164,9 @@ impl LspManager {
         }
         let now = Instant::now();
         for client in self.clients.values_mut() {
+            if remaining == 0 {
+                break;
+            }
             let expired: Vec<u64> = client
                 .pending
                 .iter()
@@ -168,10 +174,12 @@ impl LspManager {
                     pending
                         .plugin
                         .and_then(|plugin| plugin.deadline)
-                        .is_some_and(|deadline| deadline <= now)
+                        .is_some_and(|deadline| deadline <= now && client.drained_through(deadline))
                 })
                 .map(|(id, _)| *id)
+                .take(remaining)
                 .collect();
+            remaining -= expired.len();
             for id in expired {
                 let Some(plugin) = client
                     .pending

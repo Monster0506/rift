@@ -5,8 +5,10 @@ pub(crate) mod config;
 pub(crate) mod plugin_api;
 pub(crate) mod protocol;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::ops::Bound::{Excluded, Included, Unbounded};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use client::{LspClient, RawLspMessage};
 use protocol::{
@@ -205,10 +207,16 @@ struct DocState {
     version: i64,
 }
 
+const POLL_LIMIT: usize = 16;
+const POLL_BUDGET: Duration = Duration::from_millis(2);
+const INDEXING_GRACE: Duration = Duration::from_millis(600);
+
 /// The overall LSP integration layer. Owns one `LspClient` per active language server.
 pub(crate) struct LspManager {
     /// language name -> active client
     clients: BTreeMap<String, LspClient>,
+    /// Resume after this language, even if a single reply consumed the time budget.
+    last_polled: String,
     /// normalized document URI -> `DocState`
     open_docs: HashMap<String, DocState>,
     /// project root, if any
@@ -229,8 +237,8 @@ pub(crate) struct LspManager {
     /// Documents queued for didOpen before their server's initialize handshake completes.
     /// language -> list of (uri, params) waiting to be sent.
     pending_opens: HashMap<String, Vec<(String, serde_json::Value)>>,
-    /// Debug log messages queued by internal methods that can't return `LspMessage` directly.
-    pending_logs: Vec<String>,
+    /// Locally generated logs and any excess results from a single raw message.
+    pending_messages: VecDeque<LspMessage>,
     /// language -> negotiated `Position.character` unit, from the server's
     /// initialize response (LSP defaults to UTF-16 when it omits the field).
     position_encodings: HashMap<String, crate::lsp::protocol::PositionEncoding>,
@@ -248,7 +256,7 @@ pub(crate) struct LspManager {
     #[cfg(feature = "plugins")]
     notification_subscriptions: std::collections::HashSet<String>,
     #[cfg(feature = "plugins")]
-    orphaned_plugin_requests: Vec<u64>,
+    orphaned_plugin_requests: VecDeque<u64>,
 }
 
 impl LspManager {
@@ -279,6 +287,7 @@ impl LspManager {
     pub(crate) fn new(workspace_root: Option<PathBuf>) -> Self {
         Self {
             clients: BTreeMap::new(),
+            last_polled: String::new(),
             open_docs: HashMap::new(),
 
             workspace_root,
@@ -289,7 +298,7 @@ impl LspManager {
             server_names: HashMap::new(),
             indexing_idle_since: HashMap::new(),
             pending_opens: HashMap::new(),
-            pending_logs: Vec::new(),
+            pending_messages: VecDeque::new(),
             position_encodings: HashMap::new(),
             incremental_sync: HashMap::new(),
             exits: HashMap::new(),
@@ -299,7 +308,7 @@ impl LspManager {
             #[cfg(feature = "plugins")]
             notification_subscriptions: std::collections::HashSet::new(),
             #[cfg(feature = "plugins")]
-            orphaned_plugin_requests: Vec::new(),
+            orphaned_plugin_requests: VecDeque::new(),
         }
     }
 
@@ -385,6 +394,10 @@ impl LspManager {
         }
     }
 
+    fn queue_log(&mut self, message: String) {
+        self.pending_messages.push_back(LspMessage::Log { message });
+    }
+
     /// Get or start the LSP client for a language (`None` if unregistered).
     /// `file_hint` locates the nearest project root for the initial `rootUri`.
     fn ensure_client(
@@ -395,7 +408,7 @@ impl LspManager {
         if !self.clients.contains_key(language) {
             let server = self.registered_servers.get(language)?.clone();
             if self.exits.get(language).copied().unwrap_or(0) >= MAX_RESTARTS {
-                self.pending_logs.push(format!(
+                self.queue_log(format!(
                     "LSP [{language}]: server exited {MAX_RESTARTS} times, not restarting"
                 ));
                 return None;
@@ -405,17 +418,13 @@ impl LspManager {
             // the global workspace root (cwd at launch).
             let root_uri = file_hint
                 .and_then(|f| {
-                    self.pending_logs.push(format!(
-                        "LSP [{}]: file_hint={}",
-                        language,
-                        f.display()
-                    ));
+                    self.queue_log(format!("LSP [{}]: file_hint={}", language, f.display()));
                     Self::find_workspace_root(f, &server.root_markers)
                 })
                 .or_else(|| self.workspace_root.clone())
                 .as_ref()
                 .map(|p| protocol::path_to_uri(p));
-            self.pending_logs.push(format!(
+            self.queue_log(format!(
                 "LSP [{}]: rootUri={}",
                 language,
                 root_uri.as_deref().unwrap_or("null")
@@ -426,7 +435,7 @@ impl LspManager {
             let keepalive = if server.keep_alive {
                 LspClient::start_keepalive(&server.command, &server.args, root_uri.clone())
                     .map_err(|e| {
-                        self.pending_logs.push(format!(
+                        self.queue_log(format!(
                             "LSP [{language}]: keepalive unavailable ({e}), spawning directly"
                         ));
                     })
@@ -439,8 +448,7 @@ impl LspManager {
                 None => match LspClient::start(&server.command, &server.args, root_uri.clone()) {
                     Ok(c) => c,
                     Err(e) => {
-                        self.pending_logs
-                            .push(format!("LSP [{language}]: failed to start server ({e})"));
+                        self.queue_log(format!("LSP [{language}]: failed to start server ({e})"));
                         return None;
                     }
                 },
@@ -804,55 +812,107 @@ impl LspManager {
         Some(client.send_request("codeAction/resolve", action, None))
     }
 
-    /// Poll all clients and return processed LSP messages.
-    pub(crate) fn poll(&mut self) -> Vec<LspMessage> {
-        let mut results = Vec::new();
-
-        for msg in self.pending_logs.drain(..) {
-            results.push(LspMessage::Log { message: msg });
+    pub(crate) fn register_wait<'a>(&'a self, wait: &mut crossbeam_channel::Select<'a>) {
+        for client in self.clients.values() {
+            wait.recv(&client.receiver);
         }
+    }
 
-        let languages: Vec<String> = self.clients.keys().cloned().collect();
-
-        for lang in &languages {
-            let (raw_msgs, disconnected) = if let Some(c) = self.clients.get_mut(lang) {
-                c.poll_raw()
-            } else {
-                continue;
-            };
-
-            for raw in raw_msgs {
-                self.route_raw(lang, raw, &mut results);
-            }
-
-            if disconnected {
-                // Reader hung up: the server died. Forget it so the next didOpen
-                // respawns it, and tell the editor to re-open its documents.
-                self.forget_server(lang);
-                *self.exits.entry(lang.clone()).or_insert(0) += 1;
-                results.push(LspMessage::ServerExited {
-                    language: lang.clone(),
-                });
-            }
+    /// Local results have no receiver to wake the editor.
+    pub(crate) fn has_pending_logs(&self) -> bool {
+        #[cfg(feature = "plugins")]
+        if !self.orphaned_plugin_requests.is_empty() {
+            return true;
         }
+        !self.pending_messages.is_empty()
+    }
 
-        // Emit ServerReady for any language whose indexing counter has been at 0
-        // for at least 600ms (grace period to absorb back-to-back token bursts).
-        let grace = std::time::Duration::from_millis(600);
-        let ready_langs: Vec<String> = self
+    pub(crate) fn next_deadline(&self) -> Option<Instant> {
+        let deadlines = self
             .indexing_idle_since
-            .iter()
-            .filter(|(_, t)| t.elapsed() >= grace)
-            .map(|(lang, _)| lang.clone())
-            .collect();
-        for lang in ready_langs {
-            self.indexing_idle_since.remove(&lang);
-            self.ready_once.insert(lang.clone());
-            results.push(LspMessage::ServerReady { language: lang });
+            .values()
+            .map(|t| *t + INDEXING_GRACE);
+        #[cfg(feature = "plugins")]
+        let deadlines = deadlines.chain(
+            self.clients
+                .values()
+                .flat_map(|client| client.pending.values())
+                .filter_map(|pending| pending.plugin?.deadline),
+        );
+        deadlines.min()
+    }
+
+    /// Poll one raw event per ready client in round-robin order. Unread events
+    /// (including EOF) keep the editor's next wait ready.
+    pub(crate) fn poll(&mut self) -> Vec<LspMessage> {
+        if self.clients.is_empty()
+            && self.indexing_idle_since.is_empty()
+            && !self.has_pending_logs()
+        {
+            return Vec::new();
+        }
+        let start = Instant::now();
+        let queued = self.pending_messages.len().min(POLL_LIMIT);
+        let mut results: Vec<_> = self.pending_messages.drain(..queued).collect();
+        if queued == POLL_LIMIT {
+            return results;
+        }
+
+        let mut lang = std::mem::take(&mut self.last_polled);
+        for _ in queued..POLL_LIMIT {
+            let after = (Excluded(lang.as_str()), Unbounded);
+            let through = (Unbounded, Included(lang.as_str()));
+            let next = self
+                .clients
+                .range::<str, _>(after)
+                .chain(self.clients.range::<str, _>(through))
+                .find_map(|(key, client)| match client.receiver.try_recv() {
+                    Ok(event) => Some((key, Some(event))),
+                    Err(crossbeam_channel::TryRecvError::Disconnected) => Some((key, None)),
+                    Err(crossbeam_channel::TryRecvError::Empty) => None,
+                });
+            let Some((key, event)) = next else {
+                break;
+            };
+            if lang != *key {
+                lang.clone_from(key);
+            }
+            if let Some((received, raw)) = event {
+                if let Some(client) = self.clients.get_mut(&lang) {
+                    client.processed_through = received;
+                }
+                self.route_raw(&lang, raw, &mut results);
+            } else {
+                results.push(self.server_exited(&lang));
+            }
+            if results.len() >= POLL_LIMIT || start.elapsed() >= POLL_BUDGET {
+                break;
+            }
+        }
+        self.last_polled = lang;
+
+        let now = Instant::now();
+        let ready = self.indexing_idle_since.extract_if(|lang, since| {
+            let deadline = *since + INDEXING_GRACE;
+            deadline <= now
+                && self
+                    .clients
+                    .get(lang)
+                    .is_none_or(|client| client.drained_through(deadline))
+        });
+        for (language, _) in ready.take(POLL_LIMIT) {
+            self.ready_once.insert(language.clone());
+            results.push(LspMessage::ServerReady { language });
         }
 
         #[cfg(feature = "plugins")]
         self.expire_plugin_requests(&mut results);
+
+        // One notification can fan out to several editor messages. Deliver
+        // overflow before polling another batch, without re-routing the event.
+        if results.len() > POLL_LIMIT {
+            self.pending_messages.extend(results.drain(POLL_LIMIT..));
+        }
         results
     }
 
@@ -898,11 +958,11 @@ impl LspManager {
                     return;
                 }
                 let method = pending.map_or_default(|p| p.method);
-                if method == "initialize" {
-                    self.forget_server(lang);
-                    *self.exits.entry(lang.to_string()).or_insert(0) += 1;
-                }
+                let initialize_failed = method == "initialize";
                 results.push(LspMessage::Error { method, message });
+                if initialize_failed {
+                    results.push(self.server_exited(lang));
+                }
             }
             RawLspMessage::Notification { method, params } => {
                 #[cfg(feature = "plugins")]
@@ -1105,6 +1165,14 @@ impl LspManager {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn server_exited(&mut self, language: &str) -> LspMessage {
+        self.forget_server(language);
+        *self.exits.entry(language.to_owned()).or_insert(0) += 1;
+        LspMessage::ServerExited {
+            language: language.to_owned(),
         }
     }
 

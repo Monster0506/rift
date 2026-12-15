@@ -9,9 +9,8 @@ impl LspClient {
 
     pub(in crate::lsp) fn new_for_test_with_inbox(
         writer: Box<dyn Write + Send>,
-    ) -> (Self, Sender<RawLspMessage>) {
-        let (tx, rx) = mpsc::channel::<RawLspMessage>();
-        let reader_thread = spawn_reader_thread(std::io::empty(), tx.clone());
+    ) -> (Self, crossbeam_channel::Sender<(Instant, RawLspMessage)>) {
+        let (tx, rx) = crossbeam_channel::unbounded();
         let (writer_tx, writer_rx) = mpsc::channel::<Vec<u8>>();
         let writer_thread = spawn_writer_thread(writer, writer_rx);
 
@@ -22,7 +21,7 @@ impl LspClient {
             next_id: 1,
             pending: HashMap::new(),
             receiver: rx,
-            _reader_thread: reader_thread,
+            processed_through: Instant::now(),
             initialized: false,
             id: 0,
             root_uri: None,

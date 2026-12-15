@@ -1,8 +1,9 @@
 use std::collections::HashMap;
 use std::io::{BufReader, Read, Write};
 use std::process::{Child, ChildStdout, Stdio};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc;
 use std::thread;
+use std::time::Instant;
 
 use serde_json::Value;
 
@@ -48,14 +49,14 @@ pub(super) struct LspClient {
     process: Option<Child>,
     /// Pre-framed message bytes queued for the writer thread; the blocking
     /// I/O to a possibly-slow peer happens off this thread entirely.
-    writer_tx: Sender<Vec<u8>>,
+    writer_tx: mpsc::Sender<Vec<u8>>,
     _writer_thread: thread::JoinHandle<()>,
     next_id: u64,
     /// Request ids are per client, so routing must consult this map rather
     /// than a shared one (two servers both start numbering at 1).
     pub(super) pending: HashMap<u64, PendingRequest>,
-    receiver: Receiver<RawLspMessage>,
-    _reader_thread: thread::JoinHandle<()>,
+    pub(super) receiver: crossbeam_channel::Receiver<(Instant, RawLspMessage)>,
+    pub(super) processed_through: Instant,
     pub(super) initialized: bool,
     pub(super) id: u64,
     pub(super) root_uri: Option<String>,
@@ -94,8 +95,8 @@ impl LspClient {
         let stdin = process.stdin.take().expect("stdin");
         let stdout: ChildStdout = process.stdout.take().expect("stdout");
 
-        let (tx, rx) = mpsc::channel::<RawLspMessage>();
-        let reader_thread = spawn_reader_thread(stdout, tx);
+        let (tx, rx) = crossbeam_channel::unbounded();
+        spawn_reader_thread(stdout, tx);
         let (writer_tx, writer_rx) = mpsc::channel::<Vec<u8>>();
         let writer_thread = spawn_writer_thread(Box::new(stdin), writer_rx);
 
@@ -106,7 +107,7 @@ impl LspClient {
             next_id: 1,
             pending: HashMap::new(),
             receiver: rx,
-            _reader_thread: reader_thread,
+            processed_through: Instant::now(),
             initialized: false,
             id: 0,
             root_uri,
@@ -125,8 +126,8 @@ impl LspClient {
     ) -> anyhow::Result<Self> {
         let (reader, writer) = super::broker::attach(command, args, root_uri.as_deref())?;
 
-        let (tx, rx) = mpsc::channel::<RawLspMessage>();
-        let reader_thread = spawn_reader_thread(reader, tx);
+        let (tx, rx) = crossbeam_channel::unbounded();
+        spawn_reader_thread(reader, tx);
         let (writer_tx, writer_rx) = mpsc::channel::<Vec<u8>>();
         let writer_thread = spawn_writer_thread(Box::new(writer), writer_rx);
 
@@ -137,7 +138,7 @@ impl LspClient {
             next_id: 1,
             pending: HashMap::new(),
             receiver: rx,
-            _reader_thread: reader_thread,
+            processed_through: Instant::now(),
             initialized: false,
             id: 0,
             root_uri,
@@ -224,17 +225,10 @@ impl LspClient {
         }
     }
 
-    /// Drain all pending raw messages from the reader thread. The flag is
-    /// true once the reader has hung up (server exited or pipe closed).
-    pub(super) fn poll_raw(&mut self) -> (Vec<RawLspMessage>, bool) {
-        let mut msgs = Vec::new();
-        loop {
-            match self.receiver.try_recv() {
-                Ok(m) => msgs.push(m),
-                Err(mpsc::TryRecvError::Empty) => return (msgs, false),
-                Err(mpsc::TryRecvError::Disconnected) => return (msgs, true),
-            }
-        }
+    /// A batch boundary must not let a timeout overtake an already queued
+    /// response or progress update. Still advance timers on a busy connection.
+    pub(super) fn drained_through(&self, deadline: Instant) -> bool {
+        self.processed_through > deadline || self.receiver.is_empty()
     }
 }
 
@@ -242,7 +236,7 @@ impl LspClient {
 /// slow/stalled peer only ever blocks this thread, never the caller.
 fn spawn_writer_thread(
     mut writer: Box<dyn Write + Send>,
-    rx: Receiver<Vec<u8>>,
+    rx: mpsc::Receiver<Vec<u8>>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         while let Ok(framed) = rx.recv() {
@@ -258,8 +252,8 @@ fn spawn_writer_thread(
 
 fn spawn_reader_thread<R: Read + Send + 'static>(
     source: R,
-    tx: Sender<RawLspMessage>,
-) -> thread::JoinHandle<()> {
+    tx: crossbeam_channel::Sender<(Instant, RawLspMessage)>,
+) {
     thread::spawn(move || {
         let mut reader = BufReader::new(source);
         loop {
@@ -267,24 +261,25 @@ fn spawn_reader_thread<R: Read + Send + 'static>(
                 return;
             };
 
-            let msg: JsonRpcMessage = match serde_json::from_slice(&body) {
-                Ok(m) => m,
+            let raw = match serde_json::from_slice(&body) {
+                Ok(msg) => {
+                    let Some(raw) = parse_rpc_message(msg) else {
+                        continue;
+                    };
+                    raw
+                }
                 Err(e) => {
                     let snippet = String::from_utf8_lossy(&body[..body.len().min(200)]);
-                    let _ = tx.send(RawLspMessage::ParseError {
+                    RawLspMessage::ParseError {
                         message: format!("JSON parse error: {e} | body: {snippet}"),
-                    });
-                    continue;
+                    }
                 }
             };
-
-            if let Some(raw) = parse_rpc_message(msg) {
-                if tx.send(raw).is_err() {
-                    return;
-                }
+            if tx.send((Instant::now(), raw)).is_err() {
+                return;
             }
         }
-    })
+    });
 }
 
 fn parse_rpc_message(msg: JsonRpcMessage) -> Option<RawLspMessage> {
