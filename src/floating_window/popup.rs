@@ -148,17 +148,7 @@ impl Popup {
             .min(cols.saturating_sub(if left_aligned { 2 } else { 4 }));
         let width = (content_w + 2).min(cols);
         let height = (content_h + 2).min(rows);
-
-        let mut style = WindowStyle::default().with_reverse_video(false);
-        if let Some(f) = fg {
-            style = style.with_fg(f);
-        }
-        if let Some(b) = bg {
-            style = style.with_bg(b);
-        }
-
-        let window = FloatingWindow::with_style(position, width, height, style);
-
+        let window = FloatingWindow::with_style(position, width, height, box_style(fg, bg));
         let char_lines: Vec<Vec<char>> = float
             .lines
             .iter()
@@ -166,31 +156,56 @@ impl Popup {
             .take(content_h)
             .map(|l| l.chars().collect())
             .collect();
+        draw_titled(layer, &window, width, &title, &char_lines, (fg, bg));
+    }
+}
 
-        window.render(layer, &char_lines);
+/// The bordered box style popups and plugin floats share.
+pub(crate) fn box_style(
+    fg: Option<crate::color::Color>,
+    bg: Option<crate::color::Color>,
+) -> WindowStyle {
+    let mut style = WindowStyle::default().with_reverse_video(false);
+    if let Some(f) = fg {
+        style = style.with_fg(f);
+    }
+    if let Some(b) = bg {
+        style = style.with_bg(b);
+    }
+    style
+}
 
-        // Title on the top border, clipped to the inner width.
-        let (top, left) = window.calculate_position(
-            u16::try_from(rows).unwrap_or(u16::MAX),
-            u16::try_from(cols).unwrap_or(u16::MAX),
-        );
-        let (top, left) = (top as usize, left as usize + 1);
-        let mut col = 0;
-        for ch in title.chars() {
-            let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
-            if w == 0 || col + w > width.saturating_sub(2) {
-                continue;
-            }
-            layer.set_cell(top, left + col, Cell::from_char(ch).with_colors(fg, bg));
-            for k in 1..w {
-                layer.set_cell(
-                    top,
-                    left + col + k,
-                    Cell::from_char(' ').with_colors(fg, bg),
-                );
-            }
-            col += w;
+/// Draw `window` (`width` cells wide) around `lines`, with `title` on its top
+/// border clipped to the inner width.
+pub(crate) fn draw_titled(
+    layer: &mut crate::layer::Layer,
+    window: &FloatingWindow,
+    width: usize,
+    title: &str,
+    lines: &[Vec<char>],
+    (fg, bg): (Option<crate::color::Color>, Option<crate::color::Color>),
+) {
+    window.render(layer, lines);
+    let (top, left) = window.calculate_position(
+        u16::try_from(layer.rows()).unwrap_or(u16::MAX),
+        u16::try_from(layer.cols()).unwrap_or(u16::MAX),
+    );
+    let (top, left) = (top as usize, left as usize + 1);
+    let mut col = 0;
+    for ch in title.chars() {
+        let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        if w == 0 || col + w > width.saturating_sub(2) {
+            continue;
         }
+        layer.set_cell(top, left + col, Cell::from_char(ch).with_colors(fg, bg));
+        for k in 1..w {
+            layer.set_cell(
+                top,
+                left + col + k,
+                Cell::from_char(' ').with_colors(fg, bg),
+            );
+        }
+        col += w;
     }
 }
 
