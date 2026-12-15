@@ -906,12 +906,14 @@ impl<T: TerminalBackend> Editor<T> {
                 top,
                 top_visual,
                 left,
+                duration,
             } => {
                 self.set_window_scroll(
                     crate::split::window::WindowId::new(win),
                     top,
                     left,
                     top_visual,
+                    duration,
                 );
             }
             PluginMutation::SetWindowCursor { win, buf, chars } => {

@@ -535,13 +535,17 @@ impl<T: TerminalBackend> Editor<T> {
         top: usize,
         left: usize,
         visual: usize,
+        duration: Option<u64>,
     ) {
         if let Some(viewport) = self.window_view_mut(id) {
-            viewport.set_scroll_position(ScrollPosition {
-                top_line: top,
-                top_visual_row: visual,
-                left_col: left,
-            });
+            viewport.pin_scroll(
+                ScrollPosition {
+                    top_line: top,
+                    top_visual_row: visual,
+                    left_col: left,
+                },
+                duration,
+            );
         }
     }
 

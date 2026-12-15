@@ -226,3 +226,72 @@ fn top_row(editor: &mut Editor<MockTerminal>) -> String {
         .to_owned()
 }
 
+#[test]
+fn plugin_scroll_holds_until_the_cursor_moves() {
+    let mut editor = moving_editor(&numbered_rows());
+    editor.state.settings.motion = crate::motion::MotionSettings::STILL;
+    run(&mut editor, "rift.win():set_scroll(101, 0)");
+    assert_eq!(top_row(&mut editor), "row100");
+    assert_eq!(top_row(&mut editor), "row100", "later frames keep it");
+
+    editor
+        .active_document()
+        .set_cursor(5 * 7, crate::document::ops::CursorCause::User)
+        .unwrap();
+    assert_eq!(
+        top_row(&mut editor),
+        "row000",
+        "moving the cursor follows it again"
+    );
+}
+
+#[test]
+fn plugin_scroll_reaches_an_unfocused_split() {
+    let mut editor = moving_editor(&numbered_rows());
+    editor.state.settings.motion = crate::motion::MotionSettings::STILL;
+    do_vsplit(&mut editor);
+    editor.update_lua_state();
+    run(
+        &mut editor,
+        "local cur = rift.win() \
+         for _, w in ipairs(rift.win.list()) do if w ~= cur then w:set_scroll(51, 0) end end",
+    );
+    let screen = render_ascii(&mut editor);
+    let first = screen.lines().next().unwrap_or_default();
+    assert!(
+        first.contains("row050") && first.contains("row000"),
+        "{first}"
+    );
+}
+
+#[test]
+fn plugin_scroll_animates_and_takes_a_duration() {
+    let mut editor = moving_editor(&numbered_rows());
+    run(&mut editor, "rift.win():set_scroll(101, 0)");
+    let shown = top_row(&mut editor);
+    assert!(
+        shown.as_str() > "row000" && shown.as_str() < "row100",
+        "{shown}"
+    );
+    assert!(editor.scheduler.animation_at.is_some());
+    std::thread::sleep(Duration::from_millis(270));
+    assert_eq!(top_row(&mut editor), "row100");
+    assert!(!animating(&mut editor), "no stale-axis scroll afterwards");
+
+    run(&mut editor, "rift.win():set_scroll(121, 0, {duration = 0})");
+    assert_eq!(top_row(&mut editor), "row120", "duration 0 jumps");
+    assert!(editor.scheduler.animation_at.is_none());
+
+    run(
+        &mut editor,
+        "rift.win():set_scroll(122, 0, {duration = 40})",
+    );
+    top_row(&mut editor);
+    assert!(
+        editor.scheduler.animation_at.is_some(),
+        "a requested duration animates even a one-row scroll"
+    );
+    std::thread::sleep(Duration::from_millis(60));
+    assert_eq!(top_row(&mut editor), "row121");
+    assert!(editor.scheduler.animation_at.is_none());
+}

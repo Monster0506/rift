@@ -287,6 +287,8 @@ pub(crate) enum PluginMutation {
         top: usize,
         top_visual: usize,
         left: usize,
+        /// Animation length for this scroll, replacing `scroll_duration`.
+        duration: Option<u64>,
     },
     SetWindowCursor {
         win: u64,

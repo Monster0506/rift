@@ -507,7 +507,7 @@ fn window_scroll_follows_scrolling_done_by_the_editor() {
     lua_ok(&editor, "assert(rift.win():scroll() == 1)");
 
     let focused = editor.split_tree.focused_window_id();
-    editor.set_window_scroll(focused, 5, 0, 5);
+    editor.set_window_scroll(focused, 5, 0, 5, None);
     editor.update_lua_state();
 
     lua_ok(&editor, "assert(rift.win():scroll() == 6)");

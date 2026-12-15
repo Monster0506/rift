@@ -39,6 +39,20 @@ pub(crate) struct Viewport {
     /// `top_line`/`top_visual_row` hold the row shown in this frame.
     line_tween: Option<crate::motion::Tween>,
     visual_tween: Option<crate::motion::Tween>,
+    /// A scroll position set by a plugin, held until the cursor moves.
+    pin: Option<Pin>,
+    /// Length in ms of the next scroll animation, replacing the setting once.
+    next_duration: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Pin {
+    /// The position to show; `top_line` holds the animated row between frames.
+    scroll: ScrollPosition,
+    /// Line and visual row shown before the pin, so the move animates from them.
+    from: Option<(usize, usize)>,
+    /// Where the cursor was on the first frame of the pin.
+    cursor: Option<(usize, usize)>,
 }
 
 /// Jumps up to this many rows apply at once: animating a one-line scroll
@@ -61,9 +75,44 @@ impl Viewport {
             sub_line_offset: 0.0,
             line_tween: None,
             visual_tween: None,
+            pin: None,
+            next_duration: None,
         }
     }
 
+    /// Show `scroll` until the cursor moves, instead of following the cursor.
+    /// The move animates over `duration` ms, or the scroll setting when `None`.
+    #[cfg(feature = "plugins")]
+    pub(crate) fn pin_scroll(&mut self, scroll: ScrollPosition, duration: Option<u64>) {
+        let from = self
+            .pin
+            .and_then(|pin| pin.from)
+            .unwrap_or((self.top_line, self.top_visual_row));
+        self.top_line = scroll.top_line;
+        self.top_visual_row = scroll.top_visual_row;
+        self.left_col = scroll.left_col;
+        self.pin = Some(Pin {
+            scroll,
+            from: Some(from),
+            cursor: None,
+        });
+        self.next_duration = duration;
+    }
+
+    /// Keep a pinned scroll while the cursor stays where the pin found it.
+    /// `Some` holds the pin: its target, and the rows shown before it on its
+    /// first frame.
+    fn hold_pin(
+        &mut self,
+        cursor: (usize, usize),
+    ) -> Option<(ScrollPosition, Option<(usize, usize)>)> {
+        let pin = self.pin.as_mut()?;
+        if *pin.cursor.get_or_insert(cursor) != cursor {
+            self.pin = None;
+            return None;
+        }
+        Some((pin.scroll, pin.from.take()))
+    }
 
     /// Turn the scroll target set by [`Self::update`]/[`Self::update_visual`]
     /// into the row shown this frame. `first` is their return value: a full
@@ -74,7 +123,13 @@ impl Viewport {
         settings: &crate::motion::MotionSettings,
         first: bool,
     ) {
-        let ms = settings.scroll_duration;
+        // A requested duration also animates the short scrolls that would snap.
+        let (ms, min_rows) = self
+            .next_duration
+            .take()
+            .map_or((settings.scroll_duration, SMOOTH_SCROLL_MIN_ROWS), |ms| {
+                (ms, 1)
+            });
         let duration = std::time::Duration::from_millis(ms);
         let animate = !first && frame.enabled && !duration.is_zero();
         // A retarget starts from the row in motion, not the rounded one.
@@ -90,7 +145,7 @@ impl Viewport {
             self.top_line,
             animate,
             frame,
-            (duration, SMOOTH_SCROLL_MIN_ROWS),
+            (duration, min_rows),
         );
         self.top_visual_row = Self::step_tween(
             &mut self.visual_tween,
@@ -99,7 +154,7 @@ impl Viewport {
             self.top_visual_row,
             animate,
             frame,
-            (duration, SMOOTH_SCROLL_MIN_ROWS),
+            (duration, min_rows),
         );
     }
 
@@ -149,6 +204,14 @@ impl Viewport {
         self.prev_top_visual_row = self.top_visual_row;
         let was_first = self.first_update;
         self.first_update = false;
+        if let Some((scroll, from)) = self.hold_pin((cursor_line, cursor_col)) {
+            if let Some((line, _)) = from {
+                self.prev_top_line = line;
+            }
+            self.top_line = scroll.top_line;
+            self.left_col = scroll.left_col;
+            return was_first;
+        }
 
         // --- Vertical: keep cursor centered ---
         let content_rows = self.visible_rows.saturating_sub(1);
@@ -175,7 +238,7 @@ impl Viewport {
     pub(crate) fn update_visual(
         &mut self,
         cursor_visual_row: usize,
-        _cursor_visual_col: usize,
+        cursor_visual_col: usize,
         total_visual_rows: usize,
         _gutter_width: usize,
     ) -> bool {
@@ -184,6 +247,15 @@ impl Viewport {
         self.prev_top_line = self.top_line;
         let was_first = self.first_update;
         self.first_update = false;
+        if let Some((scroll, from)) = self.hold_pin((cursor_visual_row, cursor_visual_col)) {
+            if let Some((_, visual)) = from {
+                self.prev_top_visual_row = visual;
+            }
+            self.top_visual_row = scroll.top_visual_row;
+            self.left_col = 0;
+            self.prev_left_col = 0;
+            return was_first;
+        }
 
         let content_rows = self.visible_rows.saturating_sub(1);
         let half = content_rows / 2;
@@ -248,6 +320,7 @@ impl Viewport {
     }
 
     pub(crate) const fn set_scroll_position(&mut self, scroll: ScrollPosition) {
+        self.pin = None;
         self.top_line = scroll.top_line;
         self.top_visual_row = scroll.top_visual_row;
         self.left_col = scroll.left_col;

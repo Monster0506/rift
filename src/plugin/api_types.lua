@@ -295,9 +295,11 @@ function Win:set_cursor(pos) end
 ---@return integer top
 ---@return integer left
 function Win:scroll() end
+---Shows `top` until the cursor moves, then the window follows the cursor again.
 ---@param top integer
 ---@param left integer
-function Win:set_scroll(top, left) end
+---@param motion? MotionOpts replaces `appearance.scroll_duration` for this scroll
+function Win:set_scroll(top, left, motion) end
 ---@return integer first
 ---@return integer last
 function Win:visible_range() end

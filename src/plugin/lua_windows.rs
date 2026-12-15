@@ -79,9 +79,21 @@ impl mlua::UserData for WinHandle {
             let (top, _) = visible_range(lua, this.id)?;
             Ok((top, lua_int(entry.left)))
         });
-        methods.add_method("set_scroll", |lua, this, (top, left): (i64, i64)| {
-            set_scroll(lua, this.id, top, left)
-        });
+        methods.add_method(
+            "set_scroll",
+            |lua,
+             this,
+             (top, left, motion, extra): (
+                i64,
+                i64,
+                Option<LuaTable>,
+                mlua::Variadic<LuaValue>,
+            )| {
+                no_extra_args(&extra)?;
+                let duration = motion.as_ref().map(motion_duration).transpose()?.flatten();
+                set_scroll(lua, this.id, top, left, duration)
+            },
+        );
         methods.add_method("visible_range", |lua, this, ()| visible_range(lua, this.id));
         methods.add_method("screen_pos", |lua, this, pos: LuaTable| {
             screen_pos(lua, this.id, &pos)
@@ -383,7 +395,7 @@ fn center(lua: &Lua, id: u64, row: Option<i64>) -> LuaResult<()> {
         let max_top = total.saturating_sub(content_rows);
         row0.saturating_sub(content_rows / 2).min(max_top)
     };
-    set_scroll(lua, id, lua_int(top) + 1, lua_int(entry.left))
+    set_scroll(lua, id, lua_int(top) + 1, lua_int(entry.left), None)
 }
 
 fn parse_direction(name: &str) -> LuaResult<crate::split::navigation::Direction> {
@@ -568,7 +580,7 @@ fn info(lua: &Lua, id: u64) -> LuaResult<LuaTable> {
     Ok(t)
 }
 
-fn set_scroll(lua: &Lua, id: u64, top: i64, left: i64) -> LuaResult<()> {
+fn set_scroll(lua: &Lua, id: u64, top: i64, left: i64, duration: Option<u64>) -> LuaResult<()> {
     let entry = open(lua, id)?;
     let shared = state_rc(lua)?;
     let mut state = shared.borrow_mut();
@@ -601,6 +613,7 @@ fn set_scroll(lua: &Lua, id: u64, top: i64, left: i64) -> LuaResult<()> {
         top,
         top_visual,
         left,
+        duration,
     });
     Ok(())
 }
