@@ -7,7 +7,7 @@ use crate::history::UndoTree;
 use crate::job_manager::jobs::file_operations::FileSaveJob;
 #[cfg(feature = "plugins")]
 use crate::plugin::events::SaveHold;
-use crate::time::Instant;
+use crate::time::{Instant, FRAME_INTERVAL};
 #[cfg(feature = "plugins")]
 use std::collections::HashSet;
 use std::collections::{HashMap, VecDeque};
@@ -21,7 +21,6 @@ pub(super) const SEARCH_REFRESH_DEBOUNCE: Duration = Duration::from_millis(40);
 pub(super) const GIT_GUTTER_DEBOUNCE: Duration = Duration::from_millis(400);
 
 pub(super) const KEY_SEQUENCE_TIMEOUT: Duration = Duration::from_secs(1);
-pub(super) const FRAME_INTERVAL: Duration = Duration::from_nanos(16_666_667);
 
 #[derive(Default, PartialEq, Eq)]
 pub(super) enum FrameRequest {

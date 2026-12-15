@@ -1,11 +1,12 @@
 use super::*;
-use crate::editor::scheduler::{FRAME_INTERVAL, KEY_SEQUENCE_TIMEOUT};
+use crate::editor::scheduler::KEY_SEQUENCE_TIMEOUT;
 #[cfg(feature = "terminal_emulation")]
 use crate::job_manager::{AsyncOpDomain, CancellationSignal, Job, JobMessage};
 use crate::test_utils::MockTerminal;
-use std::collections::VecDeque;
+use crate::time::FRAME_INTERVAL;
 #[cfg(feature = "terminal_emulation")]
 use std::sync::mpsc::{self, Sender};
+use std::collections::VecDeque;
 use std::time::Duration;
 
 struct FrameTerminal {
