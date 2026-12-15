@@ -149,6 +149,8 @@ impl<T: TerminalBackend> Editor<T> {
             #[cfg(feature = "plugins")]
             plugin_undo_groups: Vec::new(),
             git_gutters: std::collections::HashMap::new(),
+            split_motion: crate::split::layout::SplitMotion::default(),
+            split_frame: None,
             git_status_refresh_jobs: std::collections::HashMap::new(),
             search_highlights_synced: None,
             startup_first_paint: None,

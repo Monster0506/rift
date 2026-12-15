@@ -48,6 +48,8 @@ mod plugin_lsp_tests;
 #[cfg(feature = "plugins")]
 mod plugin_map_options_tests;
 #[cfg(feature = "plugins")]
+mod plugin_motion_tests;
+#[cfg(feature = "plugins")]
 mod plugin_search_tests;
 #[cfg(feature = "plugins")]
 mod plugin_settings_tests;

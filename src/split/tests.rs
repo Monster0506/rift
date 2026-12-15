@@ -2,6 +2,151 @@ use super::{cells_to_f64, SplitDirection, SplitTree};
 use crate::split::layout::WindowLayout;
 use crate::split::navigation::Direction;
 
+mod motion {
+    use crate::motion::{Frame, InputPace, MotionSettings};
+    use crate::split::layout::{node_layouts, SplitMotion};
+    use crate::split::tree::{SplitDirection, SplitNode};
+    use crate::split::window::WindowId;
+    use std::time::Duration;
+
+    const MS: Duration = Duration::from_millis(100);
+
+    fn settings() -> MotionSettings {
+        MotionSettings {
+            split_duration: 100,
+            window_duration: 100,
+            ..MotionSettings::default()
+        }
+    }
+
+    fn frame(now: crate::time::Instant) -> Frame {
+        Frame::new(now, &InputPace::default())
+    }
+
+    fn leaf(id: u64) -> SplitNode {
+        SplitNode::Leaf(WindowId::new(id))
+    }
+
+    fn vsplit(ratio: f64, first: SplitNode, second: SplitNode) -> SplitNode {
+        SplitNode::Split {
+            direction: SplitDirection::Vertical,
+            ratio,
+            first: Box::new(first),
+            second: Box::new(second),
+        }
+    }
+
+    fn widths(root: &SplitNode) -> Vec<(u64, usize)> {
+        node_layouts(root, 24, 101)
+            .into_iter()
+            .map(|l| (l.window_id.get(), l.cols))
+            .collect()
+    }
+
+    #[test]
+    fn resizing_moves_the_divider_over_time_and_lands_exactly() {
+        let now = crate::time::Instant::now();
+        let mut motion = SplitMotion::default();
+        let before = vsplit(0.5, leaf(1), leaf(2));
+        assert!(motion
+            .frame_root(&before, &frame(now), &settings())
+            .is_none());
+
+        let after = vsplit(0.8, leaf(1), leaf(2));
+        let first = frame(now);
+        let shown = motion.frame_root(&after, &first, &settings()).unwrap();
+        let (_, width) = widths(&shown)[0];
+        assert!(
+            width > 50 && width < 80,
+            "input frame moves part way: {width}"
+        );
+        assert!(first.wake().is_some());
+
+        let done = frame(now + MS);
+        assert!(motion.frame_root(&after, &done, &settings()).is_none());
+        assert_eq!(done.wake(), None);
+    }
+
+    #[test]
+    fn an_opened_window_grows_from_the_edge() {
+        let now = crate::time::Instant::now();
+        let mut motion = SplitMotion::default();
+        let before = vsplit(0.5, leaf(1), leaf(2));
+        motion.frame_root(&before, &frame(now), &settings());
+
+        let after = vsplit(0.5, vsplit(0.5, leaf(1), leaf(3)), leaf(2));
+        let shown = motion.frame_root(&after, &frame(now), &settings()).unwrap();
+        let shown_widths = widths(&shown);
+        let final_widths = widths(&after);
+        assert_eq!(shown_widths.len(), 3);
+        let grown = |w: &[(u64, usize)]| w.iter().find(|(id, _)| *id == 3).unwrap().1;
+        assert!(grown(&shown_widths) < grown(&final_widths));
+        assert_eq!(
+            shown_widths.last(),
+            final_widths.last(),
+            "untouched window stays put"
+        );
+    }
+
+    #[test]
+    fn a_closed_window_shrinks_away_then_disappears() {
+        let now = crate::time::Instant::now();
+        let mut motion = SplitMotion::default();
+        let before = vsplit(0.5, vsplit(0.5, leaf(1), leaf(3)), leaf(2));
+        motion.frame_root(&before, &frame(now), &settings());
+
+        let after = vsplit(0.5, leaf(1), leaf(2));
+        let shown = motion.frame_root(&after, &frame(now), &settings()).unwrap();
+        assert!(
+            widths(&shown).iter().any(|(id, _)| *id == 3),
+            "the closing area still shows"
+        );
+        assert!(motion
+            .frame_root(&after, &frame(now + MS), &settings())
+            .is_none());
+    }
+
+    #[test]
+    fn unrelated_layouts_and_disabled_motion_snap() {
+        let now = crate::time::Instant::now();
+        let mut motion = SplitMotion::default();
+        motion.frame_root(&vsplit(0.5, leaf(1), leaf(2)), &frame(now), &settings());
+        let rotated = SplitNode::Split {
+            direction: SplitDirection::Horizontal,
+            ratio: 0.5,
+            first: Box::new(leaf(4)),
+            second: Box::new(leaf(5)),
+        };
+        assert!(motion
+            .frame_root(&rotated, &frame(now), &settings())
+            .is_none());
+
+        let mut pace = InputPace::default();
+        pace.note(now);
+        pace.note(now);
+        let off = Frame::new(now, &pace);
+        assert!(motion
+            .frame_root(&vsplit(0.2, leaf(4), leaf(5)), &off, &settings())
+            .is_none());
+    }
+
+    #[test]
+    fn closing_down_to_one_window_shrinks_the_closed_one_away() {
+        let now = crate::time::Instant::now();
+        let mut motion = SplitMotion::default();
+        motion.frame_root(&vsplit(0.5, leaf(1), leaf(2)), &frame(now), &settings());
+        let shown = motion
+            .frame_root(&leaf(1), &frame(now), &settings())
+            .expect("the close animates");
+        let widths = widths(&shown);
+        assert_eq!(widths.len(), 2, "the closing area still shows");
+        assert!(widths[0].1 > 50, "the kept window grows: {widths:?}");
+        assert!(motion
+            .frame_root(&leaf(1), &frame(now + MS), &settings())
+            .is_none());
+    }
+}
+
 // --- Tree construction & manipulation ---
 
 #[test]

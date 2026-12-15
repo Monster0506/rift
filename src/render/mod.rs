@@ -1403,7 +1403,7 @@ fn render_notifications_to_paint_frame(
 
 pub(crate) fn render_dividers(
     layer: &mut Layer,
-    tree: &crate::split::tree::SplitTree,
+    root: &crate::split::tree::SplitNode,
     total_rows: usize,
     total_cols: usize,
     fg: Option<Color>,
@@ -1415,7 +1415,7 @@ pub(crate) fn render_dividers(
         rows: total_rows,
         cols: total_cols,
     };
-    render_node_dividers(layer, tree.root(), area, fg, bg);
+    render_node_dividers(layer, root, area, fg, bg);
 }
 
 /// Screen rectangle occupied by a split node.

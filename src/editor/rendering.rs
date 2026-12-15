@@ -314,11 +314,23 @@ impl<T: TerminalBackend> Editor<T> {
         #[cfg(feature = "perf_instrumentation")]
         let _frame_guard = crate::perf::begin_frame();
 
+        let was_animating = self.split_frame.is_some();
+        self.split_frame = self.split_motion.frame_root(
+            self.split_tree.root(),
+            &self.render_system.motion,
+            &self.state.settings.motion,
+        );
+        // A window closing down to one keeps the split renderer until it is
+        // gone; the single-window renderer then repaints the whole screen.
+        let single = self.split_tree.window_count() == 1;
+        if single && was_animating && self.split_frame.is_none() {
+            self.render_system.viewport.mark_needs_full_redraw();
+        }
+        let multi_window = !single || self.split_frame.is_some();
+
         let Some((_doc_id, needs_clear, display_map, scroll_hint)) = self.update_state() else {
             return Ok(());
         };
-
-        let multi_window = self.split_tree.window_count() > 1;
         if multi_window {
             self.update_window_viewports();
         }
@@ -370,8 +382,7 @@ impl<T: TerminalBackend> Editor<T> {
                 self.render_system.image_overlay.stage(Vec::new());
                 return;
             };
-            self.split_tree
-                .compute_layout((size.rows as usize).saturating_sub(1), size.cols as usize)
+            self.frame_layouts((size.rows as usize).saturating_sub(1), size.cols as usize)
                 .into_iter()
                 .filter_map(|l| {
                     let doc_id = self.split_tree.get_window(l.window_id)?.document_id;
@@ -439,9 +450,8 @@ impl<T: TerminalBackend> Editor<T> {
                 let Ok(size) = self.term.get_size() else {
                     return 0;
                 };
-                let layouts = self
-                    .split_tree
-                    .compute_layout((size.rows as usize).saturating_sub(1), size.cols as usize);
+                let layouts =
+                    self.frame_layouts((size.rows as usize).saturating_sub(1), size.cols as usize);
                 let Some(layout) = layouts.iter().find(|l| l.window_id == focused_id) else {
                     return 0;
                 };
@@ -853,6 +863,14 @@ impl<T: TerminalBackend> Editor<T> {
         }
     }
 
+    /// Window rectangles as drawn this frame: animated while splits move.
+    fn frame_layouts(&self, rows: usize, cols: usize) -> Vec<WindowLayout> {
+        self.split_frame.as_ref().map_or_else(
+            || self.split_tree.compute_layout(rows, cols),
+            |root| crate::split::layout::node_layouts(root, rows, cols),
+        )
+    }
+
     fn update_window_viewports(&mut self) {
         crate::perf_span!(
             "update_window_viewports",
@@ -864,9 +882,7 @@ impl<T: TerminalBackend> Editor<T> {
             return;
         };
         let content_rows = (size.rows as usize).saturating_sub(1);
-        let layouts = self
-            .split_tree
-            .compute_layout(content_rows, size.cols as usize);
+        let layouts = self.frame_layouts(content_rows, size.cols as usize);
         self.update_git_blame_wrap(&layouts, soft_wrap);
         self.sync_git_blame_cursor();
 
@@ -1022,7 +1038,8 @@ impl<T: TerminalBackend> Editor<T> {
             )
         };
 
-        if let Some((new_rows, new_cols)) = terminal_resize {
+        // Resize the terminal program once, at the animation's final size.
+        if let Some((new_rows, new_cols)) = terminal_resize.filter(|_| self.split_frame.is_none()) {
             if let Some(doc) = self.document_manager.get_document_mut(doc_id) {
                 if let Some(terminal) = doc.terminal_mut() {
                     terminal.resize(new_rows, new_cols);
@@ -1184,7 +1201,9 @@ impl<T: TerminalBackend> Editor<T> {
         let total_rows = size.rows as usize;
         let total_cols = size.cols as usize;
         let content_rows = total_rows.saturating_sub(1);
-        let layouts = self.split_tree.compute_layout(content_rows, total_cols);
+        let layouts = self.frame_layouts(content_rows, total_cols);
+        // Every window moves while splits animate; repaint them all.
+        let animating = self.split_frame.is_some();
 
         let window_maps: Vec<_> = layouts
             .iter()
@@ -1222,6 +1241,7 @@ impl<T: TerminalBackend> Editor<T> {
             .map(|l| l.window_id)
             .collect();
         let window_set_changed = needs_clear
+            || animating
             || resolvable_window_ids.len() != render_system.window_paint_caches.len()
             || !resolvable_window_ids
                 .iter()
@@ -1470,6 +1490,7 @@ impl<T: TerminalBackend> Editor<T> {
             term,
             input,
             split_tree,
+            split_frame,
             ..
         } = self;
         let focused_id = split_tree.focused_window_id();
@@ -1483,7 +1504,7 @@ impl<T: TerminalBackend> Editor<T> {
             .get_layer_mut(LayerPriority::CONTENT);
         render::render_dividers(
             content_layer,
-            split_tree,
+            split_frame.as_ref().unwrap_or_else(|| split_tree.root()),
             content_rows,
             total_cols,
             divider_fg,
