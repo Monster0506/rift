@@ -509,9 +509,33 @@ impl RenderSystem {
                 .clear_cell(pr, pc);
         }
 
+        self.emit_frame(
+            term,
+            ctx.needs_clear,
+            scroll_hints,
+            (!software).then_some((cursor_row, cursor_col)),
+            software,
+        )?;
+
+        self.last_cursor_pos = Some(cursor_info);
+        term.flush()?;
+
+        self.last_render_version = self.world.current_version;
+
+        Ok(cursor_info)
+    }
+
+    fn emit_frame<T: TerminalBackend>(
+        &mut self,
+        term: &mut T,
+        needs_clear: bool,
+        scroll_hints: &[crate::layer::ScrollHint],
+        hardware_cursor: Option<(usize, usize)>,
+        software: bool,
+    ) -> Result<(), RiftError> {
         self.image_overlay.before_flush(term, &mut self.compositor);
         self.compositor
-            .render_to_terminal(term, ctx.needs_clear, scroll_hints)
+            .render_to_terminal(term, needs_clear, scroll_hints)
             .map_err(|e| {
                 RiftError::new(
                     crate::error::ErrorType::Renderer,
@@ -521,25 +545,16 @@ impl RenderSystem {
             })?;
         self.image_overlay.after_flush(term, &mut self.compositor)?;
 
-        let hardware_cursor = if software {
+        if software {
             self.last_cursor_shape = None;
-            None
         } else {
             let desired_shape = CursorShape::SteadyBar;
             if self.last_cursor_shape != Some(desired_shape) {
                 term.set_cursor_shape(desired_shape)?;
                 self.last_cursor_shape = Some(desired_shape);
             }
-            Some((cursor_row, cursor_col))
-        };
-        self.compositor.place_cursor(term, hardware_cursor)?;
-
-        self.last_cursor_pos = Some(cursor_info);
-        term.flush()?;
-
-        self.last_render_version = self.world.current_version;
-
-        Ok(cursor_info)
+        }
+        self.compositor.place_cursor(term, hardware_cursor)
     }
 
     const fn draw_context<'a>(viewport: &'a Viewport, state: &RenderState<'a>) -> DrawContext<'a> {
