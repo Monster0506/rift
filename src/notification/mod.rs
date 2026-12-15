@@ -132,7 +132,7 @@ pub(crate) struct NotificationManager {
     /// Ring buffer log of recent messages and job events, capped at
     /// `MESSAGE_LOG_CAPACITY` entries.
     message_log: VecDeque<MessageEntry>,
-    last_render_time: Option<Instant>,
+    overlay_changed: bool,
     #[cfg(feature = "plugins")]
     failures: u64,
     #[cfg(feature = "plugins")]
@@ -147,7 +147,7 @@ impl NotificationManager {
             notifications: Vec::new(),
             generation: 0,
             message_log: VecDeque::new(),
-            last_render_time: None,
+            overlay_changed: false,
             #[cfg(feature = "plugins")]
             failures: 0,
             #[cfg(feature = "plugins")]
@@ -173,6 +173,7 @@ impl NotificationManager {
         });
         self.notifications
             .push(Notification::new(kind, message, ttl));
+        self.overlay_changed = true;
         self.generation += 1;
     }
 
@@ -273,28 +274,9 @@ impl NotificationManager {
         self.notifications.iter()
     }
 
-    /// Returns true if the display needs a re-render due to time passing.
-    #[must_use]
-    pub(crate) fn tick(&self, poll_timeout: Duration) -> bool {
-        if self.notifications.is_empty() {
-            return false;
-        }
-        let now = Instant::now();
-        let last = self.last_render_time.unwrap_or(now);
-        for n in &self.notifications {
-            if let Some(ttl) = n.ttl {
-                let elapsed_now = now.saturating_duration_since(n.timestamp);
-                let remaining = ttl.saturating_sub(elapsed_now);
-                if remaining <= poll_timeout {
-                    return true;
-                }
-                let elapsed_last = last.saturating_duration_since(n.timestamp);
-                if elapsed_now.as_secs() != elapsed_last.as_secs() {
-                    return true;
-                }
-            }
-        }
-        false
+    /// Log entries can change without changing the visible notification overlay.
+    pub(crate) const fn overlay_changed(&self) -> bool {
+        self.overlay_changed
     }
 
     #[must_use]
@@ -307,7 +289,7 @@ impl NotificationManager {
 
     /// Record that a render has completed.
     pub(crate) fn mark_rendered(&mut self) {
-        self.last_render_time = Some(Instant::now());
+        self.overlay_changed = false;
     }
 
     /// Prune expired notifications
@@ -316,6 +298,7 @@ impl NotificationManager {
         let old_len = self.notifications.len();
         self.notifications.retain(|n| !n.is_expired(now));
         if self.notifications.len() != old_len {
+            self.overlay_changed = true;
             self.generation += 1;
         }
     }
@@ -323,6 +306,7 @@ impl NotificationManager {
     /// Clear the last notification
     pub(crate) fn clear_last(&mut self) {
         if self.notifications.pop().is_some() {
+            self.overlay_changed = true;
             self.generation += 1;
         }
     }
@@ -331,6 +315,7 @@ impl NotificationManager {
     pub(crate) fn clear_all(&mut self) {
         if !self.notifications.is_empty() {
             self.notifications.clear();
+            self.overlay_changed = true;
             self.generation += 1;
         }
     }

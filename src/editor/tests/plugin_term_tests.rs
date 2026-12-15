@@ -148,7 +148,10 @@ fn open_returns_a_handle_that_of_and_list_find_while_hidden() {
 #[test]
 fn lines_read_a_terminal_nobody_is_showing() {
     let mut editor = lua_editor();
-    open_in_lua(&mut editor, &say("marker-xyz"));
+    // The final output and TermExit may arrive in the same batch. Keep
+    // the shell alive until we have inspected the live buffer.
+    open_in_lua(&mut editor, &interactive_shell());
+    run_lua(&mut editor, "_G.t:send('echo marker-xyz\\r')");
     tick_until(&mut editor, "_G.dump(_G.t):find('marker-xyz', 1, true)");
     assert!(lua_holds(
         &editor,
@@ -163,6 +166,8 @@ fn lines_read_a_terminal_nobody_is_showing() {
                 and not i.alt_screen
         end)()"
     ));
+    run_lua(&mut editor, "_G.t:send('exit\\r')");
+    tick_until(&mut editor, "not _G.t:is_valid()");
 }
 
 #[test]
@@ -290,7 +295,8 @@ fn term_open_and_output_are_raised_for_a_hidden_terminal() {
              }
          end)",
     );
-    open_in_lua(&mut editor, &say("hello-events"));
+    open_in_lua(&mut editor, &interactive_shell());
+    run_lua(&mut editor, "_G.t:send('echo hello-events\\r')");
     tick_until(&mut editor, "#_G.opened == 1 and #_G.seen >= 1");
     assert!(lua_holds(
         &editor,
@@ -320,6 +326,8 @@ fn term_open_and_output_are_raised_for_a_hidden_terminal() {
         &editor,
         "#_G.seen == 1 and _G.seen[1].total == 20 and _G.seen[1].epoch == 7"
     ));
+    run_lua(&mut editor, "_G.t:send('exit\\r')");
+    tick_until(&mut editor, "not _G.t:is_valid()");
 }
 
 #[test]

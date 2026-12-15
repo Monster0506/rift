@@ -1,6 +1,4 @@
 use super::Editor;
-use crate::command::Command;
-use crate::error::RiftError;
 use crate::floating_window::popup::PopupContent;
 use crate::key::notation::format_key;
 use crate::key::{Key, KeyCode, Mods};
@@ -416,7 +414,7 @@ impl<T: TerminalBackend> Editor<T> {
         }
     }
 
-    pub(super) fn handle_plugin_ui_key(&mut self, key: Key) -> Result<bool, RiftError> {
+    pub(super) fn handle_plugin_ui_key(&mut self, key: Key) -> bool {
         self.reconcile_input_prompt();
         if self.plugin_ui.active.is_some() {
             return self.handle_prompt_key(key);
@@ -434,13 +432,12 @@ impl<T: TerminalBackend> Editor<T> {
                     .plugin_host
                     .deliver_ui_key(capture.id, capture.origin, &notation);
             });
-            self.update_state_and_render(key, Command::Noop)?;
-            return Ok(true);
+            return true;
         }
-        Ok(false)
+        false
     }
 
-    fn handle_prompt_key(&mut self, key: Key) -> Result<bool, RiftError> {
+    fn handle_prompt_key(&mut self, key: Key) -> bool {
         let step = match self
             .plugin_ui
             .active
@@ -454,13 +451,12 @@ impl<T: TerminalBackend> Editor<T> {
                     Step::Finish(PromptOutcome::Text(self.state.command_line.clone()))
                 } else if key.is(Key::TAB) {
                     self.cycle_input_completion(key == Key::SHIFT_TAB);
-                    self.update_state_and_render(key, Command::Noop)?;
-                    return Ok(true);
+                    return true;
                 } else {
                     if completion.take().is_some() {
                         self.sync_prompt_popup();
                     }
-                    return Ok(false);
+                    return false;
                 }
             }
             Some(Body::Select {
@@ -469,7 +465,7 @@ impl<T: TerminalBackend> Editor<T> {
             Some(Body::Confirm {
                 choices, selected, ..
             }) => step_confirm(key, *selected, choices),
-            None => return Ok(false),
+            None => return false,
         };
         match step {
             Step::Finish(outcome) => self.finish_active_prompt(outcome),
@@ -477,8 +473,7 @@ impl<T: TerminalBackend> Editor<T> {
             Step::Jump(index) => self.jump_prompt_selection(index),
             Step::Stay => {}
         }
-        self.update_state_and_render(key, Command::Noop)?;
-        Ok(true)
+        true
     }
 
     fn move_prompt_selection(&mut self, delta: isize) {

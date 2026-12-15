@@ -81,8 +81,6 @@ struct WindowPass {
     focused_doc_id: crate::document::DocumentId,
 }
 
-const MAX_UNRENDERED_KEYS: usize = 32;
-
 impl<T: TerminalBackend> Editor<T> {
     pub(in crate::editor) fn request_frame(&mut self) {
         if self.scheduler.frame_request == FrameRequest::None {
@@ -114,11 +112,8 @@ impl<T: TerminalBackend> Editor<T> {
         }
     }
 
-    pub(super) fn update_state_and_render(
-        &mut self,
-        keypress: crate::key::Key,
-        command: crate::command::Command,
-    ) -> Result<(), RiftError> {
+    pub(super) fn finish_key(&mut self, keypress: crate::key::Key) {
+        let command = crate::command::Command::Noop;
         self.handle_mode_management(command);
         #[cfg(feature = "plugins")]
         self.raise_cmdline_changed();
@@ -126,32 +121,7 @@ impl<T: TerminalBackend> Editor<T> {
         self.state.update_keypress(keypress);
         self.state.update_command(command);
 
-        self.unrendered_key_count += 1;
-        let more_input_queued = self
-            .term
-            .poll(std::time::Duration::from_millis(0))
-            .unwrap_or(false);
-        if more_input_queued && self.unrendered_key_count < MAX_UNRENDERED_KEYS {
-            return Ok(());
-        }
-        self.unrendered_key_count = 0;
-
-        self.update_and_render()
-    }
-
-    pub(super) fn flush_coalesced_render_if_idle(&mut self) -> Result<(), RiftError> {
-        if self.unrendered_key_count == 0 {
-            return Ok(());
-        }
-        let more_input_queued = self
-            .term
-            .poll(std::time::Duration::from_millis(0))
-            .unwrap_or(false);
-        if more_input_queued {
-            return Ok(());
-        }
-        self.unrendered_key_count = 0;
-        self.update_and_render()
+        self.request_frame();
     }
 
     fn update_state(&mut self) -> Option<FrameState> {
@@ -324,9 +294,9 @@ impl<T: TerminalBackend> Editor<T> {
         }
         let result = self.paint_frame();
         if result.is_ok() {
-            self.unrendered_key_count = 0;
             self.scheduler.last_frame_at = Some(crate::time::Instant::now());
-            self.scheduler.terminal_frame_dirty = false;
+            self.state.notifications.mark_rendered();
+            self.scheduler.background_frame_pending = false;
             for (_, window) in self.split_tree.windows() {
                 if let Some(doc) = self.document_manager.get_document_mut(window.document_id) {
                     doc.clear_terminal_scroll();

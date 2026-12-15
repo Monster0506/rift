@@ -497,12 +497,12 @@ impl<T: TerminalBackend> JobTarget for Editor<T> {
             return;
         };
         doc.handle_terminal_data(&[]);
-        if !self
+        if self
             .split_tree
-            .windows_for_document(token.doc_id())
-            .is_empty()
+            .windows()
+            .any(|(_, window)| window.document_id == token.doc_id())
         {
-            self.scheduler.terminal_frame_dirty = true;
+            self.scheduler.background_frame_pending = true;
         }
         #[cfg(feature = "plugins")]
         self.raise_term_output(token.doc_id());
@@ -606,6 +606,7 @@ impl<T: TerminalBackend> JobTarget for Editor<T> {
             }
         }
         self.update_explorer_preview();
+        self.request_frame();
         self.job_manager
             .update_job_state(&JobMessage::Finished(id, true));
     }
@@ -617,6 +618,7 @@ impl<T: TerminalBackend> JobTarget for Editor<T> {
         result: crate::job_manager::jobs::git::GitResult,
     ) {
         self.finish_git_job(id, token, result);
+        self.request_frame();
     }
 
     fn apply_git_gutter(
@@ -647,6 +649,13 @@ impl<T: TerminalBackend> JobTarget for Editor<T> {
         };
         if doc.buffer().revision() == result.revision {
             doc.set_git_gutter_signs(&result.signs);
+            if self
+                .split_tree
+                .windows()
+                .any(|(_, window)| window.document_id == doc_id)
+            {
+                self.request_frame();
+            }
         }
         self.job_manager
             .update_job_state(&JobMessage::Finished(id, true));
@@ -677,6 +686,7 @@ impl<T: TerminalBackend> JobTarget for Editor<T> {
             return;
         };
         ut_doc.populate_undotree_buffer(&res.text, res.sequences, res.highlights);
+        self.request_frame();
         self.job_manager
             .update_job_state(&JobMessage::Finished(id, true));
     }
@@ -748,6 +758,7 @@ impl<T: TerminalBackend> JobTarget for Editor<T> {
         if is_file_preview {
             self.attach_syntax_for_document(res.right_doc_id);
         }
+        self.request_frame();
 
         self.job_manager
             .update_job_state(&JobMessage::Finished(id, true));
@@ -771,6 +782,7 @@ impl<T: TerminalBackend> JobTarget for Editor<T> {
         let Some(load) = self.take_file_load(id, token, res.document_id, res.is_reload) else {
             return;
         };
+        self.request_frame();
         let undoable = res.is_reload
             && self
                 .document_manager
@@ -830,6 +842,7 @@ impl<T: TerminalBackend> JobTarget for Editor<T> {
         let Some(load) = self.take_file_load(id, token, res.document_id, res.is_reload) else {
             return;
         };
+        self.request_frame();
         #[cfg(feature = "lsp")]
         {
             // `:e` from raw bytes: the text buffer may be open with a server.
@@ -884,7 +897,13 @@ impl<T: TerminalBackend> JobTarget for Editor<T> {
             if applied {
                 #[cfg(feature = "plugins")]
                 self.raise_syntax_updated(doc_id);
-                self.request_frame();
+                if self
+                    .split_tree
+                    .windows()
+                    .any(|(_, window)| window.document_id == doc_id)
+                {
+                    self.request_frame();
+                }
             }
         }
         self.job_manager

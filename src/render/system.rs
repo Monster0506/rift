@@ -156,11 +156,6 @@ impl RenderSystem {
         }
     }
 
-    #[must_use]
-    pub(crate) const fn needs_animation_frame(&self) -> bool {
-        self.cursor_animator.is_animating()
-    }
-
     #[cfg(test)]
     #[must_use]
     pub(crate) const fn last_soft_cursor(&self) -> Option<(usize, usize)> {

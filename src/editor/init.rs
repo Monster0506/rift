@@ -152,7 +152,6 @@ impl<T: TerminalBackend> Editor<T> {
             git_status_refresh_jobs: std::collections::HashMap::new(),
             search_highlights_synced: None,
             startup_first_paint: None,
-            unrendered_key_count: 0,
             #[cfg(feature = "plugins")]
             entered_document: initial_doc_id,
             #[cfg(feature = "plugins")]

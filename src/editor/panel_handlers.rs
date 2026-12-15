@@ -276,6 +276,13 @@ impl<T: TerminalBackend> Editor<T> {
     pub(super) fn refresh_messages_buffer_if_open(&mut self) {
         if let Some(doc_id) = self.document_manager.find_messages_doc_id() {
             self.refresh_messages_buffer(doc_id);
+            if self
+                .split_tree
+                .windows()
+                .any(|(_, window)| window.document_id == doc_id)
+            {
+                self.request_frame();
+            }
         }
     }
 

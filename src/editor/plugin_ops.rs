@@ -563,6 +563,19 @@ impl<T: TerminalBackend> Editor<T> {
                     self.call_plugins(|editor| editor.plugin_host.complete_callback(id, error));
                     continue;
                 }
+                if !matches!(
+                    envelope.mutation,
+                    PluginMutation::Log { .. }
+                        | PluginMutation::Notify { .. }
+                        | PluginMutation::NotifyTimed { .. }
+                        | PluginMutation::StartJob { .. }
+                        | PluginMutation::JobInput { .. }
+                        | PluginMutation::JobCloseStdin(_)
+                        | PluginMutation::StopJob(_)
+                        | PluginMutation::Git { .. }
+                ) {
+                    self.request_frame();
+                }
                 let source = origin.and_then(|gen| self.plugin_host.text_change_source(gen));
                 let mark = self.state.notifications.failure_mark();
                 crate::document::ops::with_text_change_source(source, || {
@@ -1302,13 +1315,7 @@ impl<T: TerminalBackend> Editor<T> {
             }
             PluginMutation::FeedMappedKeys(keys) => {
                 for key in keys {
-                    if let Err(error) = self.handle_key_press(key) {
-                        self.notify(
-                            crate::notification::NotificationType::Error,
-                            error.to_string(),
-                        );
-                        break;
-                    }
+                    self.handle_key_press(key);
                 }
             }
             PluginMutation::UnmapKeyKind { kind, keys, owner } => {

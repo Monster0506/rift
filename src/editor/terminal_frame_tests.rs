@@ -91,18 +91,87 @@ fn editor() -> Editor<FrameTerminal> {
 }
 
 #[test]
+fn input_batch_yields_to_pending_work_and_flushes_the_tail() {
+    let mut editor = editor();
+    editor
+        .term
+        .events
+        .push_back(Some(InputEvent::Key(Key::char('i'))));
+    let text = "abcd".repeat(INPUT_BATCH);
+    editor
+        .term
+        .events
+        .extend(text.chars().map(|c| Some(InputEvent::Key(Key::char(c)))));
+    editor.term.events.push_back(None);
+    editor.tick().unwrap();
+    assert!(!editor.term.events.is_empty());
+    assert!(editor.term.inner.flushes > 0);
+    while !editor.term.events.is_empty() {
+        editor.tick().unwrap();
+    }
+    assert_eq!(editor.active_document().buffer().to_string(), text);
+    assert!(editor.term.inner.get_written_string().contains("abcd"));
+}
+
+#[cfg(feature = "plugins")]
+#[test]
+fn idle_timer_only_paints_visible_mutations() {
+    let mut editor = editor();
+    editor.scheduler.last_frame_at = None;
+    assert!(editor
+        .plugin_host
+        .lua_exec("rift.defer(function() _G.fired = true end)")
+        .is_none());
+    editor.tick().unwrap();
+    assert!(editor.plugin_host.lua_exec("assert(_G.fired)").is_none());
+    assert_eq!(editor.term.inner.flushes, 0);
+    assert!(editor
+        .plugin_host
+        .lua_exec("rift.defer(function() rift.notify('visible', 'info') end)")
+        .is_none());
+    editor.tick().unwrap();
+    assert!(editor.term.inner.get_written_string().contains("visible"));
+}
+
+#[test]
+fn hidden_progress_does_not_paint_but_the_messages_view_updates() {
+    let mut editor = editor();
+    editor.scheduler.last_frame_at = None;
+    editor.state.notifications.log_job_event(
+        1,
+        crate::notification::JobEventKind::Started,
+        false,
+        "background",
+    );
+    editor.tick().unwrap();
+    assert_eq!(editor.term.inner.flushes, 0);
+    editor.open_messages(true);
+    editor.update_and_render().unwrap();
+    editor.term.inner.clear();
+    editor.scheduler.last_frame_at = None;
+    editor.state.notifications.log_job_event(
+        1,
+        crate::notification::JobEventKind::Finished,
+        false,
+        "complete",
+    );
+    editor.tick().unwrap();
+    assert!(editor.term.inner.get_written_string().contains("complete"));
+}
+
+#[test]
 fn terminal_frame_delay_respects_exact_frame_boundary() {
     let mut editor = editor();
     let start = crate::time::Instant::now();
     editor.scheduler.last_frame_at = Some(start);
-    editor.scheduler.terminal_frame_dirty = true;
+    editor.scheduler.background_frame_pending = true;
 
     assert_eq!(
-        editor.scheduler.terminal_frame_delay(start),
+        editor.scheduler.background_frame_delay(start),
         Some(FRAME_INTERVAL)
     );
     assert_eq!(
-        editor.scheduler.terminal_frame_delay(
+        editor.scheduler.background_frame_delay(
             (start + FRAME_INTERVAL)
                 .checked_sub(Duration::from_nanos(1))
                 .unwrap()
@@ -112,7 +181,7 @@ fn terminal_frame_delay_respects_exact_frame_boundary() {
     assert_eq!(
         editor
             .scheduler
-            .terminal_frame_delay(start + FRAME_INTERVAL),
+            .background_frame_delay(start + FRAME_INTERVAL),
         Some(Duration::ZERO)
     );
 }
@@ -122,10 +191,10 @@ fn terminal_frame_delay_requires_an_owed_frame() {
     let mut editor = editor();
     let now = crate::time::Instant::now();
     editor.scheduler.last_frame_at = None;
-    assert_eq!(editor.scheduler.terminal_frame_delay(now), None);
-    editor.scheduler.terminal_frame_dirty = true;
+    assert_eq!(editor.scheduler.background_frame_delay(now), None);
+    editor.scheduler.background_frame_pending = true;
     assert_eq!(
-        editor.scheduler.terminal_frame_delay(now),
+        editor.scheduler.background_frame_delay(now),
         Some(Duration::ZERO)
     );
 }
@@ -133,35 +202,35 @@ fn terminal_frame_delay_requires_an_owed_frame() {
 #[test]
 fn pending_terminal_frame_waits_then_renders_without_new_messages() {
     let mut editor = editor();
-    editor.scheduler.terminal_frame_dirty = true;
+    editor.scheduler.background_frame_pending = true;
     editor.scheduler.last_frame_at = Some(crate::time::Instant::now() + Duration::from_secs(60));
     editor.tick().unwrap();
     assert_eq!(editor.term.inner.flushes, 0);
-    assert!(editor.scheduler.terminal_frame_dirty);
+    assert!(editor.scheduler.background_frame_pending);
     assert!(editor.term.polls[0] <= FRAME_INTERVAL);
 
     editor.scheduler.last_frame_at = crate::time::Instant::now().checked_sub(FRAME_INTERVAL);
     editor.tick().unwrap();
     assert_eq!(editor.term.inner.flushes, 1);
-    assert!(!editor.scheduler.terminal_frame_dirty);
+    assert!(!editor.scheduler.background_frame_pending);
 
     // A new output notification immediately after the frame must wait again.
-    editor.scheduler.terminal_frame_dirty = true;
+    editor.scheduler.background_frame_pending = true;
     editor.scheduler.last_frame_at = Some(crate::time::Instant::now() + Duration::from_secs(60));
     editor.tick().unwrap();
     assert_eq!(editor.term.inner.flushes, 1);
-    assert!(editor.scheduler.terminal_frame_dirty);
+    assert!(editor.scheduler.background_frame_pending);
 }
 
 #[test]
 fn filtered_input_does_not_strand_a_due_terminal_frame() {
     let mut editor = editor();
     editor.term.events.push_back(None);
-    editor.scheduler.terminal_frame_dirty = true;
+    editor.scheduler.background_frame_pending = true;
     editor.scheduler.last_frame_at = crate::time::Instant::now().checked_sub(FRAME_INTERVAL);
     editor.tick().unwrap();
     assert_eq!(editor.term.inner.flushes, 1);
-    assert!(!editor.scheduler.terminal_frame_dirty);
+    assert!(!editor.scheduler.background_frame_pending);
 }
 
 #[test]
@@ -171,12 +240,12 @@ fn consumed_count_key_does_not_strand_a_due_terminal_frame() {
         .term
         .events
         .extend([Some(InputEvent::Key(Key::char('2'))), None]);
-    editor.scheduler.terminal_frame_dirty = true;
+    editor.scheduler.background_frame_pending = true;
     editor.scheduler.last_frame_at = crate::time::Instant::now().checked_sub(FRAME_INTERVAL);
     editor.tick().unwrap();
     assert_eq!(editor.input.count, 2);
     assert_eq!(editor.term.inner.flushes, 1);
-    assert!(!editor.scheduler.terminal_frame_dirty);
+    assert!(!editor.scheduler.background_frame_pending);
 }
 
 #[test]
@@ -186,12 +255,12 @@ fn key_render_does_not_wait_for_terminal_frame_deadline() {
         .term
         .events
         .push_back(Some(InputEvent::Key(Key::char('i'))));
-    editor.scheduler.terminal_frame_dirty = true;
+    editor.scheduler.background_frame_pending = true;
     editor.scheduler.last_frame_at = Some(crate::time::Instant::now() + Duration::from_secs(60));
     editor.tick().unwrap();
     assert_eq!(editor.current_mode, Mode::Insert);
     assert_eq!(editor.term.inner.flushes, 1);
-    assert!(!editor.scheduler.terminal_frame_dirty);
+    assert!(!editor.scheduler.background_frame_pending);
 }
 
 #[test]
@@ -220,7 +289,7 @@ fn annotation_actions_do_not_paint_before_the_key_burst_finishes() {
         .term
         .events
         .extend([Some(InputEvent::Key(Key::char('Q'))), None]);
-    editor.scheduler.terminal_frame_dirty = true;
+    editor.scheduler.background_frame_pending = true;
     editor.scheduler.last_frame_at = Some(crate::time::Instant::now() + Duration::from_secs(60));
 
     editor.tick().unwrap();
@@ -231,13 +300,9 @@ fn annotation_actions_do_not_paint_before_the_key_burst_finishes() {
         .get(id)
         .and_then(|annotation| annotation.payload.get("checked").and_then(Value::as_bool));
     assert_eq!(checked, Some(true));
-    assert_eq!(editor.term.inner.flushes, 0);
-    assert!(editor.scheduler.terminal_frame_dirty);
-
-    editor.tick().unwrap();
 
     assert_eq!(editor.term.inner.flushes, 1);
-    assert!(!editor.scheduler.terminal_frame_dirty);
+    assert!(!editor.scheduler.background_frame_pending);
 }
 
 #[test]
@@ -351,13 +416,13 @@ fn terminal_output_batch_drains_past_ten_without_bypassing_frame_deadline() {
     editor.tick().unwrap();
 
     assert!(editor.job_manager.receiver().try_recv().is_err());
-    assert!(editor.scheduler.terminal_frame_dirty);
+    assert!(editor.scheduler.background_frame_pending);
     assert_eq!(editor.term.inner.flushes, 0);
 
     editor.scheduler.last_frame_at = crate::time::Instant::now().checked_sub(FRAME_INTERVAL);
     editor.tick().unwrap();
     assert_eq!(editor.term.inner.flushes, 1);
-    assert!(!editor.scheduler.terminal_frame_dirty);
+    assert!(!editor.scheduler.background_frame_pending);
 }
 
 #[cfg(feature = "terminal_emulation")]
@@ -380,7 +445,7 @@ fn hidden_terminal_output_does_not_schedule_a_frame() {
         Box::new(crate::job_manager::jobs::terminal_job::TerminalOutput),
     ));
 
-    assert!(!editor.scheduler.terminal_frame_dirty);
+    assert!(!editor.scheduler.background_frame_pending);
     assert_eq!(editor.term.inner.flushes, 0);
 }
 
@@ -488,6 +553,8 @@ fn poll_timeout_shrinks_to_the_next_notification_expiry() {
     #[cfg(feature = "plugins")]
     editor.plugin_host.set_cursor_hold_delay_ms(60_000);
     editor.notify(crate::notification::NotificationType::Success, "saved");
+    editor.update_and_render().unwrap();
+    editor.last_notification_generation = editor.state.notifications.generation;
 
     editor.tick().unwrap();
 

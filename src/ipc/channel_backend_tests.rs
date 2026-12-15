@@ -101,6 +101,45 @@ fn editor_receives_all_keys_typed_over_channel() {
 }
 
 #[test]
+fn background_job_wakes_an_idle_editor_without_keyboard_input() {
+    use crate::job_manager::{CancellationSignal, Job, JobMessage};
+
+    #[derive(Debug)]
+    struct WaitForRelease(Receiver<()>);
+
+    impl Job for WaitForRelease {
+        fn run(self: Box<Self>, id: usize, sender: Sender<JobMessage>, _: CancellationSignal) {
+            self.0.recv().unwrap();
+            sender
+                .send(JobMessage::Error(id, "background failure".into()))
+                .unwrap();
+        }
+    }
+
+    let (backend, input, output, _detach) = make_backend(24, 80);
+    let mut editor = crate::editor::Editor::with_file(backend, None).unwrap();
+    let (release, gate) = bounded(1);
+    editor.job_manager.spawn(WaitForRelease(gate));
+
+    let (done, received) = bounded(1);
+    let sender = std::thread::spawn(move || {
+        release.send(()).unwrap();
+        // A lost wakeup must fail the test rather than hang the test process.
+        if received.recv_timeout(Duration::from_secs(3)).is_err() {
+            drop(input);
+        }
+    });
+    while !output
+        .try_iter()
+        .any(|bytes| String::from_utf8_lossy(&bytes).contains("background failure"))
+    {
+        editor.tick().unwrap();
+    }
+    done.send(()).unwrap();
+    sender.join().unwrap();
+}
+
+#[test]
 fn write_and_flush_sends_frame() {
     let (mut backend, _, output_rx, _) = make_backend(24, 80);
     backend.write(b"hello").unwrap();

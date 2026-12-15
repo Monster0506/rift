@@ -37,7 +37,6 @@ impl<T: TerminalBackend> Editor<T> {
         matches!(self.exit_state, ExitState::Exit)
     }
 
-    #[cfg(feature = "plugins")]
     pub(in crate::editor) const fn exit_requested(&self) -> bool {
         !matches!(self.exit_state, ExitState::Running)
     }

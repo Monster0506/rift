@@ -230,7 +230,6 @@ pub struct Editor<T: TerminalBackend> {
     git_status_refresh_jobs: std::collections::HashMap<crate::document::DocumentId, usize>,
     search_highlights_synced: Option<(crate::document::DocumentId, u64, String)>,
     startup_first_paint: Option<crate::time::Instant>,
-    unrendered_key_count: usize,
     #[cfg(feature = "plugins")]
     entered_document: DocumentId,
     #[cfg(feature = "plugins")]

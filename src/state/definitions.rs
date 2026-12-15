@@ -906,7 +906,7 @@ const SETTINGS: &[SettingDescriptor<UserSettings>] = &[
     SettingDescriptor {
         name: "editor.poll_rate",
         aliases: &[],
-        description: "Set the polling rate (ms)",
+        description: "Maximum input wait for backends without event queues (ms)",
         ty: SettingType::Integer {
             min: Some(1),
             max: Some(10000),

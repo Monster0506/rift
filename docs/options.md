@@ -47,7 +47,7 @@ A color is a name (`red`, `darkgrey`, `grey`, …), `#rrggbb` or `#rgb`, `rgb(r,
 | `clipboard.size` |  | integer, 1–1000 | `10` | Maximum number of entries in the clipboard ring |
 | `plugins.cursor_hold_delay` |  | integer, 1–60000 | `400` | Idle time in milliseconds before the CursorHold event fires |
 | `plugins.hold_timeout_ms` |  | integer, 0–60000 | `3000` | Maximum time in milliseconds to wait for a save held by a plugin |
-| `editor.poll_rate` |  | integer, 1–10000 | `16` | Set the polling rate (ms) |
+| `editor.poll_rate` |  | integer, 1–10000 | `16` | Maximum input wait for backends without event queues (ms) |
 | `editor.soft_wrap` | `softwrap` | boolean | `true` | Soft-wrap documents that do not set their own wrap column |
 | `editor.wrap_width` |  | integer | `0` | Soft-wrap column for documents that do not set their own (0 = window width) |
 | `split.equalize_proportional` | `eqprop` | boolean | `false` | When on, ^w= distributes space proportionally to leaf count; when off, each split gets 50/50 |

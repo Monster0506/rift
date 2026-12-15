@@ -6,13 +6,18 @@ use crate::error::{ErrorType, RiftError};
 use crate::key::{InputEvent, Key};
 use crate::mode::Mode;
 use crate::term::TerminalBackend;
+use crate::time::Instant;
+use std::time::Duration;
+
+const INPUT_BATCH: usize = 32;
+const BATCH_BUDGET: Duration = Duration::from_millis(2);
 
 impl<T: TerminalBackend> Editor<T> {
     /// # Errors
     ///
     /// Returns an error if the initial render or a tick fails.
     pub fn run(&mut self) -> Result<(), RiftError> {
-        // Initial render
+        self.term.start_input()?;
         self.update_and_render()?;
 
         // Main event loop
@@ -46,93 +51,151 @@ impl<T: TerminalBackend> Editor<T> {
         }
 
         self.drain_syntax_sync();
-        self.drain_job_messages();
-        self.replay_deferred_keys()?;
-        self.drain_syntax_sync();
         self.poll_pending_syntax_reparse();
         self.poll_git_gutter_diff();
+        let ready = self.wait_for_work()?;
+        self.flush_pending_keys_on_timeout();
+        self.process_input(ready)?;
 
-        // Poll LSP messages, after pushing every unsent edit so the server
-        // answers against the buffer the user actually sees.
-        #[cfg(feature = "lsp")]
-        {
-            self.poll_lsp();
+        // Input never waits for a background frame slot or a plugin timer.
+        if self.immediate_frame() {
+            self.update_and_render()?;
         }
+        if !self.exit_requested() {
+            self.process_background()?;
+        }
+        self.detach_if_quitting();
 
-        let current_gen = self.state.notifications.generation;
-        let notif_changed = current_gen != self.last_notification_generation;
-        if notif_changed {
-            self.refresh_messages_buffer_if_open();
-        }
+        Ok(())
+    }
 
-        // Poll for input
-        let now = crate::time::Instant::now();
-        let mut timeout = std::time::Duration::from_millis(self.state.settings.poll_timeout_ms());
-        if let Some(deadline) = self.next_deadline(now) {
-            timeout = timeout.min(deadline.saturating_duration_since(now));
-        }
-        if self.scheduler.frame_request != FrameRequest::None || self.unrendered_key_count != 0 {
-            timeout = std::time::Duration::ZERO;
-        }
+    fn immediate_frame(&self) -> bool {
+        self.scheduler.frame_request != FrameRequest::None
+            || (!self.scheduler.background_frame_pending && self.visible_buffer_replaced())
+    }
+
+    fn wait_for_work(&mut self) -> Result<bool, RiftError> {
+        let now = Instant::now();
+        let immediate = self.immediate_frame()
+            || (!self.scheduler.deferred_keys.is_empty() && !self.is_git_status_refreshing())
+            || self.state.notifications.generation != self.last_notification_generation
+            || self.exit_requested();
         #[cfg(feature = "plugins")]
-        if !self.frame_events.is_empty() {
-            timeout = std::time::Duration::ZERO;
+        let immediate = immediate
+            || (!self.frame_events.is_empty() && !self.scheduler.background_frame_pending);
+        #[cfg(feature = "lsp")]
+        let immediate = immediate || self.lsp_manager.has_pending_logs();
+
+        let timeout = if immediate {
+            Some(Duration::ZERO)
+        } else {
+            self.next_deadline(now)
+                .map(|deadline| deadline.saturating_duration_since(now))
+        };
+        if timeout == Some(Duration::ZERO) || !self.job_manager.receiver().is_empty() {
+            return self.term.poll(Duration::ZERO);
         }
-        let input_ready = self.term.poll(timeout).map_err(|e| {
+        let mut wait = crossbeam_channel::Select::new();
+        let duration = if self.term.register_input(&mut wait) {
+            wait.recv(self.job_manager.receiver());
+            #[cfg(feature = "lsp")]
+            self.lsp_manager.register_wait(&mut wait);
+            // Readiness is only a hint. Keep payloads in their source queues so
+            // batch limits cannot lose a wakeup or reorder a stream.
+            if let Some(timeout) = timeout {
+                if wait.try_ready().is_err() {
+                    let _ = wait.ready_timeout(timeout.saturating_sub(now.elapsed()));
+                }
+            } else {
+                wait.ready();
+            }
+            Duration::ZERO
+        } else {
+            let limit = Duration::from_millis(self.state.settings.poll_timeout_ms());
+            timeout.map_or(limit, |delay| delay.min(limit))
+        };
+        drop(wait);
+        self.term.poll(duration).map_err(|e| {
             RiftError::new(
                 ErrorType::Internal,
                 crate::constants::errors::POLL_FAILED,
                 e.to_string(),
             )
-        })?;
+        })
+    }
 
-        // Output can arrive while polling; apply it before either kind of frame.
+    fn process_input(&mut self, mut ready: bool) -> Result<(), RiftError> {
+        let start = Instant::now();
+        for index in 0..INPUT_BATCH {
+            if self.exit_requested() || (index != 0 && start.elapsed() >= BATCH_BUDGET) {
+                break;
+            }
+            if self.input.keys.is_empty() {
+                self.scheduler.key_sequence_started_at = None;
+            }
+            if !self.scheduler.deferred_keys.is_empty() && !self.is_git_status_refreshing() {
+                if let Some(key) = self.scheduler.deferred_keys.pop_front() {
+                    self.handle_key_press(key);
+                }
+                continue;
+            }
+            if !ready && (index == 0 || !self.term.poll(Duration::ZERO)?) {
+                break;
+            }
+            ready = false;
+            if let Some(event) = self.term.read_event()? {
+                self.handle_input_event(event);
+            }
+        }
+        Ok(())
+    }
+
+    fn process_background(&mut self) -> Result<(), RiftError> {
         self.drain_job_messages();
+        #[cfg(feature = "lsp")]
+        self.poll_lsp();
         #[cfg(feature = "plugins")]
-        let timers_fired = {
-            let now = crate::time::Instant::now();
-            let resumed = self.expire_held_saves(now);
-            self.fire_due_plugin_timers(now) || resumed
-        };
-        if input_ready {
-            self.handle_input_event()?;
-        } else {
-            self.flush_pending_keys_on_timeout();
+        {
+            let now = Instant::now();
+            self.expire_held_saves(now);
+            self.fire_due_plugin_timers(now);
         }
 
-        let now = crate::time::Instant::now();
-        let idle_frame = !input_ready
-            && (notif_changed
-                || self.state.notifications.tick(timeout)
-                || self.render_system.needs_animation_frame());
+        let now = Instant::now();
         #[cfg(feature = "plugins")]
-        let idle_frame =
-            idle_frame || (!input_ready && (timers_fired || !self.frame_events.is_empty()));
-        let action_frame = if self.unrendered_key_count == 0 {
-            self.scheduler.frame_request == FrameRequest::Paint || self.visible_buffer_replaced()
-        } else {
-            !input_ready
-        };
+        let plugin_frame = false;
+        #[cfg(not(feature = "plugins"))]
+        let plugin_frame = false;
+        if self.state.notifications.generation != self.last_notification_generation {
+            self.last_notification_generation = self.state.notifications.generation;
+            self.refresh_messages_buffer_if_open();
+        }
+        #[cfg(feature = "plugins")]
+        if !self.frame_events.is_empty() && !self.scheduler.background_frame_pending {
+            self.dispatch_frame_events();
+        }
+        if self.state.notifications.overlay_changed() || self.visible_buffer_replaced() {
+            self.scheduler.background_frame_pending = true;
+        }
+        if self.scheduler.frame_request == FrameRequest::Paint {
+            self.scheduler.background_frame_pending = true;
+            self.scheduler.frame_request = FrameRequest::None;
+        }
         if self.scheduler.frame_request == FrameRequest::Full
-            || action_frame
-            || idle_frame
+            || self.scheduler.background_frame_delay(now) == Some(Duration::ZERO)
+            || self.scheduler.search_refresh.is_some_and(|at| at <= now)
             || self
-                .scheduler
-                .search_refresh
-                .is_some_and(|deadline| deadline <= now)
-            || self.scheduler.terminal_frame_delay(now) == Some(std::time::Duration::ZERO)
+                .state
+                .notifications
+                .next_expiry()
+                .is_some_and(|at| at <= now)
+            || plugin_frame
         {
             self.update_and_render()?;
-            self.state.notifications.mark_rendered();
         }
-
-        if notif_changed {
-            self.last_notification_generation = current_gen;
-        }
-
-        self.detach_if_quitting();
-
         Ok(())
+
+
     }
 
     fn next_deadline(&self, now: crate::time::Instant) -> Option<crate::time::Instant> {
@@ -144,6 +207,8 @@ impl<T: TerminalBackend> Editor<T> {
         .flatten();
         #[cfg(feature = "plugins")]
         let deadlines = deadlines.chain(self.plugin_host.next_timer_deadline());
+        #[cfg(feature = "lsp")]
+        let deadlines = deadlines.chain(self.lsp_manager.next_deadline());
         deadlines.min()
     }
 
@@ -172,33 +237,13 @@ impl<T: TerminalBackend> Editor<T> {
     }
 
     fn drain_job_messages(&mut self) {
-        const MAX_NONTERMINAL_MESSAGES: usize = 10;
-        const JOB_DRAIN_BUDGET: std::time::Duration = std::time::Duration::from_millis(2);
-        const BUDGET_CHECK_INTERVAL: usize = 256;
-        for doc in self.document_manager.documents_iter() {
-            self.job_manager
-                .register_document_handle(doc.handle(), doc.buffer_kind_id());
-        }
-        let started = crate::time::Instant::now();
-        let mut processed_jobs = 0;
-        let mut nonterminal_jobs = 0;
-        while let Ok(msg) = self.job_manager.receiver().try_recv() {
-            let terminal_output = matches!(
-                &msg,
-                crate::job_manager::JobMessage::CustomToken(_, _, payload) if payload.is_terminal_output()
-            );
-            if !terminal_output {
-                self.request_frame();
-                nonterminal_jobs += 1;
-            }
+        let started = Instant::now();
+        for _ in 0..256 {
+            let Ok(msg) = self.job_manager.receiver().try_recv() else {
+                break;
+            };
             self.handle_job_message(msg);
-            processed_jobs += 1;
-            // Wakeups are cheap and coalesce into one snapshot. Bound sustained
-            // producers without imposing the old ten-message limit on output.
-            if nonterminal_jobs >= MAX_NONTERMINAL_MESSAGES
-                || (processed_jobs % BUDGET_CHECK_INTERVAL == 0
-                    && started.elapsed() >= JOB_DRAIN_BUDGET)
-            {
+            if started.elapsed() >= BATCH_BUDGET {
                 break;
             }
         }
@@ -206,35 +251,25 @@ impl<T: TerminalBackend> Editor<T> {
 
     #[cfg(feature = "lsp")]
     fn poll_lsp(&mut self) {
+        // Include edits made in this input batch before applying server replies.
         self.lsp_flush_pending_changes();
-        let lsp_msgs = self.lsp_manager.poll();
-        if !lsp_msgs.is_empty() {
-            self.request_frame();
-        }
-        for msg in lsp_msgs {
+        for msg in self.lsp_manager.poll() {
+            let visible = match &msg {
+                crate::lsp::LspMessage::Log { .. } => false,
+                #[cfg(feature = "plugins")]
+                crate::lsp::LspMessage::PluginResponse { .. }
+                | crate::lsp::LspMessage::ServerNotification { .. } => false,
+                _ => true,
+            };
+            self.scheduler.background_frame_pending |= visible;
             msg.apply(self);
         }
     }
 
-    /// Returns `true` when the input was fully handled by an early exit.
-    fn handle_input_event(&mut self) -> Result<bool, RiftError> {
-        let Some(event) = self.term.read_event()? else {
-            // A filtered event (e.g. Windows key-release) never
-            // reaches the coalescing check; flush any owed render.
-            self.flush_coalesced_render_if_idle()?;
-            return Ok(true);
-        };
-
-        let key_press = match event {
-            InputEvent::Paste(text) => {
-                self.handle_paste(&text);
-                self.flush_coalesced_render_if_idle()?;
-                return Ok(true);
-            }
-            InputEvent::Resize(cols, rows) => {
-                self.handle_terminal_resize(rows, cols);
-                return Ok(true);
-            }
+    fn handle_input_event(&mut self, event: InputEvent) {
+        match event {
+            InputEvent::Paste(text) => self.handle_paste(&text),
+            InputEvent::Resize(cols, rows) => self.handle_terminal_resize(rows, cols),
             InputEvent::Focus(gained) => {
                 #[cfg(feature = "plugins")]
                 self.raise(if gained {
@@ -244,17 +279,15 @@ impl<T: TerminalBackend> Editor<T> {
                 });
                 #[cfg(not(feature = "plugins"))]
                 let _ = gained;
-                return Ok(true);
             }
-            InputEvent::Key(key) => key,
-        };
-        if self.is_git_status_refreshing() || !self.scheduler.deferred_keys.is_empty() {
-            self.scheduler.deferred_keys.push_back(key_press);
-            self.flush_coalesced_render_if_idle()?;
-            return Ok(true);
+            InputEvent::Key(key) => {
+                if self.is_git_status_refreshing() {
+                    self.scheduler.deferred_keys.push_back(key);
+                } else {
+                    self.handle_key_press(key);
+                }
+            }
         }
-
-        self.handle_key_press(key_press)
     }
 
     fn handle_terminal_resize(&mut self, rows: u16, cols: u16) {
@@ -264,104 +297,69 @@ impl<T: TerminalBackend> Editor<T> {
         self.raise(crate::plugin::events::EventPayload::WindowResized { rows, cols });
     }
 
-    fn replay_deferred_keys(&mut self) -> Result<(), RiftError> {
-        while !self.is_git_status_refreshing() {
-            let Some(key) = self.scheduler.deferred_keys.pop_front() else {
-                return Ok(());
-            };
-            self.handle_key_press(key)?;
-        }
-
-        Ok(())
-    }
-
-    pub(super) fn handle_key_press(&mut self, key_press: Key) -> Result<bool, RiftError> {
-        // Update debug info
+    pub(super) fn handle_key_press(&mut self, key_press: Key) {
         self.state.update_keypress(key_press);
-
         #[cfg(feature = "plugins")]
-        if self.handle_plugin_ui_key(key_press)? {
-            return Ok(true);
+        if self.handle_plugin_ui_key(key_press) {
+            self.finish_key(key_press);
+            return;
         }
-
         #[cfg(any(feature = "plugins", feature = "lsp"))]
-        if self.capture_popup_key(key_press)? {
-            return Ok(true);
+        if self.capture_popup_key(key_press) {
+            self.finish_key(key_press);
+            return;
         }
-        let consumed = self.cancel_operator_on_escape(key_press)?
-            || self.handle_terminal_insert_key(key_press)?
-            || self.feed_pending_grammar(key_press)?
-            || self.start_text_object_grammar(key_press)?
-            || self.feed_surround_line(key_press)?
-            || self.accumulate_count_digit(key_press)?;
-        if consumed {
-            return Ok(true);
+        if self.handle_terminal_insert_key(key_press) {
+            return;
         }
-
-        self.dispatch_pending_keys(key_press)?;
-        Ok(false)
+        if !(self.cancel_operator_on_escape(key_press)
+            || self.feed_pending_grammar(key_press)
+            || self.start_text_object_grammar(key_press)
+            || self.feed_surround_line(key_press)
+            || self.accumulate_count_digit(key_press))
+        {
+            self.dispatch_pending_keys(key_press);
+        }
+        self.finish_key(key_press);
     }
 
     #[cfg(any(feature = "plugins", feature = "lsp"))]
-    fn capture_popup_key(&mut self, key_press: Key) -> Result<bool, RiftError> {
+    fn capture_popup_key(&mut self, key_press: Key) -> bool {
         #[cfg(feature = "plugins")]
         if self.plugin_ui_owns_popup() {
-            return Ok(false);
+            return false;
         }
         if !self.popup.is_open() {
-            return Ok(false);
+            return false;
         }
         if key_press.is(Key::ESC) {
             self.popup.close();
-            self.update_state_and_render(key_press, Command::Noop)?;
-            return Ok(true);
+            return true;
         }
-        let scroll = if key_press.is(Key::char('j')) || key_press.is(Key::DOWN) {
-            Some(1)
-        } else if key_press.is(Key::char('k')) || key_press.is(Key::UP) {
-            Some(-1)
-        } else if key_press.is(Key::PAGE_DOWN) {
-            Some(10)
-        } else if key_press.is(Key::PAGE_UP) {
-            Some(-10)
-        } else {
-            None
-        };
-        let Some(delta) = scroll else {
-            return Ok(false);
+        let Some(delta) = popup_scroll(key_press) else {
+            return false;
         };
         self.popup.scroll(delta);
-        self.update_state_and_render(key_press, Command::Noop)?;
-        Ok(true)
+        true
     }
 
-    fn cancel_operator_on_escape(&mut self, key_press: Key) -> Result<bool, RiftError> {
-        // Escape always cancels OperatorPending, regardless of keymap overrides.
+    fn cancel_operator_on_escape(&mut self, key_press: Key) -> bool {
         if key_press.is(Key::ESC) && self.current_mode == Mode::OperatorPending {
             self.set_mode(Mode::Normal);
             self.input.keys.clear();
             self.input.count = 0;
             self.input.grammar = None;
-            self.update_state_and_render(key_press, Command::Noop)?;
-            return Ok(true);
+            return true;
         }
-        Ok(false)
+        false
     }
 
-    fn handle_terminal_insert_key(&mut self, key_press: Key) -> Result<bool, RiftError> {
-        // Handle terminal input
-        let is_terminal_insert = if let Some(doc) = self
-            .document_manager
-            .get_document(self.active_document_id())
+    fn handle_terminal_insert_key(&mut self, key_press: Key) -> bool {
+        if self.current_mode != Mode::Insert
+            || !self.active_doc_is(crate::document::Document::is_terminal)
         {
-            doc.is_terminal() && self.current_mode == Mode::Insert
-        } else {
-            false
-        };
-        if !is_terminal_insert {
-            return Ok(false);
+            return false;
         }
-
         let terminal_match = self.lookup_key_sequence(
             crate::keymap::KeyContext::Terminal,
             std::slice::from_ref(&key_press),
@@ -371,55 +369,43 @@ impl<T: TerminalBackend> Editor<T> {
         {
             let action = action.clone();
             self.handle_action(&action);
-            self.update_state_and_render(key_press, crate::command::Command::Noop)?;
-            return Ok(true);
-        }
-
-        let bytes = key_press.to_vt100_bytes();
-        if let Some(doc) = self
-            .document_manager
-            .get_document_mut(self.active_document_id())
-        {
-            if let Some(term) = doc.terminal_mut() {
-                if !bytes.is_empty() {
-                    term.scroll_to_bottom();
-                    term.write(&bytes);
-                }
+            self.finish_key(key_press);
+        } else if let Some(term) = self.active_document().terminal_mut() {
+            let bytes = key_press.to_vt100_bytes();
+            if !bytes.is_empty() {
+                term.scroll_to_bottom();
+                term.write(&bytes);
             }
         }
-        self.flush_coalesced_render_if_idle()?;
-        Ok(true)
+        true
     }
 
-    fn feed_pending_grammar(&mut self, key_press: Key) -> Result<bool, RiftError> {
+    fn feed_pending_grammar(&mut self, key_press: Key) -> bool {
         let Some(grammar) = self.input.grammar.take() else {
-            return Ok(false);
+            return false;
         };
         self.advance_pending_grammar(grammar, key_press);
         self.clamp_normal_cursor();
-        self.update_state_and_render(key_press, crate::command::Command::Noop)?;
-        Ok(true)
+        true
     }
 
-    fn start_text_object_grammar(&mut self, key_press: Key) -> Result<bool, RiftError> {
-        // 'i'/'a'/'I'/'A' in OperatorPending start the text-object grammar.
+    fn start_text_object_grammar(&mut self, key_press: Key) -> bool {
         if self.current_mode != Mode::OperatorPending || !self.input.keys.is_empty() {
-            return Ok(false);
+            return false;
         }
-        let Some(ch) = key_press.text() else {
-            return Ok(false);
-        };
-        let Some(modifier) = crate::text_objects::modifier_for_key(ch) else {
-            return Ok(false);
+        let Some(modifier) = key_press
+            .text()
+            .and_then(crate::text_objects::modifier_for_key)
+        else {
+            return false;
         };
         self.input.grammar = Some(pending_grammar::PendingGrammar::TextObject(
             text_object_input::PendingTextObject::new(modifier),
         ));
-        self.update_state_and_render(key_press, crate::command::Command::Noop)?;
-        Ok(true)
+        true
     }
 
-    fn feed_surround_line(&mut self, key_press: Key) -> Result<bool, RiftError> {
+    fn feed_surround_line(&mut self, key_press: Key) -> bool {
         let is_surround_add = matches!(
             self.input.operator,
             Some(super::pending_grammar::PendingOperator::SurroundAdd(_))
@@ -428,20 +414,18 @@ impl<T: TerminalBackend> Editor<T> {
             && self.input.keys.is_empty()
             && key_press.is(Key::char('g'));
         if !is_surround_add || !is_second_g {
-            return Ok(false);
+            return false;
         }
-
         self.handle_action(&Action::Editor(EditorAction::SurroundGiveLine));
-        self.update_state_and_render(key_press, crate::command::Command::Noop)?;
-        Ok(true)
+        true
     }
 
-    fn accumulate_count_digit(&mut self, key_press: Key) -> Result<bool, RiftError> {
+    fn accumulate_count_digit(&mut self, key_press: Key) -> bool {
         let Some(ch) = key_press.text() else {
-            return Ok(false);
+            return false;
         };
         if !ch.is_ascii_digit() || (ch == '0' && self.input.count == 0) {
-            return Ok(false);
+            return false;
         }
         if !self.input.keys.is_empty()
             || matches!(
@@ -449,7 +433,7 @@ impl<T: TerminalBackend> Editor<T> {
                 Mode::Insert | Mode::Replace | Mode::Command | Mode::Search | Mode::Rename
             )
         {
-            return Ok(false);
+            return false;
         }
         let digit = ch.to_digit(10).unwrap() as usize;
         if self.current_mode == Mode::OperatorPending && self.input.operator_count == 0 {
@@ -458,30 +442,20 @@ impl<T: TerminalBackend> Editor<T> {
         } else {
             self.input.count = self.input.count.saturating_mul(10).saturating_add(digit);
         }
-        // Update UI? (Render pending count)
-        self.update_state_and_render(key_press, crate::command::Command::Noop)?;
-        Ok(true)
+        true
     }
 
-    fn dispatch_pending_keys(&mut self, key_press: Key) -> Result<(), RiftError> {
+    fn dispatch_pending_keys(&mut self, key_press: Key) {
         use crate::keymap::trie::MatchResult;
 
-        // Push key to pending buffer
         self.input.keys.push(key_press);
-
-        // Input Processing Loop (allows backtracking)
         loop {
             let context = self.resolve_key_context();
-
-            let match_result = self.lookup_key_sequence(context, &self.input.keys);
-
-            match match_result {
+            match self.lookup_key_sequence(context, &self.input.keys) {
                 MatchResult::Exact(action) => {
                     let action = action.clone();
                     self.input.keys.clear();
-
-                    let _handled = self.handle_action(&action);
-
+                    self.handle_action(&action);
                     if self.current_mode != Mode::OperatorPending
                         && !matches!(
                             self.input.grammar,
@@ -490,31 +464,17 @@ impl<T: TerminalBackend> Editor<T> {
                     {
                         self.input.count = 0;
                     }
-
-                    self.update_state_and_render(key_press, crate::command::Command::Noop)?;
-                    break;
                 }
-                MatchResult::Ambiguous(action) => {
-                    if let Action::Editor(EditorAction::Operator(_)) = action {
-                        let action = action.clone();
-                        self.input.keys.clear();
-                        self.scheduler.key_sequence_started_at = None;
-                        self.handle_action(&action);
-                        self.update_state_and_render(key_press, crate::command::Command::Noop)?;
-                        break;
-                    }
+                MatchResult::Ambiguous(action @ Action::Editor(EditorAction::Operator(_))) => {
+                    let action = action.clone();
+                    self.input.keys.clear();
+                    self.scheduler.key_sequence_started_at = None;
+                    self.handle_action(&action);
+                }
+                MatchResult::Ambiguous(_) | MatchResult::Prefix => {
                     self.scheduler
                         .key_sequence_started_at
-                        .get_or_insert_with(crate::time::Instant::now);
-                    self.update_state_and_render(key_press, crate::command::Command::Noop)?;
-                    break;
-                }
-                MatchResult::Prefix => {
-                    self.scheduler
-                        .key_sequence_started_at
-                        .get_or_insert_with(crate::time::Instant::now);
-                    self.update_state_and_render(key_press, crate::command::Command::Noop)?;
-                    break;
+                        .get_or_insert_with(Instant::now);
                 }
                 MatchResult::None => {
                     if self.input.keys.len() > 1 {
@@ -524,13 +484,10 @@ impl<T: TerminalBackend> Editor<T> {
                     } else {
                         self.handle_single_unmatched_key();
                     }
-
-                    self.update_state_and_render(key_press, crate::command::Command::Noop)?;
-                    break;
                 }
             }
+            break;
         }
-        Ok(())
     }
 
     /// Returns `true` when the loop should re-dispatch without the last key.
@@ -777,6 +734,22 @@ impl<T: TerminalBackend> Editor<T> {
             self.input.count = 0;
             self.request_frame();
         }
+    }
+}
+
+/// Lines a popup scrolls for `key`: j/k and the arrows by one, Page keys by ten.
+#[cfg(any(feature = "plugins", feature = "lsp"))]
+fn popup_scroll(key: Key) -> Option<isize> {
+    if key.is(Key::char('j')) || key.is(Key::DOWN) {
+        Some(1)
+    } else if key.is(Key::char('k')) || key.is(Key::UP) {
+        Some(-1)
+    } else if key.is(Key::PAGE_DOWN) {
+        Some(10)
+    } else if key.is(Key::PAGE_UP) {
+        Some(-10)
+    } else {
+        None
     }
 }
 

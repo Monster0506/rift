@@ -34,7 +34,7 @@ pub(super) struct Scheduler {
     pub(super) frame_request: FrameRequest,
     pub(super) key_sequence_started_at: Option<Instant>,
     pub(super) deferred_keys: VecDeque<crate::key::Key>,
-    pub(super) terminal_frame_dirty: bool,
+    pub(super) background_frame_pending: bool,
     pub(super) last_frame_at: Option<Instant>,
     pub(super) syntax_reparse: Debounced<DocumentId>,
     pub(super) search_refresh: Option<Instant>,
@@ -95,7 +95,7 @@ impl Scheduler {
             key_sequence_started_at: None,
             deferred_keys: VecDeque::new(),
             frame_request: FrameRequest::None,
-            terminal_frame_dirty: false,
+            background_frame_pending: false,
             last_frame_at: None,
             syntax_reparse: Debounced::new(SYNTAX_REPARSE_DEBOUNCE),
             search_refresh: None,
@@ -123,8 +123,8 @@ impl Scheduler {
             .is_some_and(|deadline| deadline <= now)
     }
 
-    pub(super) fn terminal_frame_delay(&self, now: Instant) -> Option<Duration> {
-        self.terminal_frame_dirty.then(|| {
+    pub(super) fn background_frame_delay(&self, now: Instant) -> Option<Duration> {
+        self.background_frame_pending.then(|| {
             self.last_frame_at.map_or(Duration::ZERO, |last| {
                 FRAME_INTERVAL.saturating_sub(now.saturating_duration_since(last))
             })
@@ -141,7 +141,7 @@ impl Scheduler {
             self.search_refresh,
             self.git_gutter_diff.deadline(active_document),
             self.key_sequence_deadline(),
-            self.terminal_frame_delay(now).map(|delay| now + delay),
+            self.background_frame_delay(now).map(|delay| now + delay),
         ]
         .into_iter()
         .flatten();
