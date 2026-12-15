@@ -6,6 +6,10 @@ use crate::color::Color;
 use crate::layer::Cell;
 use crate::mode::Mode;
 use crate::num::{f64_to_usize, usize_to_f64};
+use crate::time::{Instant, FRAME_INTERVAL};
+
+#[cfg(test)]
+mod tests;
 
 #[must_use]
 pub(crate) const fn is_software_cursor(mode: Mode) -> bool {
@@ -46,7 +50,15 @@ pub(crate) struct CursorAnimator {
     target_row: usize,
     target_col: usize,
     initialized: bool,
-    animating: bool,
+    motion: Option<Motion>,
+}
+
+struct Motion {
+    start: Instant,
+    row: f64,
+    col: f64,
+    /// Fraction of the remaining distance per 16.67 ms.
+    speed: f64,
 }
 
 // Screen coordinates stay far below 2^52, so the f64 conversion is exact.
@@ -63,24 +75,58 @@ impl CursorAnimator {
             target_row: 0,
             target_col: 0,
             initialized: false,
-            animating: false,
+            motion: None,
         }
     }
 
-    pub(crate) fn set_target(&mut self, row: usize, col: usize) {
-        if !self.initialized {
-            self.row = coord(row);
-            self.col = coord(col);
-            self.target_row = row;
-            self.target_col = col;
-            self.initialized = true;
+    pub(crate) fn step(&mut self, row: usize, col: usize, speed: f64, now: Instant) {
+        if !(speed > 0.0 && speed < 1.0) || !self.initialized {
+            self.snap_to(row, col);
             return;
         }
-        if row != self.target_row || col != self.target_col {
+
+        // Sample the previous trajectory before redirecting it. Sampling from
+        // a fixed origin keeps extra paints from changing the rounded cell.
+        if let Some(motion) = &self.motion {
+            let frames = now
+                .saturating_duration_since(motion.start)
+                .div_duration_f64(FRAME_INTERVAL);
+            let factor = -((-motion.speed).ln_1p() * frames).exp_m1();
+            self.row = motion.row + (coord(self.target_row) - motion.row) * factor;
+            self.col = motion.col + (coord(self.target_col) - motion.col) * factor;
+            if self.at_target() {
+                self.snap_to(self.target_row, self.target_col);
+            } else if speed.to_bits() != motion.speed.to_bits() {
+                self.start_motion(speed, now);
+            }
+        }
+
+        if (row, col) != (self.target_row, self.target_col) {
             self.target_row = row;
             self.target_col = col;
-            self.animating = true;
+            // Give input one immediate step, regardless of the preceding idle time.
+            self.row += (coord(row) - self.row) * speed;
+            self.col += (coord(col) - self.col) * speed;
+            if self.at_target() {
+                self.snap_to(row, col);
+            } else {
+                self.start_motion(speed, now);
+            }
         }
+    }
+
+    fn start_motion(&mut self, speed: f64, start: Instant) {
+        self.motion = Some(Motion {
+            start,
+            row: self.row,
+            col: self.col,
+            speed,
+        });
+    }
+
+    fn at_target(&self) -> bool {
+        (self.row - coord(self.target_row)).abs() < 0.5
+            && (self.col - coord(self.target_col)).abs() < 0.5
     }
 
     pub(crate) fn snap_to(&mut self, row: usize, col: usize) {
@@ -89,22 +135,7 @@ impl CursorAnimator {
         self.target_row = row;
         self.target_col = col;
         self.initialized = true;
-        self.animating = false;
-    }
-
-    pub(crate) fn step(&mut self, factor: f64) {
-        if !self.animating {
-            return;
-        }
-        self.row += (coord(self.target_row) - self.row) * factor;
-        self.col += (coord(self.target_col) - self.col) * factor;
-        if (self.row - coord(self.target_row)).abs() < 0.5
-            && (self.col - coord(self.target_col)).abs() < 0.5
-        {
-            self.row = coord(self.target_row);
-            self.col = coord(self.target_col);
-            self.animating = false;
-        }
+        self.motion = None;
     }
 
     #[must_use]
@@ -117,12 +148,12 @@ impl CursorAnimator {
 
     #[must_use]
     pub(crate) const fn is_animating(&self) -> bool {
-        self.animating
+        self.motion.is_some()
     }
 
     pub(crate) const fn reset(&mut self) {
         self.initialized = false;
-        self.animating = false;
+        self.motion = None;
     }
 }
 

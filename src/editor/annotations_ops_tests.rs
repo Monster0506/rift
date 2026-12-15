@@ -529,14 +529,16 @@ fn visual_cursor_clears_leading_marker_with_softwrap() {
                 Presentation::default().with_adornment(Adornment::new(">> ", Placement::Leading)),
             ),
     );
-    // The soft cursor animates toward its target, so render until it settles.
+    // Measure where the cursor lands, not a frame of its animation.
+    e.set_option(
+        "appearance.cursor_speed",
+        Some("1.0"),
+        crate::command_line::settings::resolver::OptionScope::Global,
+    )
+    .unwrap();
     let settle = |e: &mut Editor<MockTerminal>| -> usize {
-        let mut last = 0;
-        for _ in 0..60 {
-            e.update_and_render().unwrap();
-            last = e.render_system.last_soft_cursor().expect("soft cursor").1;
-        }
-        last
+        e.update_and_render().unwrap();
+        e.render_system.last_soft_cursor().expect("soft cursor").1
     };
     e.active_document()
         .set_cursor(3, crate::document::ops::CursorCause::User)

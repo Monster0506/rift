@@ -486,12 +486,19 @@ impl RenderSystem {
         let viewport_scrolled = pane_vp.top_line() != pane_vp.prev_top_line()
             || pane_vp.top_visual_row() != pane_vp.prev_top_visual_row();
 
-        if software && !viewport_scrolled {
-            self.cursor_animator.set_target(cursor_row, cursor_col);
+        if software && !viewport_scrolled && self.motion.enabled {
+            self.cursor_animator.step(
+                cursor_row,
+                cursor_col,
+                ctx.state.settings.cursor_speed(),
+                self.motion.now,
+            );
+            if self.cursor_animator.is_animating() {
+                self.motion.request_frame();
+            }
         } else {
             self.cursor_animator.snap_to(cursor_row, cursor_col);
         }
-        self.cursor_animator.step(ctx.state.settings.cursor_speed());
         let (anim_row, anim_col) = self.cursor_animator.display_pos();
 
         if software {
