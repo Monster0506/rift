@@ -81,6 +81,47 @@ fn closing_the_last_split_grows_the_kept_window_then_draws_it_alone() {
 }
 
 #[test]
+fn resize_duration_replaces_the_setting_for_that_resize_only() {
+    let mut editor = moving_editor("one\n");
+    run(&mut editor, "_G.right = rift.win():split({dir = 'right'})");
+    settle(&mut editor);
+
+    run(&mut editor, "_G.right:resize({width = 10}, {duration = 0})");
+    assert!(!animating(&mut editor), "duration 0 applies at once");
+    assert!(editor.split_frame.is_none());
+
+    run(
+        &mut editor,
+        "_G.right:resize({width = 30}, {duration = 40})",
+    );
+    assert!(animating(&mut editor));
+    std::thread::sleep(Duration::from_millis(60));
+    assert!(!animating(&mut editor), "a 40 ms resize is over at 60 ms");
+
+    run(&mut editor, "_G.right:resize({width = 12})");
+    assert!(animating(&mut editor));
+    std::thread::sleep(Duration::from_millis(60));
+    assert!(
+        animating(&mut editor),
+        "the next resize uses split_duration again"
+    );
+}
+
+#[test]
+fn resize_rejects_bad_motion_options() {
+    let mut editor = moving_editor("one\n");
+    run(&mut editor, "_G.right = rift.win():split({dir = 'right'})");
+    run(
+        &mut editor,
+        "for _, motion in ipairs({ {duration = -1}, {duration = 1001}, {speed = 2} }) do \
+           local ok, err = pcall(_G.right.resize, _G.right, {width = 10}, motion) \
+           assert(not ok, 'accepted a bad motion option') \
+           assert(tostring(err):find('duration') or tostring(err):find('unknown motion option'), tostring(err)) \
+         end",
+    );
+}
+
+#[test]
 fn ease_out_matches_the_editor_curve() {
     let mut editor = moving_editor("one\n");
     run(

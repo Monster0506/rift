@@ -964,7 +964,13 @@ impl<T: TerminalBackend> Editor<T> {
                 win,
                 direction,
                 delta,
-            } => self.resize_window(crate::split::window::WindowId::new(win), direction, delta),
+                duration,
+            } => {
+                if let Some(ms) = duration {
+                    self.split_motion.set_next_duration(ms);
+                }
+                self.resize_window(crate::split::window::WindowId::new(win), direction, delta);
+            }
             PluginMutation::FocusWindow { win } => {
                 self.focus_window(crate::split::window::WindowId::new(win));
             }

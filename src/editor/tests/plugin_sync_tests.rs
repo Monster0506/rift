@@ -870,7 +870,8 @@ fn window_resize_rejects_bad_options() {
          for _, bad in ipairs({ {}, { depth = 3 }, { width = 0 }, { height = -2 } }) do \
            assert(not pcall(w.resize, w, bad)) \
          end \
-         local ok, err = pcall(w.resize, w, { width = 10 }, function() end) \
+         assert(not pcall(w.resize, w, { width = 10 }, function() end), 'motion must be a table') \
+         local ok, err = pcall(w.resize, w, { width = 10 }, {}, 1) \
          assert(not ok and tostring(err):find('invalid arguments'), tostring(err))",
     );
 }

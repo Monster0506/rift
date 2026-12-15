@@ -220,9 +220,17 @@ pub(crate) struct SplitMotion {
     /// The tree drawn last frame while an animation ran.
     shown: Option<SplitNode>,
     active: Option<SplitTween>,
+    /// Length of the next animation in ms, replacing the setting once.
+    next_duration: Option<u64>,
 }
 
 impl SplitMotion {
+    /// Animate the next layout change over `ms` instead of the setting.
+    #[cfg(feature = "plugins")]
+    pub(crate) const fn set_next_duration(&mut self, ms: u64) {
+        self.next_duration = Some(ms);
+    }
+
     /// The tree to draw this frame, or `None` to draw `target` itself.
     pub(crate) fn frame_root(
         &mut self,
@@ -230,6 +238,8 @@ impl SplitMotion {
         frame: &crate::motion::Frame,
         settings: &crate::motion::MotionSettings,
     ) -> Option<SplitNode> {
+        // An override applies to the change it was set for, never a later one.
+        let next_duration = self.next_duration.take();
         let changed = self
             .target
             .as_ref()
@@ -238,11 +248,11 @@ impl SplitMotion {
             let previous = self.shown.take().or_else(|| self.target.take());
             self.active = previous.and_then(|from| {
                 let resize = same_shape(&from, target);
-                let ms = if resize {
+                let ms = next_duration.unwrap_or(if resize {
                     settings.split_duration
                 } else {
                     settings.window_duration
-                };
+                });
                 (frame.enabled && ms > 0 && interpolate(&from, target, 0.0).is_some()).then(|| {
                     SplitTween {
                         from,

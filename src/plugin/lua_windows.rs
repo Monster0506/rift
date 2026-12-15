@@ -170,9 +170,12 @@ fn add_layout_methods<M: mlua::UserDataMethods<WinHandle>>(methods: &mut M) {
     );
     methods.add_method(
         "resize",
-        |lua, this, (opts, extra): (LuaTable, mlua::Variadic<LuaValue>)| {
+        |lua,
+         this,
+         (opts, motion, extra): (LuaTable, Option<LuaTable>, mlua::Variadic<LuaValue>)| {
             no_extra_args(&extra)?;
-            resize(lua, this.id, &opts)
+            let duration = motion.as_ref().map(motion_duration).transpose()?.flatten();
+            resize(lua, this.id, &opts, duration)
         },
     );
 }
@@ -394,7 +397,32 @@ fn parse_direction(name: &str) -> LuaResult<crate::split::navigation::Direction>
     }
 }
 
-fn resize(lua: &Lua, id: u64, opts: &LuaTable) -> LuaResult<()> {
+/// Longest animation a plugin may ask for, matching the duration options.
+const MAX_MOTION_MS: i64 = 1000;
+
+/// `{ duration = ms }`: how long this change animates.
+fn motion_duration(opts: &LuaTable) -> LuaResult<Option<u64>> {
+    for pair in opts.pairs::<String, LuaValue>() {
+        let (key, _) = pair?;
+        if key != "duration" {
+            return Err(LuaError::RuntimeError(format!(
+                "unknown motion option \"{key}\""
+            )));
+        }
+    }
+    opts.get::<Option<i64>>("duration")?
+        .map(|ms| {
+            u64::try_from(ms)
+                .ok()
+                .filter(|_| ms <= MAX_MOTION_MS)
+                .ok_or_else(|| {
+                    LuaError::RuntimeError(format!("duration must be 0 to {MAX_MOTION_MS} ms"))
+                })
+        })
+        .transpose()
+}
+
+fn resize(lua: &Lua, id: u64, opts: &LuaTable, duration: Option<u64>) -> LuaResult<()> {
     use crate::split::tree::SplitDirection;
     for pair in opts.pairs::<String, LuaValue>() {
         let (key, _) = pair?;
@@ -432,6 +460,7 @@ fn resize(lua: &Lua, id: u64, opts: &LuaTable) -> LuaResult<()> {
                     win: id,
                     direction,
                     delta,
+                    duration,
                 },
             )?;
         }

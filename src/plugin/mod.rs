@@ -322,6 +322,8 @@ pub(crate) enum PluginMutation {
         win: u64,
         direction: crate::split::tree::SplitDirection,
         delta: i32,
+        /// Animation length for this resize, replacing `split_duration`.
+        duration: Option<u64>,
     },
     FocusWindow {
         win: u64,

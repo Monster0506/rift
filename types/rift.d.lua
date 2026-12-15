@@ -137,6 +137,9 @@
 ---@field width? integer
 ---@field height? integer
 
+---@class MotionOpts
+---@field duration? integer animation length in ms (0 to 1000); 0 applies the change at once
+
 ---@class UndoNode
 ---@field seq integer
 ---@field parent? integer
@@ -322,7 +325,8 @@ function Win:move(dir) end
 ---@param other? Win|integer
 function Win:exchange(other) end
 ---@param opts ResizeOpts
-function Win:resize(opts) end
+---@param motion? MotionOpts replaces `appearance.split_duration` for this resize
+function Win:resize(opts, motion) end
 
 ---@class FloatOpts
 ---@field title? string
