@@ -226,9 +226,7 @@ pub struct Editor<T: TerminalBackend> {
     plugin_mutation_rounds: Option<usize>,
     #[cfg(feature = "plugins")]
     plugin_undo_groups: Vec<crate::document::DocumentId>,
-    git_gutter_seen_revision: std::collections::HashMap<crate::document::DocumentId, u64>,
-    git_gutter_repo_cache:
-        std::collections::HashMap<crate::document::DocumentId, Option<std::path::PathBuf>>,
+    git_gutters: std::collections::HashMap<crate::document::DocumentId, git_gutter::GutterState>,
     git_status_refresh_jobs: std::collections::HashMap<crate::document::DocumentId, usize>,
     search_highlights_synced: Option<(crate::document::DocumentId, u64, String)>,
     startup_first_paint: Option<crate::time::Instant>,

@@ -148,8 +148,7 @@ impl<T: TerminalBackend> Editor<T> {
             plugin_mutation_rounds: None,
             #[cfg(feature = "plugins")]
             plugin_undo_groups: Vec::new(),
-            git_gutter_seen_revision: std::collections::HashMap::new(),
-            git_gutter_repo_cache: std::collections::HashMap::new(),
+            git_gutters: std::collections::HashMap::new(),
             git_status_refresh_jobs: std::collections::HashMap::new(),
             search_highlights_synced: None,
             startup_first_paint: None,

@@ -1,8 +1,9 @@
 use crate::document::DocumentId;
 use crate::git::query::{GitOutput, GitQuery, GitView};
 use crate::job_manager::{CancellationSignal, Job, JobMessage, JobPayload, JobRef, JobTarget};
-use std::path::PathBuf;
 use crossbeam_channel::Sender;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 #[cfg(feature = "plugins")]
 #[path = "plugin_git.rs"]
@@ -147,15 +148,42 @@ impl JobPayload for GitGutterDiffResult {
     }
 }
 
-/// Diffs a `File` buffer's live (possibly unsaved) content against its git index version, for gutter-diff signs. Writes both sides to temp files and shells `git diff --no-ext-diff --no-index -U0`, since there's no `git` plumbing that diffs an index blob against arbitrary in-memory text directly..
+#[derive(Debug)]
+pub(crate) struct GutterSource {
+    pub(crate) path: PathBuf,
+    root: OnceLock<Option<PathBuf>>,
+}
+
+impl GutterSource {
+    pub(crate) fn new(path: &Path) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            root: OnceLock::new(),
+        }
+    }
+
+    pub(crate) fn outside_repo(&self) -> bool {
+        matches!(self.root.get(), Some(None))
+    }
+
+    fn repo_root(&self) -> Option<&Path> {
+        self.root
+            .get_or_init(|| {
+                let repo = crate::git::discover_repo(self.path.parent()?).ok()?;
+                // Use the same Windows path prefix as Document::path.
+                Some(crate::fs_backend::backend().canonicalize(&repo.root))
+            })
+            .as_deref()
+    }
+}
+
+/// Diff a snapshot of the live buffer against the Git index.
 #[derive(Debug)]
 pub(crate) struct GitGutterDiffJob {
     doc_id: DocumentId,
     revision: u64,
-    repo_root: PathBuf,
-    rel_path: PathBuf,
-    buffer_text: String,
-    token: Option<crate::job_manager::AsyncToken>,
+    source: Arc<GutterSource>,
+    buffer: crate::buffer::rope::PieceTable,
 }
 
 impl GitGutterDiffJob {
@@ -163,17 +191,14 @@ impl GitGutterDiffJob {
     pub(crate) const fn new(
         doc_id: DocumentId,
         revision: u64,
-        repo_root: PathBuf,
-        rel_path: PathBuf,
-        buffer_text: String,
+        source: Arc<GutterSource>,
+        buffer: crate::buffer::rope::PieceTable,
     ) -> Self {
         Self {
             doc_id,
             revision,
-            repo_root,
-            rel_path,
-            buffer_text,
-            token: None,
+            source,
+            buffer,
         }
     }
 }
@@ -181,10 +206,6 @@ impl GitGutterDiffJob {
 impl Job for GitGutterDiffJob {
     fn name(&self) -> &'static str {
         "git-gutter-diff"
-    }
-
-    fn async_token(&self) -> Option<crate::job_manager::AsyncToken> {
-        self.token
     }
 
     fn target_document_id(&self) -> Option<crate::document::DocumentId> {
@@ -199,33 +220,42 @@ impl Job for GitGutterDiffJob {
             return;
         }
 
-        // Git's `:path` index syntax always wants '/' regardless of host OS (the index stores paths that way internally); a Windows backslash path here silently misses the index entry, since this isn't a general filesystem path lookup that Windows normalizes.
-        let rel_path_str = self.rel_path.to_string_lossy().replace('\\', "/");
-        // ":<path>" reads the index (staged) version; this is what "unsaved
-        // changes vs. what you last staged/committed" should compare against.
-        let index_arg = format!(":{rel_path_str}");
-        let index_content = match crate::git::run(&self.repo_root, &["show", &index_arg]) {
+        let empty = || GitGutterDiffResult {
+            doc_id: self.doc_id,
+            revision: self.revision,
+            signs: Vec::new(),
+        };
+        let Some((root, relative)) = self.source.repo_root().and_then(|root| {
+            self.source
+                .path
+                .strip_prefix(root)
+                .ok()
+                .map(|path| (root, path))
+        }) else {
+            crate::job_manager::send_job_result(&sender, id, Box::new(empty()));
+            return;
+        };
+        if signal.is_cancelled() {
+            return;
+        }
+        // Git index paths always use forward slashes, including on Windows.
+        let index_arg = format!(":{}", relative.to_string_lossy().replace('\\', "/"));
+        let index_content = match crate::git::run(root, &["show", &index_arg]) {
             Ok(out) if out.success => out.stdout,
             _ => {
-                // Not in the index (untracked, or newly created);  no baseline, no signs.
-                let result = Box::new(GitGutterDiffResult {
-                    doc_id: self.doc_id,
-                    revision: self.revision,
-                    signs: Vec::new(),
-                });
-                if let Some(token) = self.token {
-                    crate::job_manager::send_job_result_with_token(&sender, id, token, result);
-                } else {
-                    crate::job_manager::send_job_result(&sender, id, result);
-                }
+                crate::job_manager::send_job_result(&sender, id, Box::new(empty()));
                 return;
             }
         };
-
         if signal.is_cancelled() {
             return;
         }
 
+        let buffer_text: String = self
+            .buffer
+            .iter()
+            .map(crate::character::Character::to_char_lossy)
+            .collect();
         let index_tmp = match tempfile_write(&index_content) {
             Ok(f) => f,
             Err(e) => {
@@ -233,7 +263,7 @@ impl Job for GitGutterDiffJob {
                 return;
             }
         };
-        let buffer_tmp = match tempfile_write(&self.buffer_text) {
+        let buffer_tmp = match tempfile_write(&buffer_text) {
             Ok(f) => f,
             Err(e) => {
                 let _ = sender.send(JobMessage::Error(id, e));
@@ -244,7 +274,7 @@ impl Job for GitGutterDiffJob {
         let index_path = index_tmp.to_string_lossy().into_owned();
         let buffer_path = buffer_tmp.to_string_lossy().into_owned();
         let diff_out = crate::git::run(
-            &self.repo_root,
+            root,
             &[
                 "diff",
                 "--no-ext-diff",
@@ -271,16 +301,8 @@ impl Job for GitGutterDiffJob {
             .first()
             .map_or_default(|f| crate::git::diff::classify_gutter_signs(&f.hunks));
 
-        let result = Box::new(GitGutterDiffResult {
-            doc_id: self.doc_id,
-            revision: self.revision,
-            signs,
-        });
-        if let Some(token) = self.token {
-            crate::job_manager::send_job_result_with_token(&sender, id, token, result);
-        } else {
-            crate::job_manager::send_job_result(&sender, id, result);
-        }
+        let result = Box::new(GitGutterDiffResult { signs, ..empty() });
+        crate::job_manager::send_job_result(&sender, id, result);
     }
 
     fn is_silent(&self) -> bool {
