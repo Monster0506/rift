@@ -243,6 +243,7 @@ impl RenderSystem {
             count: ctx.state.notifications.iter_active().count(),
             tick: crate::render::notifications_animating(ctx.state, &self.motion)
                 .then_some(self.motion.now),
+            progress: crate::render::job_progress_lines(ctx.state, &self.motion),
         };
 
         self.world.add_renderable(
@@ -638,12 +639,13 @@ impl RenderSystem {
                         command_cursor_info = self.last_command_cursor;
                     }
                 }
-                Renderable::Notification(_) => {
+                Renderable::Notification(state) => {
                     if layer_needs_redraw {
                         self.compositor.clear_layer(*priority);
                         crate::render::render_notifications(
                             self.compositor.get_layer_mut(*priority),
                             ctx.state,
+                            &state.progress,
                             &self.motion,
                             (ctx.viewport.visible_rows(), ctx.viewport.visible_cols()),
                         );

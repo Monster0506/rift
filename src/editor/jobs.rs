@@ -347,6 +347,9 @@ impl<T: TerminalBackend> Editor<T> {
         match msg {
             JobMessage::Started(id, silent) => {
                 let name = self.job_manager.job_name(id);
+                if self.job_manager.shows_progress(id) {
+                    self.state.notifications.job_started(id, name);
+                }
                 self.state.notifications.log_job_event(
                     id,
                     crate::notification::JobEventKind::Started,
@@ -355,6 +358,7 @@ impl<T: TerminalBackend> Editor<T> {
                 );
             }
             JobMessage::Progress(id, percentage, msg) => {
+                self.state.notifications.job_progress(id, percentage);
                 let silent = self.job_manager.is_job_silent(id);
                 let name = self.job_manager.job_name(id);
                 self.state.notifications.log_job_event(
@@ -365,6 +369,7 @@ impl<T: TerminalBackend> Editor<T> {
                 );
             }
             JobMessage::Finished(id, silent) => {
+                self.state.notifications.job_ended(id);
                 self.file_load_jobs.remove(&id);
                 let name = self.job_manager.job_name(id);
                 self.state.notifications.log_job_event(
@@ -376,6 +381,7 @@ impl<T: TerminalBackend> Editor<T> {
                 self.settle_file_save(id);
             }
             JobMessage::Error(id, err) => {
+                self.state.notifications.job_ended(id);
                 self.file_load_jobs.remove(&id);
                 if self.scheduler.running_file_saves.contains_key(&id)
                     || self
@@ -388,6 +394,7 @@ impl<T: TerminalBackend> Editor<T> {
                 self.settle_file_save(id);
             }
             JobMessage::Cancelled(id) => {
+                self.state.notifications.job_ended(id);
                 self.file_load_jobs.remove(&id);
                 if self.scheduler.running_file_saves.contains_key(&id)
                     || self

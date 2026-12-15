@@ -173,6 +173,10 @@ impl<T: TerminalBackend> Editor<T> {
 
         self.refresh_search_highlights();
         self.state.notifications.prune_expired();
+        let jobs = &self.job_manager;
+        self.state
+            .notifications
+            .retain_jobs(|id| jobs.is_job_live(id));
         let exit = if self.render_system.motion.enabled {
             std::time::Duration::from_millis(self.state.settings.motion.notification_duration)
         } else {

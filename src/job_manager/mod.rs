@@ -264,6 +264,8 @@ struct JobHandle {
     silent: bool,
     /// Descriptive name for the job type
     name: &'static str,
+    /// Whether the job runs for the life of its owner (terminals, plugin processes)
+    long_lived: bool,
 }
 
 /// Trait defining a background job.
@@ -464,6 +466,7 @@ impl JobManager {
                 cancellation_token,
                 silent,
                 name,
+                long_lived: !needs_permit,
             },
         );
 
@@ -546,6 +549,23 @@ impl JobManager {
     #[must_use]
     pub(crate) fn job_name(&self, id: usize) -> &'static str {
         self.jobs.get(&id).map_or("job", |h| h.name)
+    }
+
+    /// Whether the job reports progress the user waits on: visible, finite work.
+    #[must_use]
+    pub(crate) fn shows_progress(&self, id: usize) -> bool {
+        self.jobs
+            .get(&id)
+            .is_some_and(|h| !h.silent && !h.long_lived)
+    }
+
+    /// Running and its worker thread has not exited. A worker can return
+    /// without reporting completion.
+    #[must_use]
+    pub(crate) fn is_job_live(&self, id: usize) -> bool {
+        self.jobs
+            .get(&id)
+            .is_some_and(|h| h.state == JobState::Running && !h.handle.is_finished())
     }
 
     #[must_use]

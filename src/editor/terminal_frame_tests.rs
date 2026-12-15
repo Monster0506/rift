@@ -598,6 +598,62 @@ fn notifications_appear_at_once_without_motion() {
     assert_eq!(editor.scheduler.animation_at, None);
 }
 
+#[derive(Debug)]
+struct WaitForRelease(crossbeam_channel::Receiver<()>);
+
+impl crate::job_manager::Job for WaitForRelease {
+    fn run(
+        self: Box<Self>,
+        _id: usize,
+        _sender: crossbeam_channel::Sender<crate::job_manager::JobMessage>,
+        _signal: crate::job_manager::CancellationSignal,
+    ) {
+        let _ = self.0.recv();
+    }
+}
+
+#[test]
+fn slow_jobs_show_progress_until_their_worker_exits() {
+    let mut editor = editor();
+    let (release, gate) = crossbeam_channel::bounded(1);
+    let id = editor.job_manager.spawn(WaitForRelease(gate));
+    loop {
+        let msg = editor.job_manager.receiver().recv().unwrap();
+        let ours =
+            matches!(msg, crate::job_manager::JobMessage::Started(started, _) if started == id);
+        editor.handle_job_message(msg);
+        if ours {
+            break;
+        }
+    }
+
+    editor.update_and_render().unwrap();
+    assert!(
+        !screen_row(&mut editor, 22).contains("job"),
+        "quick jobs never flash"
+    );
+    assert!(
+        editor.scheduler.animation_at.is_some(),
+        "asks to show it later"
+    );
+
+    std::thread::sleep(Duration::from_millis(320));
+    editor.update_and_render().unwrap();
+    assert!(screen_row(&mut editor, 22).contains("job"));
+
+    release.send(()).unwrap();
+    let deadline = crate::time::Instant::now() + Duration::from_secs(5);
+    while editor.job_manager.is_job_live(id) {
+        assert!(crate::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    editor.update_and_render().unwrap();
+    assert!(
+        !screen_row(&mut editor, 22).contains("job"),
+        "a silent exit still clears it"
+    );
+}
+
 #[test]
 fn rapid_input_suspends_animation() {
     let mut editor = editor();

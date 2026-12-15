@@ -250,6 +250,48 @@ struct NotificationDrawState {
     count: usize,
     /// The frame time while a notification slides; forces a redraw each frame.
     tick: Option<crate::time::Instant>,
+    progress: Vec<String>,
+}
+
+/// A job shows no indicator until it has run this long, so quick jobs never flash.
+const JOB_PROGRESS_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
+const SPINNER_STEP: std::time::Duration = std::time::Duration::from_millis(100);
+/// With motion off, still repaint now and then: a worker can exit without reporting.
+const JOB_PROGRESS_RECHECK: std::time::Duration = std::time::Duration::from_millis(500);
+const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+const MAX_PROGRESS_LINES: usize = 3;
+
+/// One line per visible background job, and the paints its indicator needs.
+fn job_progress_lines(state: &State, frame: &crate::motion::Frame) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut hidden = 0;
+    for job in state.notifications.jobs() {
+        let elapsed = frame.now.saturating_duration_since(job.started);
+        if elapsed < JOB_PROGRESS_DELAY {
+            frame.wake_at(job.started + JOB_PROGRESS_DELAY);
+            continue;
+        }
+        if lines.len() == MAX_PROGRESS_LINES {
+            hidden += 1;
+            continue;
+        }
+        let mark = if frame.enabled {
+            let steps = elapsed.div_duration_f64(SPINNER_STEP).floor();
+            frame.wake_at(job.started + SPINNER_STEP.mul_f64(steps + 1.0));
+            SPINNER[f64_to_usize(steps) % SPINNER.len()]
+        } else {
+            frame.wake_at(frame.now + JOB_PROGRESS_RECHECK);
+            '•'
+        };
+        lines.push(match job.percent {
+            Some(percent) => format!("{mark} {} {percent}%", job.name),
+            None => format!("{mark} {}", job.name),
+        });
+    }
+    if hidden > 0 {
+        lines.push(format!("+{hidden} more"));
+    }
+    lines
 }
 
 /// Hidden fraction (0 = fully in place) of a notification sliding in or out.
@@ -1357,6 +1399,7 @@ pub(crate) fn wrap_text(text: &str, width: usize) -> Vec<String> {
 fn render_notifications(
     layer: &mut Layer,
     state: &State,
+    progress: &[String],
     motion: &crate::motion::Frame,
     (viewport_rows, viewport_cols): (usize, usize),
 ) {
@@ -1364,6 +1407,7 @@ fn render_notifications(
     render_notifications_to_paint_frame(
         &mut frame,
         state,
+        progress,
         motion,
         (viewport_rows, viewport_cols),
     );
@@ -1440,6 +1484,7 @@ fn paint_notification_box(
 fn render_notifications_to_paint_frame(
     frame: &mut crate::paint::PaintFrame,
     state: &State,
+    progress: &[String],
     motion: &crate::motion::Frame,
     (viewport_rows, viewport_cols): (usize, usize),
 ) {
@@ -1448,6 +1493,20 @@ fn render_notifications_to_paint_frame(
     let mut current_row = viewport_rows.saturating_sub(2);
     let max_width = f64_to_usize(usize_to_f64(viewport_cols) * NOTIFICATION_WIDTH_RATIO);
 
+    // Job progress sits next to the status line, notifications stack above it.
+    if !progress.is_empty() {
+        if !paint_notification_box(
+            frame,
+            &mut current_row,
+            progress,
+            (Color::White, Color::DarkGrey),
+            0.0,
+            viewport_cols,
+        ) {
+            return;
+        }
+        current_row = current_row.saturating_sub(1);
+    }
 
     for notification in notifications.iter_active().rev() {
         let lines = wrap_text(&notification.message, max_width);

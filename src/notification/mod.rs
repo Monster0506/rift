@@ -3,7 +3,7 @@
 
 use crate::error::ErrorSeverity;
 use crate::time::{Instant, SystemTime};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
 /// Maximum number of entries retained in the persistent message log.
@@ -129,6 +129,14 @@ impl Notification {
     }
 }
 
+/// A running, non-silent background job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct JobActivity {
+    pub(crate) name: &'static str,
+    pub(crate) started: Instant,
+    pub(crate) percent: Option<u32>,
+}
+
 /// Manages active notifications
 pub(crate) struct NotificationManager {
     /// Active notifications
@@ -136,6 +144,7 @@ pub(crate) struct NotificationManager {
     /// Dismissed notifications with their dismissal time, kept only while
     /// the dismissal animation plays.
     leaving: Vec<(Notification, Instant)>,
+    jobs: BTreeMap<usize, JobActivity>,
     /// Monotonic generation counter for change detection
     pub(crate) generation: u64,
     /// Ring buffer log of recent messages and job events, capped at
@@ -155,6 +164,7 @@ impl NotificationManager {
         Self {
             notifications: Vec::new(),
             leaving: Vec::new(),
+            jobs: BTreeMap::new(),
             generation: 0,
             message_log: VecDeque::new(),
             overlay_changed: false,
@@ -350,6 +360,45 @@ impl NotificationManager {
         if self.leaving.len() != old_len {
             self.overlay_changed = true;
         }
+    }
+
+    pub(crate) fn job_started(&mut self, id: usize, name: &'static str) {
+        self.jobs.insert(
+            id,
+            JobActivity {
+                name,
+                started: Instant::now(),
+                percent: None,
+            },
+        );
+        // A paint arms the deadline at which the indicator appears.
+        self.overlay_changed = true;
+    }
+
+    pub(crate) fn job_progress(&mut self, id: usize, percent: u32) {
+        if let Some(job) = self.jobs.get_mut(&id) {
+            job.percent = Some(percent.min(100));
+            self.overlay_changed = true;
+        }
+    }
+
+    pub(crate) fn job_ended(&mut self, id: usize) {
+        if self.jobs.remove(&id).is_some() {
+            self.overlay_changed = true;
+        }
+    }
+
+    /// Drop jobs whose worker exited without reporting completion.
+    pub(crate) fn retain_jobs(&mut self, mut live: impl FnMut(usize) -> bool) {
+        let old_len = self.jobs.len();
+        self.jobs.retain(|id, _| live(*id));
+        if self.jobs.len() != old_len {
+            self.overlay_changed = true;
+        }
+    }
+
+    pub(crate) fn jobs(&self) -> impl Iterator<Item = &JobActivity> {
+        self.jobs.values()
     }
 }
 
