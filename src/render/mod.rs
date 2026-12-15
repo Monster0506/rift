@@ -248,6 +248,49 @@ struct CompletionMenuDrawState {
 struct NotificationDrawState {
     generation: u64,
     count: usize,
+    /// The frame time while a notification slides; forces a redraw each frame.
+    tick: Option<crate::time::Instant>,
+}
+
+/// Hidden fraction (0 = fully in place) of a notification sliding in or out.
+/// A notification already shown while motion was off does not slide in later.
+fn notification_slide(
+    frame: &crate::motion::Frame,
+    duration: std::time::Duration,
+    since: crate::time::Instant,
+    entering: bool,
+) -> f64 {
+    let shown_still = frame.still_until.is_some_and(|still| since <= still);
+    if !frame.enabled || duration.is_zero() || (entering && shown_still) {
+        return if entering { 0.0 } else { 1.0 };
+    }
+    // Count the frame that shows the change, so it already moves.
+    let t = (frame.now.saturating_duration_since(since) + crate::time::FRAME_INTERVAL)
+        .div_duration_f64(duration)
+        .min(1.0);
+    if t < 1.0 {
+        frame.request_frame();
+    }
+    let shown = crate::motion::ease_out(t);
+    if entering {
+        1.0 - shown
+    } else {
+        shown
+    }
+}
+
+/// Whether any notification is mid-slide in this frame.
+fn notifications_animating(state: &State, frame: &crate::motion::Frame) -> bool {
+    let duration = std::time::Duration::from_millis(state.settings.motion.notification_duration);
+    if !frame.enabled || duration.is_zero() {
+        return false;
+    }
+    state.notifications.iter_leaving().next().is_some()
+        || state.notifications.iter_active().any(|n| {
+            frame.still_until.is_none_or(|still| n.shown_at() > still)
+                && frame.now.saturating_duration_since(n.shown_at()) + crate::time::FRAME_INTERVAL
+                    < duration
+        })
 }
 
 type InlineAdornment = (usize, usize, String, Color, bool);
@@ -1314,89 +1357,130 @@ pub(crate) fn wrap_text(text: &str, width: usize) -> Vec<String> {
 fn render_notifications(
     layer: &mut Layer,
     state: &State,
-    viewport_rows: usize,
-    viewport_cols: usize,
+    motion: &crate::motion::Frame,
+    (viewport_rows, viewport_cols): (usize, usize),
 ) {
     let mut frame = crate::paint::PaintFrame::new(layer.rows());
-    render_notifications_to_paint_frame(&mut frame, state, viewport_rows, viewport_cols);
+    render_notifications_to_paint_frame(
+        &mut frame,
+        state,
+        motion,
+        (viewport_rows, viewport_cols),
+    );
     crate::paint::rasterize(&frame, layer);
 }
 
 const NOTIFICATION_WIDTH_RATIO: f64 = 0.8;
 
+const fn notification_colors(kind: crate::notification::NotificationType) -> (Color, Color) {
+    match kind {
+        crate::notification::NotificationType::Error => (Color::White, Color::Red),
+        crate::notification::NotificationType::Warning => (Color::Black, Color::Yellow),
+        crate::notification::NotificationType::Info => (Color::White, Color::Blue),
+        crate::notification::NotificationType::Success => (Color::Black, Color::Green),
+    }
+}
+
+/// Paints a right-aligned box bottom-up from `*row`, shifted right by
+/// `hidden` of its width. Returns false once the stack reaches the top.
+fn paint_notification_box(
+    frame: &mut crate::paint::PaintFrame,
+    row: &mut usize,
+    lines: &[String],
+    colors: (Color, Color),
+    hidden: f64,
+    viewport_cols: usize,
+) -> bool {
+    use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+    let (fg, bg) = (Some(colors.0), Some(colors.1));
+    let content_width = lines
+        .iter()
+        .map(|l| UnicodeWidthStr::width(l.as_str()))
+        .max()
+        .unwrap_or(0);
+    let box_width = content_width + 3;
+    let offset = f64_to_usize((usize_to_f64(box_width) * hidden).round());
+    let start_col = viewport_cols.saturating_sub(box_width) + offset;
+    let mut put = |row: usize, col: usize, cell: Cell| {
+        if col < viewport_cols {
+            frame.set_cell(row, col, cell);
+        }
+    };
+
+    for line in lines.iter().rev() {
+        if *row == 0 {
+            return false;
+        }
+        for i in 0..box_width {
+            put(
+                *row,
+                start_col + i,
+                Cell::new(Character::from(' ')).with_colors(fg, bg),
+            );
+        }
+        let mut col = start_col + 2;
+        for ch in line.chars() {
+            let ch_width = ch.width().unwrap_or(1);
+            put(*row, col, Cell::from_char(ch).with_colors(fg, bg));
+            for k in 1..ch_width {
+                put(
+                    *row,
+                    col + k,
+                    Cell::new(Character::from(' ')).with_colors(fg, bg),
+                );
+            }
+            col += ch_width;
+        }
+        *row = row.saturating_sub(1);
+    }
+    true
+}
+
 fn render_notifications_to_paint_frame(
     frame: &mut crate::paint::PaintFrame,
     state: &State,
-    viewport_rows: usize,
-    viewport_cols: usize,
+    motion: &crate::motion::Frame,
+    (viewport_rows, viewport_cols): (usize, usize),
 ) {
-    use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
-
     let notifications = &state.notifications;
-    if notifications.is_empty() {
-        return;
-    }
-
+    let duration = std::time::Duration::from_millis(state.settings.motion.notification_duration);
     let mut current_row = viewport_rows.saturating_sub(2);
     let max_width = f64_to_usize(usize_to_f64(viewport_cols) * NOTIFICATION_WIDTH_RATIO);
 
+
     for notification in notifications.iter_active().rev() {
-        let message = &notification.message;
-        let (fg_color, bg_color) = match notification.kind {
-            crate::notification::NotificationType::Error => (Color::White, Color::Red),
-            crate::notification::NotificationType::Warning => (Color::Black, Color::Yellow),
-            crate::notification::NotificationType::Info => (Color::White, Color::Blue),
-            crate::notification::NotificationType::Success => (Color::Black, Color::Green),
-        };
-
-        let lines = wrap_text(message, max_width);
-        let content_width = lines
-            .iter()
-            .map(|l| UnicodeWidthStr::width(l.as_str()))
-            .max()
-            .unwrap_or(0);
-        let box_width = content_width + 3;
-        let start_col = viewport_cols.saturating_sub(box_width);
-
-        for line in lines.iter().rev() {
-            if current_row == 0 {
-                break;
-            }
-
-            for i in 0..box_width {
-                frame.set_cell(
-                    current_row,
-                    start_col + i,
-                    Cell::new(Character::from(' ')).with_colors(Some(fg_color), Some(bg_color)),
-                );
-            }
-
-            let mut current_col = start_col + 2;
-            for ch in line.chars() {
-                let ch_width = ch.width().unwrap_or(1);
-                frame.set_cell(
-                    current_row,
-                    current_col,
-                    Cell::from_char(ch).with_colors(Some(fg_color), Some(bg_color)),
-                );
-
-                if ch_width > 1 {
-                    let empty_cell = Cell {
-                        content: Character::from(' '),
-                        fg: Some(fg_color),
-                        bg: Some(bg_color),
-                        attrs: crate::layer::CellAttrs::default(),
-                    };
-                    for k in 1..ch_width {
-                        frame.set_cell(current_row, current_col + k, empty_cell);
-                    }
-                }
-                current_col += ch_width;
-            }
-
-            current_row = current_row.saturating_sub(1);
+        let lines = wrap_text(&notification.message, max_width);
+        let hidden = notification_slide(motion, duration, notification.shown_at(), true);
+        let colors = notification_colors(notification.kind);
+        if !paint_notification_box(
+            frame,
+            &mut current_row,
+            &lines,
+            colors,
+            hidden,
+            viewport_cols,
+        ) {
+            return;
         }
+        current_row = current_row.saturating_sub(1);
+    }
 
+    // Dismissed notifications slide out above the ones that remain.
+    for (notification, dismissed) in notifications.iter_leaving().rev() {
+        let lines = wrap_text(&notification.message, max_width);
+        let hidden = notification_slide(motion, duration, *dismissed, false);
+        let colors = notification_colors(notification.kind);
+        if !paint_notification_box(
+            frame,
+            &mut current_row,
+            &lines,
+            colors,
+            hidden,
+            viewport_cols,
+        ) {
+            return;
+        }
         current_row = current_row.saturating_sub(1);
     }
 }

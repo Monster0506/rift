@@ -541,6 +541,81 @@ fn poll_timeout_shrinks_to_the_key_sequence_timeout() {
     assert!(editor.term.polls[0] <= Duration::from_millis(50));
 }
 
+fn set(editor: &mut Editor<FrameTerminal>, name: &str, value: &str) {
+    editor
+        .set_option(
+            name,
+            Some(value),
+            crate::command_line::settings::resolver::OptionScope::Global,
+        )
+        .unwrap();
+}
+
+fn screen_row(editor: &mut Editor<FrameTerminal>, row: usize) -> String {
+    let cols = editor.render_system.compositor.cols();
+    let cells = editor.render_system.compositor.get_composited_slice();
+    cells[row * cols..(row + 1) * cols]
+        .iter()
+        .map(|cell| cell.to_char())
+        .collect()
+}
+
+#[test]
+fn notifications_slide_in_and_out_then_stop_asking_for_frames() {
+    let mut editor = editor();
+    set(&mut editor, "appearance.notification_duration", "150");
+    let row = 22;
+    editor.notify(crate::notification::NotificationType::Info, "file written");
+    editor.update_and_render().unwrap();
+    assert!(!screen_row(&mut editor, row).contains("file written"));
+    assert!(editor.scheduler.animation_at.is_some());
+
+    std::thread::sleep(Duration::from_millis(160));
+    editor.update_and_render().unwrap();
+    assert!(screen_row(&mut editor, row).contains("file written"));
+    assert_eq!(editor.scheduler.animation_at, None);
+
+    editor.state.notifications.clear_all();
+    editor.update_and_render().unwrap();
+    assert!(
+        !screen_row(&mut editor, row).contains("file written"),
+        "slides out"
+    );
+    assert!(editor.scheduler.animation_at.is_some());
+
+    std::thread::sleep(Duration::from_millis(160));
+    editor.update_and_render().unwrap();
+    assert!(!screen_row(&mut editor, row).contains("file"));
+    assert_eq!(editor.scheduler.animation_at, None);
+}
+
+#[test]
+fn notifications_appear_at_once_without_motion() {
+    let mut editor = editor();
+    editor.notify(crate::notification::NotificationType::Info, "file written");
+    editor.update_and_render().unwrap();
+    assert!(screen_row(&mut editor, 22).contains("file written"));
+    assert_eq!(editor.scheduler.animation_at, None);
+}
+
+#[test]
+fn rapid_input_suspends_animation() {
+    let mut editor = editor();
+    set(&mut editor, "appearance.notification_duration", "150");
+    let now = crate::time::Instant::now();
+    editor.scheduler.input_pace.note(now);
+    editor.scheduler.input_pace.note(now);
+    editor.notify(crate::notification::NotificationType::Info, "file written");
+    editor.update_and_render().unwrap();
+    assert!(screen_row(&mut editor, 22).contains("file written"));
+
+    // Once input settles, the notification stays put instead of sliding in late.
+    editor.scheduler.input_pace = crate::motion::InputPace::default();
+    editor.update_and_render().unwrap();
+    assert!(screen_row(&mut editor, 22).contains("file written"));
+    assert_eq!(editor.scheduler.animation_at, None);
+}
+
 #[test]
 fn poll_timeout_shrinks_to_the_next_notification_expiry() {
     let mut editor = editor();

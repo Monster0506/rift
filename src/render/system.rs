@@ -241,6 +241,8 @@ impl RenderSystem {
         let notification_state = NotificationDrawState {
             generation: ctx.state.notifications.generation,
             count: ctx.state.notifications.iter_active().count(),
+            tick: crate::render::notifications_animating(ctx.state, &self.motion)
+                .then_some(self.motion.now),
         };
 
         self.world.add_renderable(
@@ -642,8 +644,8 @@ impl RenderSystem {
                         crate::render::render_notifications(
                             self.compositor.get_layer_mut(*priority),
                             ctx.state,
-                            ctx.viewport.visible_rows(),
-                            ctx.viewport.visible_cols(),
+                            &self.motion,
+                            (ctx.viewport.visible_rows(), ctx.viewport.visible_cols()),
                         );
                     }
                 }

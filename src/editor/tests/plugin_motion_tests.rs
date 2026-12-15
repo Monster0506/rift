@@ -37,6 +37,28 @@ fn settle(editor: &mut Editor<MockTerminal>) {
 }
 
 #[test]
+fn plugin_window_changes_animate_like_key_driven_ones() {
+    let mut editor = moving_editor("one\n");
+    run(&mut editor, "_G.right = rift.win():split({dir = 'right'})");
+    assert!(animating(&mut editor), "split opens with motion");
+    assert!(editor.split_frame.is_some());
+    settle(&mut editor);
+
+    run(&mut editor, "_G.right:resize({width = 10})");
+    assert!(animating(&mut editor), "resize slides the divider");
+    settle(&mut editor);
+
+    run(&mut editor, "_G.below = _G.right:split({dir = 'down'})");
+    settle(&mut editor);
+    run(&mut editor, "_G.below:close()");
+    assert!(animating(&mut editor), "close shrinks the window away");
+    settle(&mut editor);
+
+    run(&mut editor, "rift.notify('hello', 'info')");
+    assert!(animating(&mut editor), "notification slides in");
+}
+
+#[test]
 fn closing_the_last_split_grows_the_kept_window_then_draws_it_alone() {
     let mut editor = moving_editor(&numbered_rows());
     run(&mut editor, "_G.right = rift.win():split({dir = 'right'})");

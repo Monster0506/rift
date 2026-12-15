@@ -173,6 +173,14 @@ impl<T: TerminalBackend> Editor<T> {
 
         self.refresh_search_highlights();
         self.state.notifications.prune_expired();
+        let exit = if self.render_system.motion.enabled {
+            std::time::Duration::from_millis(self.state.settings.motion.notification_duration)
+        } else {
+            std::time::Duration::ZERO
+        };
+        self.state
+            .notifications
+            .prune_leaving(self.render_system.motion.now, exit);
         let gutter_width = self.active_gutter_cols(doc_id);
 
         let visible_rows = self.render_system.viewport.visible_rows();

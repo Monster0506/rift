@@ -115,11 +115,17 @@ impl Notification {
         }
     }
 
+    /// When the notification first appeared.
+    #[must_use]
+    pub(crate) const fn shown_at(&self) -> Instant {
+        self.timestamp
+    }
+
     /// Check if the notification has expired
     #[must_use]
     fn is_expired(&self, now: Instant) -> bool {
         self.ttl
-            .is_some_and(|ttl| now.duration_since(self.timestamp) > ttl)
+            .is_some_and(|ttl| now.duration_since(self.timestamp) >= ttl)
     }
 }
 
@@ -127,6 +133,9 @@ impl Notification {
 pub(crate) struct NotificationManager {
     /// Active notifications
     notifications: Vec<Notification>,
+    /// Dismissed notifications with their dismissal time, kept only while
+    /// the dismissal animation plays.
+    leaving: Vec<(Notification, Instant)>,
     /// Monotonic generation counter for change detection
     pub(crate) generation: u64,
     /// Ring buffer log of recent messages and job events, capped at
@@ -145,6 +154,7 @@ impl NotificationManager {
     pub(crate) const fn new() -> Self {
         Self {
             notifications: Vec::new(),
+            leaving: Vec::new(),
             generation: 0,
             message_log: VecDeque::new(),
             overlay_changed: false,
@@ -264,7 +274,7 @@ impl NotificationManager {
         self.message_log.iter().cloned().collect()
     }
 
-    /// Check if there are any notifications
+    #[cfg(test)]
     #[must_use]
     pub(crate) const fn is_empty(&self) -> bool {
         self.notifications.is_empty()
@@ -295,9 +305,13 @@ impl NotificationManager {
     /// Prune expired notifications
     pub(crate) fn prune_expired(&mut self) {
         let now = Instant::now();
-        let old_len = self.notifications.len();
-        self.notifications.retain(|n| !n.is_expired(now));
-        if self.notifications.len() != old_len {
+        let old_len = self.leaving.len();
+        self.leaving.extend(
+            self.notifications
+                .extract_if(.., |n| n.is_expired(now))
+                .map(|n| (n, now)),
+        );
+        if self.leaving.len() != old_len {
             self.overlay_changed = true;
             self.generation += 1;
         }
@@ -305,7 +319,8 @@ impl NotificationManager {
 
     /// Clear the last notification
     pub(crate) fn clear_last(&mut self) {
-        if self.notifications.pop().is_some() {
+        if let Some(last) = self.notifications.pop() {
+            self.leaving.push((last, Instant::now()));
             self.overlay_changed = true;
             self.generation += 1;
         }
@@ -314,9 +329,26 @@ impl NotificationManager {
     /// Clear all notifications
     pub(crate) fn clear_all(&mut self) {
         if !self.notifications.is_empty() {
-            self.notifications.clear();
+            let now = Instant::now();
+            self.leaving
+                .extend(self.notifications.drain(..).map(|n| (n, now)));
             self.overlay_changed = true;
             self.generation += 1;
+        }
+    }
+
+    /// Dismissed notifications still animating out, oldest first.
+    pub(crate) fn iter_leaving(&self) -> impl DoubleEndedIterator<Item = &(Notification, Instant)> {
+        self.leaving.iter()
+    }
+
+    /// Forget dismissed notifications whose exit animation of `keep` has ended.
+    pub(crate) fn prune_leaving(&mut self, now: Instant, keep: Duration) {
+        let old_len = self.leaving.len();
+        self.leaving
+            .retain(|(_, dismissed)| now.saturating_duration_since(*dismissed) < keep);
+        if self.leaving.len() != old_len {
+            self.overlay_changed = true;
         }
     }
 }

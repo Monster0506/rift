@@ -324,6 +324,7 @@ fn test_expiration_logic() {
 
     assert!(n_expired.is_expired(check_time));
     assert!(!n_active.is_expired(check_time));
+    assert!(n_active.is_expired(now + ttl));
     assert!(!n_perma.is_expired(check_time));
 }
 
