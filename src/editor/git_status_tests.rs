@@ -1043,6 +1043,7 @@ fn git_blame_replay_renders_metadata_to_the_left_of_source() {
     let path = dir.path().join("tracked.txt");
     let backend = ReplayBackend::new(Vec::new(), 24, 160);
     let mut editor = Editor::with_file(backend, Some(&path.display().to_string())).unwrap();
+    editor.state.settings.motion = crate::motion::MotionSettings::STILL;
     drain_jobs_replay(&mut editor);
 
     let keys = crate::key::notation::parse_key_sequence(":G blame<CR>").unwrap();

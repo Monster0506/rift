@@ -77,6 +77,7 @@ fn editor() -> Editor<FrameTerminal> {
         polls: Vec::new(),
     };
     let mut editor = Editor::new(terminal).unwrap();
+    editor.state.settings.motion = crate::motion::MotionSettings::STILL;
     editor
         .set_option(
             "editor.poll_rate",

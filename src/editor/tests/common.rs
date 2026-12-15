@@ -3,12 +3,14 @@ use crate::document::ops::{Edit, EditSource};
 use crate::test_utils::MockTerminal;
 
 pub(super) fn create_editor() -> Editor<MockTerminal> {
-    let term = MockTerminal::new(24, 80);
-    Editor::new(term).unwrap()
+    create_editor_sized(24, 80)
 }
 
+/// Motion is off so assertions see settled frames, not animation steps.
 pub(super) fn create_editor_sized(rows: u16, cols: u16) -> Editor<MockTerminal> {
-    Editor::new(MockTerminal::new(rows, cols)).unwrap()
+    let mut editor = Editor::new(MockTerminal::new(rows, cols)).unwrap();
+    editor.state.settings.motion = crate::motion::MotionSettings::STILL;
+    editor
 }
 
 pub(super) fn render_ascii(editor: &mut Editor<MockTerminal>) -> String {

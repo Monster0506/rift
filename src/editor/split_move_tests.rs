@@ -97,6 +97,7 @@ fn setup(
 ) {
     let term = MockTerminal::new(50, 80);
     let mut editor = Editor::with_file(term, Some(path_a.to_str().unwrap())).expect("editor init");
+    editor.state.settings.motion = crate::motion::MotionSettings::STILL;
     process_jobs(&mut editor);
 
     let win_a = editor.split_tree.focused_window_id();
@@ -334,6 +335,7 @@ fn four_pane_move_a_down() {
 
     let term = MockTerminal::new(50, 80);
     let mut editor = Editor::with_file(term, Some(pa.to_str().unwrap())).expect("editor init");
+    editor.state.settings.motion = crate::motion::MotionSettings::STILL;
     process_jobs(&mut editor);
     let win_a = editor.split_tree.focused_window_id();
 
@@ -401,6 +403,7 @@ fn three_horizontal_wl_on_a_swaps_with_b() {
 
     let term = MockTerminal::new(50, 80);
     let mut editor = Editor::with_file(term, Some(pa.to_str().unwrap())).expect("editor init");
+    editor.state.settings.motion = crate::motion::MotionSettings::STILL;
     process_jobs(&mut editor);
     let win_a = editor.split_tree.focused_window_id();
 
@@ -539,6 +542,7 @@ fn single_window_no_border_highlight() {
 
     let term = MockTerminal::new(50, 80);
     let mut editor = Editor::with_file(term, Some(pa.to_str().unwrap())).expect("editor init");
+    editor.state.settings.motion = crate::motion::MotionSettings::STILL;
     process_jobs(&mut editor);
 
     editor.update_and_render().unwrap();
