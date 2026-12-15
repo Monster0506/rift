@@ -39,6 +39,7 @@ mod layer;
 mod lsp;
 mod message;
 mod mode;
+mod motion;
 mod movement;
 mod notification;
 mod num;
