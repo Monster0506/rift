@@ -329,12 +329,20 @@ impl<T: TerminalBackend> Editor<T> {
         ))
     }
 
-    pub(super) fn handle_job_message(&mut self, msg: crate::job_manager::JobMessage) {
-        for doc in self.document_manager.documents_iter() {
+    /// A preview can change its buffer kind without changing its document ID.
+    /// Capture the current handle and kind at dispatch, not on every tick.
+    pub(super) fn spawn_document_job(&mut self, job: impl crate::job_manager::Job) -> usize {
+        if let Some(doc) = job
+            .target_document_id()
+            .and_then(|id| self.document_manager.get_document(id))
+        {
             self.job_manager
                 .register_document_handle(doc.handle(), doc.buffer_kind_id());
         }
+        self.job_manager.spawn(job)
+    }
 
+    pub(super) fn handle_job_message(&mut self, msg: crate::job_manager::JobMessage) {
         self.job_manager.update_job_state(&msg);
         match msg {
             JobMessage::Started(id, silent) => {

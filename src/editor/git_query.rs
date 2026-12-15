@@ -35,7 +35,7 @@ impl<T: TerminalBackend> Editor<T> {
         let doc = self.document_manager.get_document(doc_id)?;
         let repo_root = doc.git_repo_root()?.to_path_buf();
         let (query, view) = doc.git_view_query()?;
-        Some(self.job_manager.spawn(GitJob::new(
+        Some(self.spawn_document_job(GitJob::new(
             repo_root,
             query,
             view,
@@ -71,7 +71,7 @@ impl<T: TerminalBackend> Editor<T> {
             args.extend(["--", &path_arg]);
             GitQuery::new(args)
         };
-        self.job_manager.spawn(GitJob::new(
+        self.spawn_document_job(GitJob::new(
             repo_root,
             query,
             GitView::Diff,
@@ -89,7 +89,7 @@ impl<T: TerminalBackend> Editor<T> {
         repo_root: PathBuf,
         sha: String,
     ) {
-        self.job_manager.spawn(GitJob::new(
+        self.spawn_document_job(GitJob::new(
             repo_root,
             GitQuery::new(["show", sha.as_str()]),
             GitView::Text,

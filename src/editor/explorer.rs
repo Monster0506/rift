@@ -74,7 +74,7 @@ impl<T: TerminalBackend> Editor<T> {
             new_path,
             show_hidden,
         );
-        self.job_manager.spawn(job);
+        self.spawn_document_job(job);
     }
 
     fn explorer_target_doc(&self) -> (crate::document::DocumentId, bool) {
@@ -257,7 +257,7 @@ impl<T: TerminalBackend> Editor<T> {
         }
 
         let job = crate::job_manager::jobs::explorer::DirectoryListJob::new(dir_doc_id, dir, false);
-        self.job_manager.spawn(job);
+        self.spawn_document_job(job);
     }
 
     pub(super) fn close_split_panel(&mut self) {
@@ -703,7 +703,7 @@ impl<T: TerminalBackend> Editor<T> {
             target_path.clone(),
             false,
         );
-        let job_id = self.job_manager.spawn(job);
+        let job_id = self.spawn_document_job(job);
         self.scheduler.explorer_preview = Some(PendingExplorerPreview {
             path: target_path,
             job_id,
@@ -940,7 +940,7 @@ impl<T: TerminalBackend> Editor<T> {
             path,
             new_show_hidden,
         );
-        self.job_manager.spawn(job);
+        self.spawn_document_job(job);
     }
 
     pub(super) fn handle_explorer_refresh(&mut self) {
@@ -977,7 +977,7 @@ impl<T: TerminalBackend> Editor<T> {
             path,
             show_hidden,
         );
-        self.job_manager.spawn(job);
+        self.spawn_document_job(job);
     }
 
     pub(super) fn handle_undotree_refresh(&mut self) {
@@ -995,11 +995,10 @@ impl<T: TerminalBackend> Editor<T> {
         else {
             return;
         };
-        self.job_manager
-            .spawn(crate::job_manager::jobs::undotree::UndoTreeRenderJob::new(
-                id,
-                linked.history.clone(),
-            ));
+        self.spawn_document_job(crate::job_manager::jobs::undotree::UndoTreeRenderJob::new(
+            id,
+            linked.history.clone(),
+        ));
     }
 
     pub(super) fn apply_directory_diff(
@@ -1084,7 +1083,7 @@ impl<T: TerminalBackend> Editor<T> {
             dir_path,
             dir_show_hidden,
         );
-        self.job_manager.spawn(reload);
+        self.spawn_document_job(reload);
         result
     }
 }
