@@ -101,6 +101,9 @@ impl LayerPriority {
     pub(crate) const STATUS_BAR: Self = Self(10);
     /// Floating windows like command line, dialogs
     pub(crate) const FLOATING_WINDOW: Self = Self(20);
+    /// Floats opened by plugins, below editor popups such as hover.
+    #[cfg(feature = "plugins")]
+    pub(crate) const PLUGIN_FLOAT: Self = Self(25);
     /// Popup menus like autocomplete
     #[cfg(any(feature = "plugins", feature = "lsp", test))]
     pub(crate) const POPUP: Self = Self(30);

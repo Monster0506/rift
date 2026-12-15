@@ -126,6 +126,8 @@ impl<T: TerminalBackend> Editor<T> {
             plugin_ui: super::plugin_ui::PluginUi::default(),
             #[cfg(any(feature = "plugins", feature = "lsp"))]
             popup: crate::floating_window::popup::Popup::default(),
+            #[cfg(feature = "plugins")]
+            plugin_floats: crate::floating_window::plugin_float::FloatStack::default(),
             clipboard_ring: crate::clipboard::ClipboardRing::new(),
             system_clipboard_cache: crate::clipboard::SystemClipboardCache::new(),
             clipboard_panel_register: None,

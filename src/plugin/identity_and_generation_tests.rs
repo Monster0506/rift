@@ -55,7 +55,7 @@ fn host_generation_lifecycle_and_mutation_filtering() {
     assert_eq!(host.generation_status(gen), Some(GenerationStatus::Active));
 
     // Native mutation is always queued
-    host.queue_mutation(PluginMutation::CloseFloat);
+    host.queue_mutation(PluginMutation::CloseFloat { id: 1 });
 
     // Active generation mutation is accepted
     assert!(host.queue_mutation_with_origin(
@@ -84,7 +84,7 @@ fn host_generation_lifecycle_and_mutation_filtering() {
     // Drain discards the retiring generation's mutation and preserves native
     let drained: Vec<PluginMutation> = host.drain_mutations().collect();
     assert_eq!(drained.len(), 1);
-    assert!(matches!(drained[0], PluginMutation::CloseFloat));
+    assert!(matches!(drained[0], PluginMutation::CloseFloat { id: 1 }));
 }
 
 #[test]
@@ -95,7 +95,7 @@ fn discard_mutations_for_generation_explicitly() {
     let gen1 = host.new_generation(pid1);
     let gen2 = host.new_generation(pid2);
 
-    host.queue_mutation_with_origin(PluginMutation::CloseFloat, gen1);
+    host.queue_mutation_with_origin(PluginMutation::CloseFloat { id: 1 }, gen1);
     host.queue_mutation_with_origin(
         PluginMutation::SaveBuffer {
             buf: DocumentId::new(1),

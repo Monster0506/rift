@@ -713,6 +713,36 @@ fn plugin_frame_callbacks_run_once_per_frame_after_the_last_paint() {
 
 #[cfg(feature = "plugins")]
 #[test]
+fn a_plugin_slides_a_float_down_one_row_per_frame() {
+    let mut editor = editor();
+    editor.plugin_host.mark_lua_used();
+    editor.update_and_render().unwrap();
+    lua(
+        &editor,
+        "_G.toast = rift.ui.float({ lines = { 'toast' }, row = 1, col = 0, focus = false }) \
+         local function slide() \
+           local row = _G.row + 1 \
+           _G.row = row \
+           _G.toast:update({ row = row }) \
+           if row < 4 then rift.anim.frame(slide) end \
+         end \
+         _G.row = 1 rift.anim.frame(slide)",
+    );
+    editor.apply_plugin_mutations();
+    for row in 2..=4 {
+        wait_for_plugin_frame(&mut editor);
+        assert!(
+            screen_row(&mut editor, row).starts_with("│toast"),
+            "frame {row}: {:?}",
+            screen_row(&mut editor, row)
+        );
+        assert!(!screen_row(&mut editor, row - 1).contains("toast"));
+    }
+    assert_eq!(editor.plugin_frame_at(Instant::now()), None);
+}
+
+#[cfg(feature = "plugins")]
+#[test]
 fn plugin_frames_report_still_during_rapid_input_and_can_be_cancelled() {
     let mut editor = editor();
     editor.plugin_host.mark_lua_used();

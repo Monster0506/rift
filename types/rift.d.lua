@@ -327,13 +327,20 @@ function Win:resize(opts) end
 ---@class FloatOpts
 ---@field title? string
 ---@field lines string[]
+---@field row? integer top screen row, 1-based like `Win:screen_pos`; centered when omitted
+---@field col? integer left screen column, 0-based; centered when omitted
+---@field width? integer outer width including the border (at least 3); fits the lines when omitted
+---@field height? integer outer height including the border (at least 3); fits the lines when omitted
+---@field focus? boolean takes Esc (close) and j/k/PageUp/PageDown (scroll); default true
 
+---Several floats can be open at once; later ones draw on top.
 ---@class Float
 local Float = {}
 ---@return boolean
 function Float:is_valid() end
 function Float:close() end
----@param opts FloatOpts
+---Changes only the fields given, so a float can move without resending its lines.
+---@param opts FloatOpts|{ lines?: string[] }
 function Float:update(opts) end
 
 ---@class JobOpts

@@ -249,8 +249,8 @@ struct LuaSharedState {
     written: std::collections::HashSet<u64>,
     win_failures: std::collections::HashMap<u64, String>,
     env_overrides: std::collections::HashMap<String, Option<String>>,
-    float_open: Option<u64>,
-    float_title: Option<String>,
+    /// Open plugin floats by id, as their plugins last described them.
+    floats: std::collections::BTreeMap<u64, crate::floating_window::plugin_float::FloatSpec>,
     next_float_id: u64,
     /// Snapshot of LSP diagnostics: `normalized_uri` -> [(line, col, severity, message)].
     /// severity: 1=error, 2=warning, 3=info, 4=hint
@@ -593,8 +593,7 @@ impl LuaSharedState {
             written: std::collections::HashSet::new(),
             win_failures: std::collections::HashMap::new(),
             env_overrides: std::collections::HashMap::new(),
-            float_open: None,
-            float_title: None,
+            floats: std::collections::BTreeMap::new(),
             next_float_id: 0,
             lsp_diagnostics: std::collections::HashMap::new(),
             lsp_clients: Vec::new(),

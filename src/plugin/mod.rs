@@ -262,10 +262,15 @@ pub(crate) enum PluginMutation {
     ResumeSave {
         request: events::SaveRequestId,
     },
-    /// Open a plugin-owned floating window.
-    OpenFloat(crate::floating_window::popup::PopupContent),
-    /// Close the currently open plugin float.
-    CloseFloat,
+    /// Open plugin float `id`, or replace what it shows.
+    OpenFloat {
+        id: u64,
+        float: crate::floating_window::plugin_float::FloatSpec,
+    },
+    /// Close plugin float `id`.
+    CloseFloat {
+        id: u64,
+    },
     ExecAction(crate::action::Action),
     FeedMappedKeys(Vec<crate::key::Key>),
     /// `keys` is key notation (e.g. `"<C-p>"`, `"<C-S-Left>"`, `"<F5>"`, `"gg"`; see

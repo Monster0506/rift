@@ -28,16 +28,6 @@ impl PopupContent {
         self.anchor_row = Some(row);
         self
     }
-
-    #[cfg(all(test, feature = "plugins"))]
-    pub(crate) fn title(&self) -> &str {
-        &self.title
-    }
-
-    #[cfg(all(test, feature = "plugins"))]
-    pub(crate) fn lines(&self) -> &[String] {
-        &self.lines
-    }
 }
 
 #[derive(Debug, Default)]

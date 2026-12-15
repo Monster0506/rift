@@ -1000,7 +1000,7 @@ fn test_ui_float_returns_an_interned_handle_and_opens_the_popup() {
         .drain_mutations()
         .into_iter()
         .filter_map(|m| match m {
-            PluginMutation::OpenFloat(f) => Some((f.title().to_string(), f.lines().to_vec())),
+            PluginMutation::OpenFloat { float, .. } => Some((float.title, float.lines)),
             _ => None,
         })
         .collect();
@@ -1011,31 +1011,45 @@ fn test_ui_float_returns_an_interned_handle_and_opens_the_popup() {
 }
 
 #[test]
-fn test_ui_float_update_close_and_replacement() {
+fn test_ui_float_update_close_and_several_open() {
     let host = make_host();
     assert!(host
         .exec(
             "local f = rift.ui.float({ lines = { 'a' }, title = 'T' })
              f:update({ lines = { 'b', 'c' } })
+             f:update({ row = 3, col = 4, width = 10, height = 5, focus = false })
              f:close()
              assert(not f:is_valid() and #rift.ui.floats() == 0)
              assert(not pcall(function() f:update({ lines = { 'x' } }) end))
              f:close()
              local g = rift.ui.float({ lines = { 'one' } })
              local h = rift.ui.float({ lines = { 'two' } })
-             assert(not g:is_valid() and h:is_valid() and g ~= h)"
+             assert(g:is_valid() and h:is_valid() and g ~= h)
+             local open = rift.ui.floats()
+             assert(#open == 2 and open[1] == g and open[2] == h)"
         )
         .is_none());
     let mutations = host.drain_mutations();
-    let updated = mutations.iter().find_map(|m| match m {
-        PluginMutation::OpenFloat(f) if f.lines().len() == 2 => Some(f.title().to_string()),
-        _ => None,
-    });
-    assert_eq!(updated.as_deref(), Some("T"));
+    let opened: Vec<_> = mutations
+        .iter()
+        .filter_map(|m| match m {
+            PluginMutation::OpenFloat { float, .. } => Some(float.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(opened[1].title, "T", "an update keeps fields it leaves out");
+    assert_eq!(opened[1].lines, ["b", "c"]);
+    let moved = &opened[2];
+    assert_eq!(moved.lines, ["b", "c"], "moving keeps the lines");
+    assert_eq!(
+        (moved.row, moved.col, moved.width, moved.height, moved.focus),
+        (Some(2), Some(4), Some(10), Some(5), false),
+        "row is 1-based like Win:screen_pos"
+    );
     assert_eq!(
         mutations
             .iter()
-            .filter(|m| matches!(m, PluginMutation::CloseFloat))
+            .filter(|m| matches!(m, PluginMutation::CloseFloat { .. }))
             .count(),
         1
     );
@@ -1050,11 +1064,27 @@ fn test_ui_float_rejects_unknown_and_invalid_options() {
             "unknown option \"border\"",
         ),
         (
-            "rift.ui.float({ lines = { 'a' }, focus = true })",
-            "unknown option \"focus\"",
+            "rift.ui.float({ lines = { 'a' }, anchor = 1 })",
+            "unknown option \"anchor\"",
         ),
         ("rift.ui.float({})", "needs lines"),
         ("rift.ui.float({ lines = 'a' })", "lines"),
+        (
+            "rift.ui.float({ lines = { 'a' }, row = 0 })",
+            "row must be at least 1",
+        ),
+        (
+            "rift.ui.float({ lines = { 'a' }, col = -1 })",
+            "col must be at least 0",
+        ),
+        (
+            "rift.ui.float({ lines = { 'a' }, width = 2 })",
+            "width must be at least 3",
+        ),
+        (
+            "rift.ui.float({ lines = { 'a' }, height = 1 })",
+            "height must be at least 3",
+        ),
     ] {
         let error = host
             .exec(call)

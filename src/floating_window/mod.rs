@@ -732,6 +732,8 @@ impl FloatingWindow {
     }
 }
 
+#[cfg(feature = "plugins")]
+pub(crate) mod plugin_float;
 #[cfg(any(feature = "plugins", feature = "lsp"))]
 pub(crate) mod popup;
 

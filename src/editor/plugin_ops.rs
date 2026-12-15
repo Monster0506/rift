@@ -639,8 +639,8 @@ impl<T: TerminalBackend> Editor<T> {
             PluginMutation::Notify { .. }
             | PluginMutation::NotifyTimed { .. }
             | PluginMutation::Log { .. }
-            | PluginMutation::OpenFloat(_)
-            | PluginMutation::CloseFloat
+            | PluginMutation::OpenFloat { .. }
+            | PluginMutation::CloseFloat { .. }
             | PluginMutation::ExecAction(_)
             | PluginMutation::SetOption { .. }
             | PluginMutation::SetSearchPattern(_)
@@ -789,8 +789,10 @@ impl<T: TerminalBackend> Editor<T> {
                     message,
                 );
             }
-            PluginMutation::OpenFloat(content) => self.popup.open(content),
-            PluginMutation::CloseFloat => self.popup.close(),
+            PluginMutation::OpenFloat { id, float } => self.plugin_floats.open(id, float),
+            PluginMutation::CloseFloat { id } => {
+                self.plugin_floats.close(id);
+            }
             PluginMutation::ExecAction(action) => {
                 self.handle_action(&action);
             }

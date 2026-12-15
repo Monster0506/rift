@@ -1,10 +1,11 @@
 use super::{LuaSharedState, PluginMutation};
-use crate::floating_window::popup::PopupContent;
+use crate::floating_window::plugin_float::{FloatSpec, MIN_SIZE};
 use mlua::prelude::*;
 use std::cell::RefCell;
 use std::rc::Rc;
 
 const REGISTRY_KEY: &str = "rift.float_handles";
+const OPTIONS: &[&str] = &["lines", "title", "row", "col", "width", "height", "focus"];
 
 pub(super) struct FloatHandle {
     id: u64,
@@ -36,50 +37,78 @@ fn float_value(lua: &Lua, id: u64) -> LuaResult<LuaValue> {
     Ok(LuaValue::UserData(handle))
 }
 
-fn content(opts: &LuaTable, fallback_title: Option<&str>) -> LuaResult<PopupContent> {
-    super::prompts_api::reject_unknown(opts, "rift.ui.float", &["lines", "title"])?;
-    let lines: Vec<String> = match opts.get::<LuaValue>("lines")? {
+/// A whole number option no smaller than `min`, or `None` when absent.
+fn size_option(opts: &LuaTable, what: &str, name: &str, min: i64) -> LuaResult<Option<usize>> {
+    opts.get::<Option<i64>>(name)?
+        .map(|value| {
+            usize::try_from(value)
+                .ok()
+                .filter(|_| value >= min)
+                .ok_or_else(|| error(format!("{what}: {name} must be at least {min}")))
+        })
+        .transpose()
+}
+
+/// The float `opts` describe. Fields `opts` leaves out keep their value from
+/// `base`, so an update can move a float without resending its lines.
+fn spec(opts: &LuaTable, base: Option<&FloatSpec>, what: &str) -> LuaResult<FloatSpec> {
+    super::prompts_api::reject_unknown(opts, what, OPTIONS)?;
+    let lines = match opts.get::<LuaValue>("lines")? {
         LuaValue::Table(table) => table
             .sequence_values::<String>()
             .collect::<LuaResult<_>>()?,
-        LuaValue::Nil => return Err(error("rift.ui.float needs lines")),
-        _ => return Err(error("rift.ui.float: lines must be a list of strings")),
+        LuaValue::Nil => base
+            .map(|base| base.lines.clone())
+            .ok_or_else(|| error(format!("{what} needs lines")))?,
+        _ => return Err(error(format!("{what}: lines must be a list of strings"))),
     };
-    let title = match opts.get::<Option<String>>("title")? {
-        Some(title) => title,
-        None => fallback_title.unwrap_or_default().to_string(),
-    };
-    Ok(PopupContent::new(title, lines))
-}
-
-fn is_open(lua: &Lua, id: u64) -> LuaResult<bool> {
-    Ok(shared_state(lua)?.borrow().float_open == Some(id))
+    let min_size = i64::try_from(MIN_SIZE).unwrap_or(i64::MAX);
+    Ok(FloatSpec {
+        title: opts
+            .get::<Option<String>>("title")?
+            .or_else(|| base.map(|base| base.title.clone()))
+            .unwrap_or_default(),
+        lines,
+        row: size_option(opts, what, "row", 1)?
+            .map(|row| row - 1)
+            .or_else(|| base.and_then(|base| base.row)),
+        col: size_option(opts, what, "col", 0)?.or_else(|| base.and_then(|base| base.col)),
+        width: size_option(opts, what, "width", min_size)?
+            .or_else(|| base.and_then(|base| base.width)),
+        height: size_option(opts, what, "height", min_size)?
+            .or_else(|| base.and_then(|base| base.height)),
+        focus: opts
+            .get::<Option<bool>>("focus")?
+            .unwrap_or_else(|| base.is_none_or(|base| base.focus)),
+    })
 }
 
 impl mlua::UserData for FloatHandle {
     fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method("is_valid", |lua, this, ()| is_open(lua, this.id));
+        methods.add_method("is_valid", |lua, this, ()| {
+            Ok(shared_state(lua)?.borrow().floats.contains_key(&this.id))
+        });
         methods.add_method("close", |lua, this, ()| {
             let shared = shared_state(lua)?;
             let mut state = shared.borrow_mut();
-            if state.float_open == Some(this.id) {
-                state.float_open = None;
-                state.float_title = None;
-                state.mutations.push(PluginMutation::CloseFloat);
+            if state.floats.remove(&this.id).is_some() {
+                state
+                    .mutations
+                    .push(PluginMutation::CloseFloat { id: this.id });
             }
             Ok(())
         });
         methods.add_method("update", |lua, this, opts: LuaTable| {
             let shared = shared_state(lua)?;
             let mut state = shared.borrow_mut();
-            if state.float_open != Some(this.id) {
+            let Some(current) = state.floats.get(&this.id) else {
                 return Err(error(format!("float {} is closed", this.id)));
-            }
-            let popup = content(&opts, state.float_title.as_deref())?;
-            if let Some(title) = opts.get::<Option<String>>("title")? {
-                state.float_title = Some(title);
-            }
-            state.mutations.push(PluginMutation::OpenFloat(popup));
+            };
+            let float = spec(&opts, Some(current), "float:update")?;
+            state.floats.insert(this.id, float.clone());
+            state
+                .mutations
+                .push(PluginMutation::OpenFloat { id: this.id, float });
             Ok(())
         });
         methods.add_meta_method(LuaMetaMethod::ToString, |_, this, ()| {
@@ -97,15 +126,15 @@ pub(super) fn register(
     ui.set(
         "float",
         lua.create_function(move |lua, opts: LuaTable| {
-            let popup = content(&opts, None)?;
-            let title = opts.get::<Option<String>>("title")?;
+            let float = spec(&opts, None, "rift.ui.float")?;
             let id = {
                 let mut state = sh.borrow_mut();
                 state.next_float_id += 1;
                 let id = state.next_float_id;
-                state.float_open = Some(id);
-                state.float_title = title;
-                state.mutations.push(PluginMutation::OpenFloat(popup));
+                state.floats.insert(id, float.clone());
+                state
+                    .mutations
+                    .push(PluginMutation::OpenFloat { id, float });
                 id
             };
             float_value(lua, id)
@@ -115,9 +144,9 @@ pub(super) fn register(
     ui.set(
         "floats",
         lua.create_function(move |lua, ()| {
-            let open = sh.borrow().float_open;
+            let ids: Vec<u64> = sh.borrow().floats.keys().copied().collect();
             let list = lua.create_table()?;
-            if let Some(id) = open {
+            for id in ids {
                 list.push(float_value(lua, id)?)?;
             }
             Ok(list)

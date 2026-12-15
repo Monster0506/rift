@@ -92,6 +92,50 @@ fn ease_out_matches_the_editor_curve() {
     );
 }
 
+fn screen<T: crate::term::TerminalBackend>(editor: &mut Editor<T>) -> Vec<String> {
+    editor.update_and_render().unwrap();
+    let cols = editor.render_system.compositor.cols();
+    editor
+        .render_system
+        .compositor
+        .get_composited_slice()
+        .chunks(cols)
+        .map(|row| row.iter().map(|cell| cell.to_char()).collect())
+        .collect()
+}
+
+#[test]
+fn several_plugin_floats_show_where_their_plugins_put_them() {
+    let mut editor = moving_editor("text\n");
+    run(
+        &mut editor,
+        "_G.a = rift.ui.float({ lines = { 'alpha' }, row = 3, col = 10, width = 9 }) \
+         _G.b = rift.ui.float({ lines = { 'beta' }, row = 8, col = 30, width = 8 })",
+    );
+    let span = |row: &str, start: usize, end: usize| -> String {
+        row.chars().skip(start).take(end - start).collect()
+    };
+    let rows = screen(&mut editor);
+    assert_eq!(span(&rows[2], 10, 19), "╭───────╮");
+    assert_eq!(span(&rows[3], 10, 19), "│alpha  │");
+    assert_eq!(span(&rows[8], 30, 38), "│beta  │");
+
+    run(&mut editor, "_G.a:update({ row = 12, col = 0 })");
+    let rows = screen(&mut editor);
+    assert!(!rows[3].contains("alpha"), "the old position is erased");
+    assert_eq!(
+        span(&rows[12], 0, 9),
+        "│alpha  │",
+        "moved without resending lines"
+    );
+
+    run(&mut editor, "_G.a:close() _G.b:close()");
+    let rows = screen(&mut editor);
+    assert!(rows
+        .iter()
+        .all(|row| !row.contains("alpha") && !row.contains("beta")));
+}
+
 fn numbered_rows() -> String {
     (0..200).map(|i| format!("row{i:03}\n")).collect()
 }

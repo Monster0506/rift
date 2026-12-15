@@ -863,6 +863,16 @@ impl<T: TerminalBackend> Editor<T> {
     #[cfg(any(feature = "plugins", feature = "lsp"))]
     fn render_popup(&mut self) {
         crate::perf_span!("render_popup", crate::perf::PerfFields::default());
+        #[cfg(feature = "plugins")]
+        if self.plugin_floats.needs_paint() {
+            let layer = self
+                .render_system
+                .compositor
+                .get_layer_mut(crate::layer::LayerPriority::PLUGIN_FLOAT);
+            let fg = self.state.settings.editor_fg();
+            let bg = self.state.settings.editor_bg();
+            self.plugin_floats.render_into(layer, fg, bg);
+        }
         if self.popup.is_open() {
             let layer = self
                 .render_system

@@ -202,6 +202,8 @@ pub struct Editor<T: TerminalBackend> {
     plugin_ui: plugin_ui::PluginUi,
     #[cfg(any(feature = "plugins", feature = "lsp"))]
     popup: crate::floating_window::popup::Popup,
+    #[cfg(feature = "plugins")]
+    plugin_floats: crate::floating_window::plugin_float::FloatStack,
     clipboard_ring: crate::clipboard::ClipboardRing,
     system_clipboard_cache: crate::clipboard::SystemClipboardCache,
     clipboard_panel_register: Option<ClipboardPanelRegister>,
