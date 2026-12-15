@@ -35,7 +35,15 @@ pub(crate) struct Viewport {
     /// Fractional scroll offset in [0.0, 1.0) below `top_line`; no current
     /// caller reads this, and `top_line()` stays integer-only.
     sub_line_offset: f64,
+    /// Smooth-scroll animations toward the scroll target. While one runs,
+    /// `top_line`/`top_visual_row` hold the row shown in this frame.
+    line_tween: Option<crate::motion::Tween>,
+    visual_tween: Option<crate::motion::Tween>,
 }
+
+/// Jumps up to this many rows apply at once: animating a one-line scroll
+/// would only delay the line the user asked to see.
+const SMOOTH_SCROLL_MIN_ROWS: usize = 3;
 
 impl Viewport {
     #[must_use]
@@ -51,7 +59,78 @@ impl Viewport {
             prev_left_col: 0,
             visible_rows: rows,
             sub_line_offset: 0.0,
+            line_tween: None,
+            visual_tween: None,
         }
+    }
+
+
+    /// Turn the scroll target set by [`Self::update`]/[`Self::update_visual`]
+    /// into the row shown this frame. `first` is their return value: a full
+    /// redraw jumps straight to the target.
+    pub(crate) fn settle(
+        &mut self,
+        frame: &crate::motion::Frame,
+        settings: &crate::motion::MotionSettings,
+        first: bool,
+    ) {
+        let ms = settings.scroll_duration;
+        let duration = std::time::Duration::from_millis(ms);
+        let animate = !first && frame.enabled && !duration.is_zero();
+        // A retarget starts from the row in motion, not the rounded one.
+        let shown = |tween: Option<crate::motion::Tween>, prev: usize| {
+            tween.map_or_else(|| crate::num::usize_to_f64(prev), |t| t.value(frame.now))
+        };
+        let line_from = shown(self.line_tween, self.prev_top_line);
+        let visual_from = shown(self.visual_tween, self.prev_top_visual_row);
+        self.top_line = Self::step_tween(
+            &mut self.line_tween,
+            line_from,
+            self.prev_top_line,
+            self.top_line,
+            animate,
+            frame,
+            (duration, SMOOTH_SCROLL_MIN_ROWS),
+        );
+        self.top_visual_row = Self::step_tween(
+            &mut self.visual_tween,
+            visual_from,
+            self.prev_top_visual_row,
+            self.top_visual_row,
+            animate,
+            frame,
+            (duration, SMOOTH_SCROLL_MIN_ROWS),
+        );
+    }
+
+    fn step_tween(
+        tween: &mut Option<crate::motion::Tween>,
+        from: f64,
+        shown: usize,
+        target: usize,
+        animate: bool,
+        frame: &crate::motion::Frame,
+        (duration, min_rows): (std::time::Duration, usize),
+    ) -> usize {
+        use crate::num::{f64_to_usize, usize_to_f64};
+        let goal = usize_to_f64(target);
+        if !animate {
+            *tween = None;
+            return target;
+        }
+        if tween.is_none_or(|t| t.to.to_bits() != goal.to_bits()) {
+            *tween = (shown.abs_diff(target) >= min_rows || tween.is_some())
+                .then(|| crate::motion::Tween::new(from, goal, frame.now, duration));
+        }
+        let Some(active) = *tween else {
+            return target;
+        };
+        if active.done(frame.now) {
+            *tween = None;
+            return target;
+        }
+        frame.request_frame();
+        f64_to_usize(active.value(frame.now).round())
     }
 
     /// Update viewport based on cursor position and total lines, keeping the cursor vertically
@@ -65,6 +144,9 @@ impl Viewport {
     ) -> bool {
         self.prev_top_line = self.top_line;
         self.prev_left_col = self.left_col;
+        // Only the line axis moves here; a stale visual row would animate a
+        // scroll nobody made.
+        self.prev_top_visual_row = self.top_visual_row;
         let was_first = self.first_update;
         self.first_update = false;
 
@@ -98,6 +180,8 @@ impl Viewport {
         _gutter_width: usize,
     ) -> bool {
         self.prev_top_visual_row = self.top_visual_row;
+        // Only the visual axis moves here; see `update`.
+        self.prev_top_line = self.top_line;
         let was_first = self.first_update;
         self.first_update = false;
 

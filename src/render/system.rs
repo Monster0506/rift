@@ -738,13 +738,11 @@ impl RenderSystem {
             ctx.display_map.map_or_else(
                 || {
                     let cursor_line = ctx.buf.get_line();
-                    let cursor_line_in_viewport = if cursor_line >= vp.top_line()
-                        && cursor_line < vp.top_line() + vp.visible_rows()
-                    {
-                        cursor_line - vp.top_line()
-                    } else {
-                        0
-                    };
+                    // Mid smooth-scroll the cursor line can be off screen;
+                    // hold the cursor at the nearest edge until it arrives.
+                    let cursor_line_in_viewport = cursor_line
+                        .saturating_sub(vp.top_line())
+                        .min(vp.visible_rows().saturating_sub(2));
 
                     let line_start = ctx.buf.line_index.get_start(cursor_line).unwrap_or(0);
                     let cursor_off = ctx.buf.cursor();

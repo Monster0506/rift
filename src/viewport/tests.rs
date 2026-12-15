@@ -2,6 +2,86 @@
 
 use crate::viewport::Viewport;
 
+fn motion_frame(now: crate::time::Instant) -> crate::motion::Frame {
+    crate::motion::Frame::new(now, &crate::motion::InputPace::default())
+}
+
+const SMOOTH: crate::motion::MotionSettings = crate::motion::MotionSettings {
+    scroll_duration: 100,
+    split_duration: 0,
+    window_duration: 0,
+    notification_duration: 0,
+};
+
+#[test]
+fn large_jumps_scroll_smoothly_and_land_on_the_target() {
+    let start = crate::time::Instant::now();
+    let mut viewport = Viewport::new(11, 80);
+    let first = viewport.update(0, 0, 1000, 0);
+    viewport.settle(&motion_frame(start), &SMOOTH, first);
+    assert_eq!(viewport.top_line(), 0);
+
+    let first = viewport.update(505, 0, 1000, 0);
+    let frame = motion_frame(start);
+    viewport.settle(&frame, &SMOOTH, first);
+    let shown = viewport.top_line();
+    assert!(
+        shown > 0 && shown < 500,
+        "input frame moves part way: {shown}"
+    );
+    assert!(frame.wake().is_some(), "asks for the next frame");
+
+    let later = start + std::time::Duration::from_millis(50);
+    let first = viewport.update(505, 0, 1000, 0);
+    viewport.settle(&motion_frame(later), &SMOOTH, first);
+    let mid = viewport.top_line();
+    assert!(mid > shown && mid < 500, "keeps moving: {mid}");
+
+    let end = start + std::time::Duration::from_millis(100);
+    let first = viewport.update(505, 0, 1000, 0);
+    let frame = motion_frame(end);
+    viewport.settle(&frame, &SMOOTH, first);
+    assert_eq!(viewport.top_line(), 500);
+    assert_eq!(frame.wake(), None);
+}
+
+#[test]
+fn short_scrolls_and_full_redraws_jump_at_once() {
+    let now = crate::time::Instant::now();
+    let mut viewport = Viewport::new(11, 80);
+    let first = viewport.update(10, 0, 1000, 0);
+    viewport.settle(&motion_frame(now), &SMOOTH, first);
+    assert_eq!(viewport.top_line(), 5);
+
+    let first = viewport.update(12, 0, 1000, 0);
+    viewport.settle(&motion_frame(now), &SMOOTH, first);
+    assert_eq!(viewport.top_line(), 7, "a two-line scroll is immediate");
+
+    viewport.mark_needs_full_redraw();
+    let first = viewport.update(600, 0, 1000, 0);
+    viewport.settle(&motion_frame(now), &SMOOTH, first);
+    assert_eq!(viewport.top_line(), 595, "a full redraw does not animate");
+}
+
+#[test]
+fn rapid_input_cancels_a_scroll_in_progress() {
+    let now = crate::time::Instant::now();
+    let mut viewport = Viewport::new(11, 80);
+    let first = viewport.update(0, 0, 1000, 0);
+    viewport.settle(&motion_frame(now), &SMOOTH, first);
+    let first = viewport.update(505, 0, 1000, 0);
+    viewport.settle(&motion_frame(now), &SMOOTH, first);
+    assert_ne!(viewport.top_line(), 500);
+
+    let mut pace = crate::motion::InputPace::default();
+    pace.note(now);
+    pace.note(now);
+    let frame = crate::motion::Frame::new(now, &pace);
+    let first = viewport.update(505, 0, 1000, 0);
+    viewport.settle(&frame, &SMOOTH, first);
+    assert_eq!(viewport.top_line(), 500);
+}
+
 #[test]
 fn test_viewport_new() {
     let viewport = Viewport::new(10, 80);

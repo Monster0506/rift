@@ -200,6 +200,11 @@ impl<T: TerminalBackend> Editor<T> {
                 .viewport
                 .update(cursor_line, viewport_col, total_lines, gutter_width)
         };
+        let motion = self.state.settings.motion;
+        let render_system = &mut self.render_system;
+        render_system
+            .viewport
+            .settle(&render_system.motion, &motion, needs_clear);
 
         let scroll_hint = {
             let vp = &self.render_system.viewport;
@@ -1053,7 +1058,9 @@ impl<T: TerminalBackend> Editor<T> {
             return;
         };
         viewport.set_size(layout.rows + 1, layout.cols);
-        viewport.update(cursor_line, viewport_col, total_lines, gutter_width);
+        // A window being resized by an animation jumps; its size changes every frame.
+        let first = viewport.update(cursor_line, viewport_col, total_lines, gutter_width)
+            || self.split_frame.is_some();
 
         if soft_wrap {
             let content_width = layout.cols.saturating_sub(gutter_width).max(1);
@@ -1071,6 +1078,13 @@ impl<T: TerminalBackend> Editor<T> {
                     viewport.update_visual(cursor_visual_row, 0, total_visual, gutter_width);
                 }
             }
+        }
+
+        let motion = self.state.settings.motion;
+        if let Some(window) = self.split_tree.get_window_mut(layout.window_id) {
+            window
+                .viewport
+                .settle(&self.render_system.motion, &motion, first);
         }
     }
 
