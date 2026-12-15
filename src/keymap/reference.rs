@@ -52,7 +52,9 @@ pub(crate) fn markdown() -> String {
     }
 
     page.heading(2, "Buffer kinds");
-    page.para("These bindings apply only in a buffer of the named kind, on top of the mode bindings.");
+    page.para(
+        "These bindings apply only in a buffer of the named kind, on top of the mode bindings.",
+    );
     let registry = BufferKindRegistry::with_builtins();
     let mut kinds = Vec::new();
     for &(contexts, ..) in DEFAULT_BINDINGS {

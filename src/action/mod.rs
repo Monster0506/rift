@@ -1,9 +1,9 @@
 //! Editor actions, including movements and operations
 use crate::text_objects::TextObjectSpec;
 
-pub(crate) mod table;
 #[cfg(all(test, feature = "plugins"))]
 pub(crate) mod reference;
+pub(crate) mod table;
 
 /// Represents a motion in the editor
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

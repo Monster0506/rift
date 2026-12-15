@@ -25,7 +25,9 @@ const ARG_SHAPES: &[(&str, &str)] = &[
 
 pub(crate) fn markdown() -> String {
     let mut page = Page::new("Actions");
-    page.para("Every built-in action id that `rift.map.set`, `rift.action.run` and action keys accept.");
+    page.para(
+        "Every built-in action id that `rift.map.set`, `rift.action.run` and action keys accept.",
+    );
 
     page.heading(2, "Arguments");
     page.para("An action that takes arguments appends each one after a `:`, in order: `terminal:scroll:-10`, `editor:goto:line:42`, `window:split:vertical:navigate:left`. From Lua, pass them in `args` instead:");
@@ -66,9 +68,7 @@ pub(crate) fn markdown() -> String {
         page.heading(3, &code(kind));
         page.table(
             &["Action", "Description"],
-            specs
-                .iter()
-                .map(|spec| vec![code(spec.id), cell(spec.doc)]),
+            specs.iter().map(|spec| vec![code(spec.id), cell(spec.doc)]),
         );
     }
     page.finish()

@@ -78,8 +78,14 @@ fn reference_docs_are_current() {
     let pages = [
         ("actions.md", crate::action::reference::markdown()),
         ("keys.md", crate::keymap::reference::markdown()),
-        ("commands.md", crate::command_line::commands::reference::markdown()),
-        ("options.md", crate::command_line::settings::reference::markdown()),
+        (
+            "commands.md",
+            crate::command_line::commands::reference::markdown(),
+        ),
+        (
+            "options.md",
+            crate::command_line::settings::reference::markdown(),
+        ),
     ];
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs");
     let bless = std::env::var_os("RIFT_BLESS_DOCS").is_some();

@@ -66,6 +66,8 @@ pub(crate) fn markdown() -> String {
         page.table(&["Subcommand", "Aliases", "Description"], rows.clone());
         shown.push(rows);
     }
-    page.para("`:lsp diagnostic` takes one more word: `:lsp diagnostic next` or `:lsp diagnostic prev`.");
+    page.para(
+        "`:lsp diagnostic` takes one more word: `:lsp diagnostic next` or `:lsp diagnostic prev`.",
+    );
     page.finish()
 }

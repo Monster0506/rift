@@ -46,6 +46,8 @@ mod paint;
 mod paths;
 #[cfg(feature = "plugins")]
 mod plugin;
+#[cfg(all(test, feature = "plugins"))]
+mod reference_docs;
 mod render;
 mod replay;
 mod screen_buffer;
@@ -64,8 +66,6 @@ mod transport;
 mod undotree_view;
 mod viewport;
 mod wrap;
-#[cfg(all(test, feature = "plugins"))]
-mod reference_docs;
 
 #[cfg(test)]
 mod test_utils;
