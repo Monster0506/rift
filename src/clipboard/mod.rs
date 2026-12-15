@@ -11,12 +11,15 @@ use crate::wrap::{MotionRange, RangeKind};
 pub(crate) const DEFAULT_RING_CAPACITY: usize = 10;
 const TOOLTIP_MAX_WIDTH: usize = 42;
 
+#[cfg(feature = "plugins")]
 pub(crate) type ClipSpan = ((usize, usize), (usize, usize));
 
 #[derive(Debug, Clone)]
 pub(crate) struct Clip {
     text: Vec<Character>,
     kind: RangeKind,
+    /// Where the text was yanked from, for the plugin `TextYank` event.
+    #[cfg(feature = "plugins")]
     span: Option<ClipSpan>,
 }
 
@@ -34,6 +37,7 @@ impl Clip {
         Self {
             text,
             kind,
+            #[cfg(feature = "plugins")]
             span: None,
         }
     }
@@ -59,6 +63,7 @@ impl Clip {
     }
 
     #[must_use]
+    #[cfg(feature = "plugins")]
     pub(crate) const fn span(&self) -> Option<ClipSpan> {
         self.span
     }
@@ -180,6 +185,7 @@ pub(crate) fn capture_target(buf: &TextBuffer, target: &Target) -> Clip {
     Clip {
         text,
         kind: target.kind,
+        #[cfg(feature = "plugins")]
         span: Some((
             buf.char_to_row_byte_col(target.start),
             buf.char_to_row_byte_col(target.end),
