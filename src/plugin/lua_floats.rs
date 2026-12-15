@@ -1,4 +1,4 @@
-use super::{LuaSharedState, PluginMutation};
+use super::{LuaHost, LuaSharedState, PluginMutation};
 use crate::floating_window::plugin_float::{FloatSpec, MIN_SIZE};
 use mlua::prelude::*;
 use std::cell::RefCell;
@@ -152,4 +152,11 @@ pub(super) fn register(
             Ok(list)
         })?,
     )
+}
+
+impl LuaHost {
+    /// The editor closed float `id` (Esc); its handle stops being valid.
+    pub(in crate::plugin) fn forget_float(&self, id: u64) {
+        self.shared.borrow_mut().floats.remove(&id);
+    }
 }

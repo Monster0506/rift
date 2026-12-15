@@ -63,6 +63,27 @@ impl FloatStack {
         closed
     }
 
+    /// The newest float that takes keys.
+    pub(crate) fn focused(&self) -> Option<u64> {
+        self.floats
+            .iter()
+            .rev()
+            .find(|open| open.spec.focus)
+            .map(|open| open.id)
+    }
+
+    pub(crate) fn scroll(&mut self, id: u64, delta: isize) {
+        if let Some(open) = self.floats.iter_mut().find(|open| open.id == id) {
+            let max = open
+                .spec
+                .lines
+                .len()
+                .saturating_sub(open.visible_lines.max(1));
+            open.scroll = open.scroll.saturating_add_signed(delta).min(max);
+            self.changed = true;
+        }
+    }
+
     /// Whether the float layer must be painted this frame.
     pub(crate) fn needs_paint(&self) -> bool {
         self.changed || !self.floats.is_empty()

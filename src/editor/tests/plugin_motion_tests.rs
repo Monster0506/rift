@@ -104,6 +104,11 @@ fn screen<T: crate::term::TerminalBackend>(editor: &mut Editor<T>) -> Vec<String
         .collect()
 }
 
+fn lua_ok<T: crate::term::TerminalBackend>(editor: &Editor<T>, code: &str) {
+    let err = editor.plugin_host.lua_exec(code);
+    assert!(err.is_none(), "{err:?}");
+}
+
 #[test]
 fn several_plugin_floats_show_where_their_plugins_put_them() {
     let mut editor = moving_editor("text\n");
@@ -134,6 +139,35 @@ fn several_plugin_floats_show_where_their_plugins_put_them() {
     assert!(rows
         .iter()
         .all(|row| !row.contains("alpha") && !row.contains("beta")));
+}
+
+#[test]
+fn esc_closes_the_newest_focused_float_and_its_handle() {
+    let mut editor = editor_with_text("one\ntwo\nthree\n");
+    editor.plugin_host.mark_lua_used();
+    editor.update_lua_state();
+    lua_ok(
+        &editor,
+        "_G.dialog = rift.ui.float({ lines = { 'dialog' } }) \
+         _G.hud = rift.ui.float({ lines = { 'hud' }, row = 1, col = 0, focus = false })",
+    );
+    editor.apply_plugin_mutations();
+
+    press(&mut editor, &keys("<Esc>"));
+    editor.update_lua_state();
+    lua_ok(
+        &editor,
+        "assert(not _G.dialog:is_valid(), 'Esc closed the dialog') \
+         assert(_G.hud:is_valid(), 'a float without focus stays')",
+    );
+    assert!(screen(&mut editor).iter().any(|row| row.contains("hud")));
+
+    press(&mut editor, &keys("j"));
+    assert_eq!(
+        editor.active_document().buffer().get_line(),
+        1,
+        "keys reach the buffer while only unfocused floats are open"
+    );
 }
 
 fn numbered_rows() -> String {

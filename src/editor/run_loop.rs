@@ -357,6 +357,10 @@ impl<T: TerminalBackend> Editor<T> {
         if self.plugin_ui_owns_popup() {
             return false;
         }
+        #[cfg(feature = "plugins")]
+        if !self.popup.is_open() {
+            return self.capture_plugin_float_key(key_press);
+        }
         if !self.popup.is_open() {
             return false;
         }
@@ -368,6 +372,26 @@ impl<T: TerminalBackend> Editor<T> {
             return false;
         };
         self.popup.scroll(delta);
+        true
+    }
+
+    /// Esc closes the newest focused plugin float; j/k/PageUp/PageDown scroll it.
+    #[cfg(feature = "plugins")]
+    fn capture_plugin_float_key(&mut self, key_press: Key) -> bool {
+        let Some(id) = self.plugin_floats.focused() else {
+            return false;
+        };
+        if key_press.is(Key::ESC) {
+            self.plugin_floats.close(id);
+            self.plugin_host.forget_float(id);
+            self.request_frame();
+            return true;
+        }
+        let Some(delta) = popup_scroll(key_press) else {
+            return false;
+        };
+        self.plugin_floats.scroll(id, delta);
+        self.request_frame();
         true
     }
 

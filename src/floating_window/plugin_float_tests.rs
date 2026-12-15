@@ -87,6 +87,54 @@ fn floats_stay_on_screen_and_above_the_status_line() {
 }
 
 #[test]
+fn newer_floats_cover_older_ones_and_take_keys() {
+    let mut stack = FloatStack::default();
+    let at = |lines: &[&str], focus| FloatSpec {
+        row: Some(0),
+        col: Some(0),
+        focus,
+        ..spec(lines)
+    };
+    stack.open(1, at(&["older"], true));
+    stack.open(2, at(&["newer"], true));
+    stack.open(3, at(&["hud"], false));
+    let layer = drawn(&mut stack, 10, 20);
+    assert!(row_text(&layer, 1).starts_with("│hud│"));
+    assert_eq!(
+        stack.focused(),
+        Some(2),
+        "a float without focus never takes keys"
+    );
+
+    stack.close(2);
+    assert_eq!(stack.focused(), Some(1));
+    stack.open(1, at(&["moved"], false));
+    assert_eq!(stack.focused(), None);
+}
+
+#[test]
+fn a_short_float_scrolls_and_counts_its_lines() {
+    let mut stack = FloatStack::default();
+    stack.open(
+        1,
+        FloatSpec {
+            title: "Log".into(),
+            row: Some(0),
+            col: Some(0),
+            width: Some(16),
+            height: Some(4),
+            ..spec(&["a", "b", "c", "d"])
+        },
+    );
+    let layer = drawn(&mut stack, 10, 20);
+    assert!(row_text(&layer, 0).contains(" Log [2/4] "));
+    stack.scroll(1, 10);
+    let layer = drawn(&mut stack, 10, 20);
+    assert!(row_text(&layer, 0).contains(" Log [4/4] "));
+    assert!(row_text(&layer, 1).starts_with("│c"));
+}
+
+#[test]
 fn closing_the_last_float_paints_once_more_to_clear_it() {
     let mut stack = FloatStack::default();
     assert!(!stack.needs_paint());

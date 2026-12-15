@@ -1418,6 +1418,13 @@ impl PluginHost {
             .is_some_and(|lua| lua.fire_due_timers(now))
     }
 
+    /// The user closed float `id` from the editor (Esc), so its handle goes stale.
+    pub(crate) fn forget_float(&self, id: u64) {
+        if let Some(lua) = self.active_lua() {
+            lua.forget_float(id);
+        }
+    }
+
     /// Whether a plugin asked to run before the next paint (`rift.anim.frame`).
     pub(crate) fn wants_frame(&self) -> bool {
         self.active_lua()

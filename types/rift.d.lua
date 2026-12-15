@@ -336,7 +336,7 @@ function Win:resize(opts) end
 ---Several floats can be open at once; later ones draw on top.
 ---@class Float
 local Float = {}
----@return boolean
+---@return boolean false once closed by the plugin or by Esc
 function Float:is_valid() end
 function Float:close() end
 ---Changes only the fields given, so a float can move without resending its lines.
