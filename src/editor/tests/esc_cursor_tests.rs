@@ -65,3 +65,35 @@ fn esc_from_visual_does_not_move_cursor() {
 
     assert_eq!(editor.active_document().buffer().cursor(), 1);
 }
+
+/// Tab on a blank line in Insert mode changes no cells, only the cursor. That
+/// frame must still send the cursor move.
+#[test]
+fn insert_tab_on_blank_line_still_moves_the_cursor() {
+    let mut editor = create_editor();
+    load_text(&mut editor, "fn main() {\n}\n");
+    act(&mut editor, EditorAction::EnterInsertModeAtLineEnd);
+    act(&mut editor, EditorAction::InsertChar('\n'));
+    editor.update_and_render().unwrap();
+    let (_, before) = *editor.term.cursor_moves.last().expect("cursor placed");
+    editor.term.clear();
+
+    act(&mut editor, EditorAction::InsertChar('\t'));
+    editor.update_and_render().unwrap();
+
+    assert!(
+        editor.term.get_written_string().is_empty(),
+        "no cells change"
+    );
+    let &[(_, after)] = editor.term.cursor_moves.as_slice() else {
+        panic!("one cursor move: {:?}", editor.term.cursor_moves);
+    };
+    assert_eq!(after, before + 4);
+
+    editor.term.clear();
+    editor.update_and_render().unwrap();
+    assert!(
+        editor.term.cursor_moves.is_empty(),
+        "an unchanged cursor sends nothing"
+    );
+}
