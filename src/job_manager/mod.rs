@@ -264,7 +264,6 @@ struct JobHandle {
     silent: bool,
     /// Descriptive name for the job type
     name: &'static str,
-    /// Whether the job runs for the life of its owner (terminals, plugin processes)
     long_lived: bool,
 }
 
@@ -473,8 +472,6 @@ impl JobManager {
         id
     }
 
-    /// Register this receiver with `crossbeam_channel::Select` to wait for work,
-    /// then drain messages with `try_recv` on the editor thread.
     #[must_use]
     pub const fn receiver(&self) -> &Receiver<JobMessage> {
         &self.receiver
@@ -551,7 +548,6 @@ impl JobManager {
         self.jobs.get(&id).map_or("job", |h| h.name)
     }
 
-    /// Whether the job reports progress the user waits on: visible, finite work.
     #[must_use]
     pub(crate) fn shows_progress(&self, id: usize) -> bool {
         self.jobs
@@ -559,8 +555,6 @@ impl JobManager {
             .is_some_and(|h| !h.silent && !h.long_lived)
     }
 
-    /// Running and its worker thread has not exited. A worker can return
-    /// without reporting completion.
     #[must_use]
     pub(crate) fn is_job_live(&self, id: usize) -> bool {
         self.jobs

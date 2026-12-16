@@ -32,7 +32,6 @@ impl SplitTree {
     }
 }
 
-/// Layouts for any split tree, including one being animated.
 #[must_use]
 pub(crate) fn node_layouts(
     root: &SplitNode,
@@ -65,7 +64,6 @@ fn same_tree(a: &SplitNode, b: &SplitNode) -> bool {
     }
 }
 
-/// Same windows in the same arrangement; only ratios differ.
 fn same_shape(a: &SplitNode, b: &SplitNode) -> bool {
     match (a, b) {
         (SplitNode::Leaf(x), SplitNode::Leaf(y)) => x == y,
@@ -117,10 +115,6 @@ fn split(direction: SplitDirection, ratio: f64, first: SplitNode, second: SplitN
     }
 }
 
-/// The tree drawn `t` of the way from `from` to `to`, or `None` when the two
-/// are not related by a resize, one window opening, or one window closing.
-/// An opening window grows from its edge; a closing one shrinks into it,
-/// leaving its former area blank since the window no longer exists.
 fn interpolate(from: &SplitNode, to: &SplitNode, t: f64) -> Option<SplitNode> {
     use SplitNode::{Leaf, Split};
     let lerp = |a: f64, b: f64| a + (b - a) * t;
@@ -146,7 +140,6 @@ fn interpolate(from: &SplitNode, to: &SplitNode, t: f64) -> Option<SplitNode> {
         }
         _ => {}
     }
-    // One window opened next to what `from` showed.
     if let Split {
         direction,
         ratio,
@@ -175,7 +168,6 @@ fn interpolate(from: &SplitNode, to: &SplitNode, t: f64) -> Option<SplitNode> {
             }
         }
     }
-    // One window closed; its area shrinks away.
     if let Split {
         direction,
         ratio,
@@ -212,33 +204,26 @@ struct SplitTween {
     tween: crate::motion::Tween,
 }
 
-/// Animates the drawn split layout toward the logical one. The logical tree
-/// changes at once; only painting interpolates.
 #[derive(Default)]
 pub(crate) struct SplitMotion {
     target: Option<SplitNode>,
-    /// The tree drawn last frame while an animation ran.
     shown: Option<SplitNode>,
     active: Option<SplitTween>,
-    /// Length of the next animation in ms, replacing the setting once.
     next_duration: Option<u64>,
 }
 
 impl SplitMotion {
-    /// Animate the next layout change over `ms` instead of the setting.
     #[cfg(feature = "plugins")]
     pub(crate) const fn set_next_duration(&mut self, ms: u64) {
         self.next_duration = Some(ms);
     }
 
-    /// The tree to draw this frame, or `None` to draw `target` itself.
     pub(crate) fn frame_root(
         &mut self,
         target: &SplitNode,
         frame: &crate::motion::Frame,
         settings: &crate::motion::MotionSettings,
     ) -> Option<SplitNode> {
-        // An override applies to the change it was set for, never a later one.
         let next_duration = self.next_duration.take();
         let changed = self
             .target

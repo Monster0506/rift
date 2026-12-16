@@ -104,7 +104,6 @@ pub struct RenderSystem {
     last_soft_cursor: Option<(usize, usize)>,
     last_cursor_shape: Option<CursorShape>,
     cursor_animator: crate::cursor::CursorAnimator,
-    /// The shared animation clock, set by the editor before each paint.
     pub(crate) motion: crate::motion::Frame,
 
     content_paint_frame: crate::paint::PaintFrame,
@@ -742,8 +741,6 @@ impl RenderSystem {
             ctx.display_map.map_or_else(
                 || {
                     let cursor_line = ctx.buf.get_line();
-                    // Mid smooth-scroll the cursor line can be off screen;
-                    // hold the cursor at the nearest edge until it arrives.
                     let cursor_line_in_viewport = cursor_line
                         .saturating_sub(vp.top_line())
                         .min(vp.visible_rows().saturating_sub(2));

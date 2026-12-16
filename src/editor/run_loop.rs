@@ -57,7 +57,6 @@ impl<T: TerminalBackend> Editor<T> {
         self.flush_pending_keys_on_timeout();
         self.process_input(ready)?;
 
-        // Input never waits for a background frame slot or a plugin timer.
         if self.immediate_frame() {
             self.update_and_render()?;
         }
@@ -100,8 +99,6 @@ impl<T: TerminalBackend> Editor<T> {
             wait.recv(self.job_manager.receiver());
             #[cfg(feature = "lsp")]
             self.lsp_manager.register_wait(&mut wait);
-            // Readiness is only a hint. Keep payloads in their source queues so
-            // batch limits cannot lose a wakeup or reorder a stream.
             if let Some(timeout) = timeout {
                 if wait.try_ready().is_err() {
                     #[cfg(windows)]
@@ -199,8 +196,6 @@ impl<T: TerminalBackend> Editor<T> {
         Ok(())
     }
 
-    /// When the next `rift.anim.frame` callbacks run: one frame after the
-    /// last paint, so plugin animation shares the editor's frame pacing.
     #[cfg(feature = "plugins")]
     fn plugin_frame_at(&self, now: Instant) -> Option<Instant> {
         self.plugin_host.wants_frame().then(|| {
@@ -210,7 +205,6 @@ impl<T: TerminalBackend> Editor<T> {
         })
     }
 
-    /// Run due frame callbacks. True when the frame they asked for is due.
     #[cfg(feature = "plugins")]
     fn fire_due_plugin_frames(&mut self, now: Instant) -> bool {
         if self.plugin_frame_at(now).is_none_or(|at| at > now) {
@@ -276,7 +270,6 @@ impl<T: TerminalBackend> Editor<T> {
 
     #[cfg(feature = "lsp")]
     fn poll_lsp(&mut self) {
-        // Include edits made in this input batch before applying server replies.
         self.lsp_flush_pending_changes();
         for msg in self.lsp_manager.poll() {
             let visible = match &msg {
@@ -375,7 +368,6 @@ impl<T: TerminalBackend> Editor<T> {
         true
     }
 
-    /// Esc closes the newest focused plugin float; j/k/PageUp/PageDown scroll it.
     #[cfg(feature = "plugins")]
     fn capture_plugin_float_key(&mut self, key_press: Key) -> bool {
         let Some(id) = self.plugin_floats.focused() else {
@@ -789,7 +781,6 @@ impl<T: TerminalBackend> Editor<T> {
     }
 }
 
-/// Lines a popup scrolls for `key`: j/k and the arrows by one, Page keys by ten.
 #[cfg(any(feature = "plugins", feature = "lsp"))]
 fn popup_scroll(key: Key) -> Option<isize> {
     if key.is(Key::char('j')) || key.is(Key::DOWN) {

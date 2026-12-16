@@ -126,8 +126,6 @@ pub(crate) fn encode_style_ops(ops: &[StyleOp], buf: &mut Vec<u8>) -> Result<(),
 }
 
 const INPUT_CAPACITY: usize = 128;
-// Synchronous crossterm has no public wake handle. Only the reader wakes
-// on this timeout, to check for shutdown; input ends the wait immediately.
 const STOP_CHECK_INTERVAL: Duration = Duration::from_millis(200);
 
 struct InputReader {
@@ -173,14 +171,11 @@ impl InputReader {
 
     fn stop(self) {
         self.stopping.store(true, Ordering::Relaxed);
-        // Release a blocked send before joining, even if the queue is full.
         drop(self.events);
         let _ = self.worker.join();
     }
 
     fn poll(&self, duration: Duration) -> bool {
-        // Leave the payload in the queue: a render-time probe must not
-        // hide the next event (or error) from the editor's select.
         if !duration.is_zero() && self.events.is_empty() {
             let mut wait = Select::new();
             wait.recv(&self.events);
@@ -235,7 +230,6 @@ impl<W: Write> CrosstermBackend<W> {
     /// `new()` but writes to `writer` instead of stdout (no TTY required).
     pub(crate) fn with_writer(writer: W) -> Self {
         Self {
-            // Sized so a full colored frame flushes in one write syscall.
             writer: BufWriter::with_capacity(256 * 1024, writer),
             input: None,
             raw_mode_enabled: false,
@@ -305,7 +299,6 @@ impl<W: Write> TerminalBackend for CrosstermBackend<W> {
 
     fn start_input(&mut self) -> Result<(), RiftError> {
         if self.input.is_none() {
-            // Only this thread may call crossterm poll/read until deinit.
             self.input = Some(InputReader::spawn(|timeout| {
                 poll_console(timeout)?.then(read_console).transpose()
             })?);

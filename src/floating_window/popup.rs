@@ -150,7 +150,6 @@ impl Popup {
     }
 }
 
-/// The bordered box style popups and plugin floats share.
 pub(crate) fn box_style(
     fg: Option<crate::color::Color>,
     bg: Option<crate::color::Color>,
@@ -165,8 +164,6 @@ pub(crate) fn box_style(
     style
 }
 
-/// Draw `window` (`width` cells wide) around `lines`, with `title` on its top
-/// border clipped to the inner width.
 pub(crate) fn draw_titled(
     layer: &mut crate::layer::Layer,
     window: &FloatingWindow,

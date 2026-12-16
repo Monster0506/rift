@@ -773,7 +773,6 @@ fn rapid_input_suspends_animation() {
     editor.update_and_render().unwrap();
     assert!(screen_row(&mut editor, 22).contains("file written"));
 
-    // Once input settles, the notification stays put instead of sliding in late.
     editor.scheduler.input_pace = crate::motion::InputPace::default();
     editor.update_and_render().unwrap();
     assert!(screen_row(&mut editor, 22).contains("file written"));

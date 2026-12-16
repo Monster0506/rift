@@ -1,11 +1,8 @@
-//! Changes made by plugins animate like the same change made by a key, and
-//! plugins can shape that motion.
 use super::common::*;
 use super::*;
 use crate::test_utils::MockTerminal;
 use std::time::Duration;
 
-/// An editor with the default (animated) motion settings.
 fn moving_editor(text: &str) -> Editor<MockTerminal> {
     let mut editor = create_editor();
     load_text(&mut editor, text);
@@ -28,8 +25,6 @@ fn animating(editor: &mut Editor<MockTerminal>) -> bool {
     editor.scheduler.animation_at.is_some()
 }
 
-/// Paint the change (an animation starts at the first paint that shows it),
-/// then wait out the 250 ms default.
 fn settle(editor: &mut Editor<MockTerminal>) {
     editor.update_and_render().unwrap();
     std::thread::sleep(Duration::from_millis(270));
@@ -215,7 +210,6 @@ fn numbered_rows() -> String {
     (0..200).map(|i| format!("row{i:03}\n")).collect()
 }
 
-/// The text of the first screen row of the left-most window.
 fn top_row(editor: &mut Editor<MockTerminal>) -> String {
     let screen = render_ascii(editor);
     let first = screen.lines().next().unwrap_or_default();

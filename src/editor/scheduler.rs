@@ -36,7 +36,6 @@ pub(super) struct Scheduler {
     pub(super) deferred_keys: VecDeque<crate::key::Key>,
     pub(super) background_frame_pending: bool,
     pub(super) last_frame_at: Option<Instant>,
-    /// The paint the last frame's animations asked for.
     pub(super) animation_at: Option<Instant>,
     pub(super) input_pace: crate::motion::InputPace,
     pub(super) syntax_reparse: Debounced<DocumentId>,

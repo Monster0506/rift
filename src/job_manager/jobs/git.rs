@@ -170,14 +170,12 @@ impl GutterSource {
         self.root
             .get_or_init(|| {
                 let repo = crate::git::discover_repo(self.path.parent()?).ok()?;
-                // Use the same Windows path prefix as Document::path.
                 Some(crate::fs_backend::backend().canonicalize(&repo.root))
             })
             .as_deref()
     }
 }
 
-/// Diff a snapshot of the live buffer against the Git index.
 #[derive(Debug)]
 pub(crate) struct GitGutterDiffJob {
     doc_id: DocumentId,
@@ -238,7 +236,6 @@ impl Job for GitGutterDiffJob {
         if signal.is_cancelled() {
             return;
         }
-        // Git index paths always use forward slashes, including on Windows.
         let index_arg = format!(":{}", relative.to_string_lossy().replace('\\', "/"));
         let index_content = match crate::git::run(root, &["show", &index_arg]) {
             Ok(out) if out.success => out.stdout,

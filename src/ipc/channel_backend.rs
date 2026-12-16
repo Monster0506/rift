@@ -42,7 +42,6 @@ impl TerminalBackend for ChannelBackend {
     fn deinit(&mut self) {}
 
     fn register_input<'a>(&'a self, wait: &mut Select<'a>) -> bool {
-        // A previous poll may already have taken the only queued event.
         if self.pending_event.is_some() {
             return false;
         }

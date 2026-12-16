@@ -51,8 +51,6 @@ impl<T: TerminalBackend> Editor<T> {
         if state.source.outside_repo() {
             return;
         }
-        // Snapshot the shared rope. Discovery and conversion to text belong
-        // on the worker, not on the thread that handles the next key.
         let job = GitGutterDiffJob::new(
             doc_id,
             revision,

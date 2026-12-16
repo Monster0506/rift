@@ -155,6 +155,8 @@ struct PtyLoop {
     feeder: Feeder,
     writes: VecDeque<Pending>,
     exited: bool,
+    #[cfg(windows)]
+    job: Option<crate::win_job::ProcessJob>,
 }
 
 pub(super) fn spawn(
@@ -164,6 +166,11 @@ pub(super) fn spawn(
     meter: Arc<Meter>,
     limit: usize,
 ) -> io::Result<LoopHandle> {
+    #[cfg(windows)]
+    let job =
+        crate::win_job::ProcessJob::contain(pty.child_watcher().raw_handle()).inspect(|job| {
+            job.kill_on_close();
+        });
     let poller = Arc::new(Poller::new()?);
     unsafe { pty.register(&poller, Event::readable(0), PollMode::Level)? };
     let (tx, rx) = mpsc::channel();
@@ -176,6 +183,8 @@ pub(super) fn spawn(
         feeder: Feeder::new(meter, limit),
         writes: VecDeque::new(),
         exited: false,
+        #[cfg(windows)]
+        job,
     };
     std::thread::Builder::new()
         .name("PTY reader".into())
@@ -230,6 +239,10 @@ impl PtyLoop {
         let _ = self.pty.deregister(&self.poller);
         if !self.exited {
             self.finish(None);
+        }
+        #[cfg(windows)]
+        if let Some(job) = &self.job {
+            job.terminate(1);
         }
     }
 

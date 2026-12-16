@@ -409,10 +409,8 @@ fn parse_direction(name: &str) -> LuaResult<crate::split::navigation::Direction>
     }
 }
 
-/// Longest animation a plugin may ask for, matching the duration options.
 const MAX_MOTION_MS: i64 = 1000;
 
-/// `{ duration = ms }`: how long this change animates.
 fn motion_duration(opts: &LuaTable) -> LuaResult<Option<u64>> {
     for pair in opts.pairs::<String, LuaValue>() {
         let (key, _) = pair?;

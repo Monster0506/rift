@@ -262,12 +262,10 @@ pub(crate) enum PluginMutation {
     ResumeSave {
         request: events::SaveRequestId,
     },
-    /// Open plugin float `id`, or replace what it shows.
     OpenFloat {
         id: u64,
         float: crate::floating_window::plugin_float::FloatSpec,
     },
-    /// Close plugin float `id`.
     CloseFloat {
         id: u64,
     },
@@ -287,7 +285,6 @@ pub(crate) enum PluginMutation {
         top: usize,
         top_visual: usize,
         left: usize,
-        /// Animation length for this scroll, replacing `scroll_duration`.
         duration: Option<u64>,
     },
     SetWindowCursor {
@@ -324,7 +321,6 @@ pub(crate) enum PluginMutation {
         win: u64,
         direction: crate::split::tree::SplitDirection,
         delta: i32,
-        /// Animation length for this resize, replacing `split_duration`.
         duration: Option<u64>,
     },
     FocusWindow {
@@ -1422,14 +1418,12 @@ impl PluginHost {
             .is_some_and(|lua| lua.fire_due_timers(now))
     }
 
-    /// The user closed float `id` from the editor (Esc), so its handle goes stale.
     pub(crate) fn forget_float(&self, id: u64) {
         if let Some(lua) = self.active_lua() {
             lua.forget_float(id);
         }
     }
 
-    /// Whether a plugin asked to run before the next paint (`rift.anim.frame`).
     pub(crate) fn wants_frame(&self) -> bool {
         self.active_lua()
             .is_some_and(lua_host::LuaHost::wants_frame)

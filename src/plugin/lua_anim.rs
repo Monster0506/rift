@@ -1,4 +1,3 @@
-//! `rift.anim`: frame callbacks on the editor's shared animation clock.
 use super::timer_api::shared_state;
 use super::{LuaHost, LuaSharedState};
 use crate::plugin::lua_value::lua_int;
@@ -9,7 +8,6 @@ use std::rc::Rc;
 
 type Shared = Rc<RefCell<LuaSharedState>>;
 
-/// Pending frame callbacks one plugin may hold at once.
 const FRAME_QUOTA: usize = 64;
 
 struct Request {
@@ -18,8 +16,6 @@ struct Request {
     plugin: Option<Rc<str>>,
 }
 
-/// Callbacks waiting for the next paint. Each runs once; a callback that
-/// wants another frame requests it again.
 #[derive(Default)]
 pub(super) struct FrameRequests {
     next_id: u64,
@@ -113,8 +109,6 @@ impl LuaHost {
         !self.shared.borrow().frames.pending.is_empty()
     }
 
-    /// Run every callback requested before this frame. Requests made while
-    /// they run wait for the next frame.
     pub(in crate::plugin) fn fire_frames(&self, now: Instant, still: bool) -> bool {
         let pending = std::mem::take(&mut self.shared.borrow_mut().frames.pending);
         let now = super::files_api::clock_ms(now);

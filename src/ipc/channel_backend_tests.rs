@@ -124,7 +124,6 @@ fn background_job_wakes_an_idle_editor_without_keyboard_input() {
     let (done, received) = bounded(1);
     let sender = std::thread::spawn(move || {
         release.send(()).unwrap();
-        // A lost wakeup must fail the test rather than hang the test process.
         if received.recv_timeout(Duration::from_secs(3)).is_err() {
             drop(input);
         }

@@ -148,8 +148,6 @@ fn open_returns_a_handle_that_of_and_list_find_while_hidden() {
 #[test]
 fn lines_read_a_terminal_nobody_is_showing() {
     let mut editor = lua_editor();
-    // The final output and TermExit may arrive in the same batch. Keep
-    // the shell alive until we have inspected the live buffer.
     open_in_lua(&mut editor, &interactive_shell());
     run_lua(&mut editor, "_G.t:send('echo marker-xyz\\r')");
     tick_until(&mut editor, "_G.dump(_G.t):find('marker-xyz', 1, true)");

@@ -248,20 +248,16 @@ struct CompletionMenuDrawState {
 struct NotificationDrawState {
     generation: u64,
     count: usize,
-    /// The frame time while a notification slides; forces a redraw each frame.
     tick: Option<crate::time::Instant>,
     progress: Vec<String>,
 }
 
-/// A job shows no indicator until it has run this long, so quick jobs never flash.
 const JOB_PROGRESS_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
 const SPINNER_STEP: std::time::Duration = std::time::Duration::from_millis(100);
-/// With motion off, still repaint now and then: a worker can exit without reporting.
 const JOB_PROGRESS_RECHECK: std::time::Duration = std::time::Duration::from_millis(500);
 const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 const MAX_PROGRESS_LINES: usize = 3;
 
-/// One line per visible background job, and the paints its indicator needs.
 fn job_progress_lines(state: &State, frame: &crate::motion::Frame) -> Vec<String> {
     let mut lines = Vec::new();
     let mut hidden = 0;
@@ -294,8 +290,6 @@ fn job_progress_lines(state: &State, frame: &crate::motion::Frame) -> Vec<String
     lines
 }
 
-/// Hidden fraction (0 = fully in place) of a notification sliding in or out.
-/// A notification already shown while motion was off does not slide in later.
 fn notification_slide(
     frame: &crate::motion::Frame,
     duration: std::time::Duration,
@@ -306,7 +300,6 @@ fn notification_slide(
     if !frame.enabled || duration.is_zero() || (entering && shown_still) {
         return if entering { 0.0 } else { 1.0 };
     }
-    // Count the frame that shows the change, so it already moves.
     let t = (frame.now.saturating_duration_since(since) + crate::time::FRAME_INTERVAL)
         .div_duration_f64(duration)
         .min(1.0);
@@ -321,7 +314,6 @@ fn notification_slide(
     }
 }
 
-/// Whether any notification is mid-slide in this frame.
 fn notifications_animating(state: &State, frame: &crate::motion::Frame) -> bool {
     let duration = std::time::Duration::from_millis(state.settings.motion.notification);
     if !frame.enabled || duration.is_zero() {
@@ -1425,8 +1417,6 @@ const fn notification_colors(kind: crate::notification::NotificationType) -> (Co
     }
 }
 
-/// Paints a right-aligned box bottom-up from `*row`, shifted right by
-/// `hidden` of its width. Returns false once the stack reaches the top.
 fn paint_notification_box(
     frame: &mut crate::paint::PaintFrame,
     row: &mut usize,
@@ -1493,7 +1483,6 @@ fn render_notifications_to_paint_frame(
     let mut current_row = viewport_rows.saturating_sub(2);
     let max_width = f64_to_usize(usize_to_f64(viewport_cols) * NOTIFICATION_WIDTH_RATIO);
 
-    // Job progress sits next to the status line, notifications stack above it.
     if !progress.is_empty() {
         if !paint_notification_box(
             frame,
@@ -1525,7 +1514,6 @@ fn render_notifications_to_paint_frame(
         current_row = current_row.saturating_sub(1);
     }
 
-    // Dismissed notifications slide out above the ones that remain.
     for (notification, dismissed) in notifications.iter_leaving().rev() {
         let lines = wrap_text(&notification.message, max_width);
         let hidden = notification_slide(motion, duration, *dismissed, false);

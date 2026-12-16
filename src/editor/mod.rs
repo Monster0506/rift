@@ -230,7 +230,6 @@ pub struct Editor<T: TerminalBackend> {
     plugin_undo_groups: Vec<crate::document::DocumentId>,
     git_gutters: std::collections::HashMap<crate::document::DocumentId, git_gutter::GutterState>,
     split_motion: crate::split::layout::SplitMotion,
-    /// The split tree drawn this frame while a resize, open, or close animates.
     split_frame: Option<crate::split::tree::SplitNode>,
     git_status_refresh_jobs: std::collections::HashMap<crate::document::DocumentId, usize>,
     search_highlights_synced: Option<(crate::document::DocumentId, u64, String)>,

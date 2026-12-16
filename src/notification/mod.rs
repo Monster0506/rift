@@ -115,7 +115,6 @@ impl Notification {
         }
     }
 
-    /// When the notification first appeared.
     #[must_use]
     pub(crate) const fn shown_at(&self) -> Instant {
         self.timestamp
@@ -129,7 +128,6 @@ impl Notification {
     }
 }
 
-/// A running, non-silent background job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct JobActivity {
     pub(crate) name: &'static str,
@@ -141,8 +139,6 @@ pub(crate) struct JobActivity {
 pub(crate) struct NotificationManager {
     /// Active notifications
     notifications: Vec<Notification>,
-    /// Dismissed notifications with their dismissal time, kept only while
-    /// the dismissal animation plays.
     leaving: Vec<(Notification, Instant)>,
     jobs: BTreeMap<usize, JobActivity>,
     /// Monotonic generation counter for change detection
@@ -294,7 +290,6 @@ impl NotificationManager {
         self.notifications.iter()
     }
 
-    /// Log entries can change without changing the visible notification overlay.
     pub(crate) const fn overlay_changed(&self) -> bool {
         self.overlay_changed
     }
@@ -347,12 +342,10 @@ impl NotificationManager {
         }
     }
 
-    /// Dismissed notifications still animating out, oldest first.
     pub(crate) fn iter_leaving(&self) -> impl DoubleEndedIterator<Item = &(Notification, Instant)> {
         self.leaving.iter()
     }
 
-    /// Forget dismissed notifications whose exit animation of `keep` has ended.
     pub(crate) fn prune_leaving(&mut self, now: Instant, keep: Duration) {
         let old_len = self.leaving.len();
         self.leaving
@@ -371,7 +364,6 @@ impl NotificationManager {
                 percent: None,
             },
         );
-        // A paint arms the deadline at which the indicator appears.
         self.overlay_changed = true;
     }
 
@@ -388,7 +380,6 @@ impl NotificationManager {
         }
     }
 
-    /// Drop jobs whose worker exited without reporting completion.
     pub(crate) fn retain_jobs(&mut self, mut live: impl FnMut(usize) -> bool) {
         let old_len = self.jobs.len();
         self.jobs.retain(|id, _| live(*id));

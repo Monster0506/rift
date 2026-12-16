@@ -529,7 +529,6 @@ fn visual_cursor_clears_leading_marker_with_softwrap() {
                 Presentation::default().with_adornment(Adornment::new(">> ", Placement::Leading)),
             ),
     );
-    // Measure where the cursor lands, not a frame of its animation.
     e.set_option(
         "appearance.cursor_speed",
         Some("1.0"),

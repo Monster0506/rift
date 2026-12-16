@@ -64,7 +64,6 @@ fn test_job_lifecycle() {
     let id = manager.spawn(job);
     let receiver = manager.receiver();
 
-    // End each batch after one message, even if more are already queued.
     let mut wait = crossbeam_channel::Select::new();
     wait.recv(receiver);
     let mut next = || loop {

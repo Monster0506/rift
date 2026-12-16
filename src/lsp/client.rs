@@ -225,8 +225,6 @@ impl LspClient {
         }
     }
 
-    /// A batch boundary must not let a timeout overtake an already queued
-    /// response or progress update. Still advance timers on a busy connection.
     pub(super) fn drained_through(&self, deadline: Instant) -> bool {
         self.processed_through > deadline || self.receiver.is_empty()
     }

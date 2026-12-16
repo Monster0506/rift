@@ -1,20 +1,12 @@
-//! Shared animation clock and settings.
-//!
-//! Every animation samples the same frame time. Logical state (cursor,
-//! viewport, split ratios) changes immediately; only the painted view
-//! interpolates, so commands never wait for an animation to finish.
-
 use crate::time::{Instant, FRAME_INTERVAL};
 use std::cell::Cell;
 use std::time::Duration;
 
-/// Map linear progress in `0..=1` onto a decelerating curve.
 #[must_use]
 pub(crate) fn ease_out(t: f64) -> f64 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
 }
 
-/// Durations are milliseconds; 0 turns that animation off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MotionSettings {
     pub(crate) scroll: u64,
@@ -26,7 +18,6 @@ pub(crate) struct MotionSettings {
 const DEFAULT_DURATION_MS: u64 = 250;
 
 impl MotionSettings {
-    /// Every animation off, for tests that check settled frames.
     #[cfg(test)]
     pub(crate) const STILL: Self = Self {
         scroll: 0,
@@ -47,12 +38,9 @@ impl Default for MotionSettings {
     }
 }
 
-/// Keys closer together than this count as rapid input (key repeat, paste).
 const RAPID_GAP: Duration = Duration::from_millis(45);
-/// Animations stay off this long after the last rapid key.
 const RAPID_HOLD: Duration = Duration::from_millis(150);
 
-/// Input timing that frames use to suppress animation.
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct InputPace {
     last: Option<Instant>,
@@ -76,14 +64,9 @@ impl InputPace {
     }
 }
 
-/// One paint's view of time. Animations read `now`, and register the next
-/// time they need a paint with [`Frame::request_frame`] or [`Frame::wake_at`].
 pub(crate) struct Frame {
     pub(crate) now: Instant,
-    /// False during rapid input: every animation snaps.
     pub(crate) enabled: bool,
-    /// The last frame drawn with motion off. Changes shown then are final
-    /// and must not start animating once motion resumes.
     pub(crate) still_until: Option<Instant>,
     wake: Cell<Option<Instant>>,
 }
@@ -99,7 +82,6 @@ impl Frame {
         }
     }
 
-    /// Carry the last still frame forward from the previous paint.
     #[must_use]
     pub(crate) fn after(mut self, previous: &Self) -> Self {
         self.still_until = if previous.enabled {
@@ -113,12 +95,10 @@ impl Frame {
         self
     }
 
-    /// Ask for the next paint at the frame rate.
     pub(crate) fn request_frame(&self) {
         self.wake_at(self.now + FRAME_INTERVAL);
     }
 
-    /// Ask for a paint no later than `at`.
     pub(crate) fn wake_at(&self, at: Instant) {
         let at = at.max(self.now);
         if self.wake.get().is_none_or(|current| at < current) {
@@ -126,15 +106,12 @@ impl Frame {
         }
     }
 
-    /// The earliest paint any animation asked for.
     #[must_use]
     pub(crate) fn wake(&self) -> Option<Instant> {
         self.wake.get()
     }
 }
 
-/// A value easing from `from` to `to`. Animations triggered by input start
-/// one frame in, so the input's own frame already shows movement.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Tween {
     pub(crate) from: f64,
@@ -155,7 +132,6 @@ impl Tween {
         }
     }
 
-    /// Linear progress in `0..=1`.
     #[must_use]
     pub(crate) fn progress(&self, now: Instant) -> f64 {
         if self.duration.is_zero() {

@@ -347,8 +347,6 @@ impl<T: TerminalBackend> Editor<T> {
             &self.render_system.motion,
             &self.state.settings.motion,
         );
-        // A window closing down to one keeps the split renderer until it is
-        // gone; the single-window renderer then repaints the whole screen.
         let single = self.split_tree.window_count() == 1;
         if single && was_animating && self.split_frame.is_none() {
             self.render_system.viewport.mark_needs_full_redraw();
@@ -900,7 +898,6 @@ impl<T: TerminalBackend> Editor<T> {
         }
     }
 
-    /// Window rectangles as drawn this frame: animated while splits move.
     fn frame_layouts(&self, rows: usize, cols: usize) -> Vec<WindowLayout> {
         self.split_frame.as_ref().map_or_else(
             || self.split_tree.compute_layout(rows, cols),
@@ -1075,7 +1072,6 @@ impl<T: TerminalBackend> Editor<T> {
             )
         };
 
-        // Resize the terminal program once, at the animation's final size.
         if let Some((new_rows, new_cols)) = terminal_resize.filter(|_| self.split_frame.is_none()) {
             if let Some(doc) = self.document_manager.get_document_mut(doc_id) {
                 if let Some(terminal) = doc.terminal_mut() {
@@ -1090,7 +1086,6 @@ impl<T: TerminalBackend> Editor<T> {
             return;
         };
         viewport.set_size(layout.rows + 1, layout.cols);
-        // A window being resized by an animation jumps; its size changes every frame.
         let first = viewport.update(cursor_line, viewport_col, total_lines, gutter_width)
             || self.split_frame.is_some();
 
@@ -1248,7 +1243,6 @@ impl<T: TerminalBackend> Editor<T> {
         let total_cols = size.cols as usize;
         let content_rows = total_rows.saturating_sub(1);
         let layouts = self.frame_layouts(content_rows, total_cols);
-        // Every window moves while splits animate; repaint them all.
         let animating = self.split_frame.is_some();
 
         let window_maps: Vec<_> = layouts

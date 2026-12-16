@@ -329,8 +329,6 @@ impl<T: TerminalBackend> Editor<T> {
         ))
     }
 
-    /// A preview can change its buffer kind without changing its document ID.
-    /// Capture the current handle and kind at dispatch, not on every tick.
     pub(super) fn spawn_document_job(&mut self, job: impl crate::job_manager::Job) -> usize {
         if let Some(doc) = job
             .target_document_id()

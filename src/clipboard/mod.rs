@@ -18,7 +18,6 @@ pub(crate) type ClipSpan = ((usize, usize), (usize, usize));
 pub(crate) struct Clip {
     text: Vec<Character>,
     kind: RangeKind,
-    /// Where the text was yanked from, for the plugin `TextYank` event.
     #[cfg(feature = "plugins")]
     span: Option<ClipSpan>,
 }

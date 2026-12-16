@@ -215,7 +215,6 @@ const INDEXING_GRACE: Duration = Duration::from_millis(600);
 pub(crate) struct LspManager {
     /// language name -> active client
     clients: BTreeMap<String, LspClient>,
-    /// Resume after this language, even if a single reply consumed the time budget.
     last_polled: String,
     /// normalized document URI -> `DocState`
     open_docs: HashMap<String, DocState>,
@@ -237,7 +236,6 @@ pub(crate) struct LspManager {
     /// Documents queued for didOpen before their server's initialize handshake completes.
     /// language -> list of (uri, params) waiting to be sent.
     pending_opens: HashMap<String, Vec<(String, serde_json::Value)>>,
-    /// Locally generated logs and any excess results from a single raw message.
     pending_messages: VecDeque<LspMessage>,
     /// language -> negotiated `Position.character` unit, from the server's
     /// initialize response (LSP defaults to UTF-16 when it omits the field).
@@ -818,7 +816,6 @@ impl LspManager {
         }
     }
 
-    /// Local results have no receiver to wake the editor.
     pub(crate) fn has_pending_logs(&self) -> bool {
         #[cfg(feature = "plugins")]
         if !self.orphaned_plugin_requests.is_empty() {
@@ -842,8 +839,6 @@ impl LspManager {
         deadlines.min()
     }
 
-    /// Poll one raw event per ready client in round-robin order. Unread events
-    /// (including EOF) keep the editor's next wait ready.
     pub(crate) fn poll(&mut self) -> Vec<LspMessage> {
         if self.clients.is_empty()
             && self.indexing_idle_since.is_empty()
@@ -908,8 +903,6 @@ impl LspManager {
         #[cfg(feature = "plugins")]
         self.expire_plugin_requests(&mut results);
 
-        // One notification can fan out to several editor messages. Deliver
-        // overflow before polling another batch, without re-routing the event.
         if results.len() > POLL_LIMIT {
             self.pending_messages.extend(results.drain(POLL_LIMIT..));
         }

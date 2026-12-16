@@ -6,7 +6,6 @@ pub(super) fn create_editor() -> Editor<MockTerminal> {
     create_editor_sized(24, 80)
 }
 
-/// Motion is off so assertions see settled frames, not animation steps.
 pub(super) fn create_editor_sized(rows: u16, cols: u16) -> Editor<MockTerminal> {
     let mut editor = Editor::new(MockTerminal::new(rows, cols)).unwrap();
     editor.state.settings.motion = crate::motion::MotionSettings::STILL;

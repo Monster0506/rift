@@ -1,27 +1,17 @@
-//! Floats opened by plugins with `rift.ui.float`. Several can be open at once;
-//! each is placed and sized by its plugin, and later floats draw on top.
-//! The newest float with `focus` takes Esc and the scroll keys.
 use super::popup::{box_style, draw_titled};
 use super::{FloatingWindow, WindowPosition};
 use unicode_width::UnicodeWidthStr;
 
-/// Smallest outer size: a border on each side around one cell.
 pub(crate) const MIN_SIZE: usize = 3;
 
-/// What a plugin asked a float to show. Sizes include the border.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FloatSpec {
     pub(crate) title: String,
     pub(crate) lines: Vec<String>,
-    /// Top screen row, 0-based; centered when `None`.
     pub(crate) row: Option<usize>,
-    /// Left screen column, 0-based; centered when `None`.
     pub(crate) col: Option<usize>,
-    /// Outer width; fits the lines when `None`.
     pub(crate) width: Option<usize>,
-    /// Outer height; fits the lines when `None`.
     pub(crate) height: Option<usize>,
-    /// Whether the float takes Esc and the scroll keys.
     pub(crate) focus: bool,
 }
 
@@ -35,12 +25,10 @@ struct Open {
 #[derive(Default)]
 pub(crate) struct FloatStack {
     floats: Vec<Open>,
-    /// Set when a float opened, changed or closed since the last paint.
     changed: bool,
 }
 
 impl FloatStack {
-    /// Open float `id`, or replace what an open one shows.
     pub(crate) fn open(&mut self, id: u64, spec: FloatSpec) {
         if let Some(open) = self.floats.iter_mut().find(|open| open.id == id) {
             open.spec = spec;
@@ -63,7 +51,6 @@ impl FloatStack {
         closed
     }
 
-    /// The newest float that takes keys.
     pub(crate) fn focused(&self) -> Option<u64> {
         self.floats
             .iter()
@@ -84,12 +71,10 @@ impl FloatStack {
         }
     }
 
-    /// Whether the float layer must be painted this frame.
     pub(crate) fn needs_paint(&self) -> bool {
         self.changed || !self.floats.is_empty()
     }
 
-    /// Draw every float into `layer`, oldest first, so newer ones cover older.
     pub(crate) fn render_into(
         &mut self,
         layer: &mut crate::layer::Layer,
@@ -108,7 +93,6 @@ impl FloatStack {
         layer: &mut crate::layer::Layer,
         colors: (Option<crate::color::Color>, Option<crate::color::Color>),
     ) {
-        // The bottom row is the status line; floats stay above it.
         let rows = layer.rows().saturating_sub(1);
         let cols = layer.cols();
         if rows < MIN_SIZE || cols < MIN_SIZE {

@@ -35,28 +35,19 @@ pub(crate) struct Viewport {
     /// Fractional scroll offset in [0.0, 1.0) below `top_line`; no current
     /// caller reads this, and `top_line()` stays integer-only.
     sub_line_offset: f64,
-    /// Smooth-scroll animations toward the scroll target. While one runs,
-    /// `top_line`/`top_visual_row` hold the row shown in this frame.
     line_tween: Option<crate::motion::Tween>,
     visual_tween: Option<crate::motion::Tween>,
-    /// A scroll position set by a plugin, held until the cursor moves.
     pin: Option<Pin>,
-    /// Length in ms of the next scroll animation, replacing the setting once.
     next_duration: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Pin {
-    /// The position to show; `top_line` holds the animated row between frames.
     scroll: ScrollPosition,
-    /// Line and visual row shown before the pin, so the move animates from them.
     from: Option<(usize, usize)>,
-    /// Where the cursor was on the first frame of the pin.
     cursor: Option<(usize, usize)>,
 }
 
-/// Jumps up to this many rows apply at once: animating a one-line scroll
-/// would only delay the line the user asked to see.
 const SMOOTH_SCROLL_MIN_ROWS: usize = 3;
 
 impl Viewport {
@@ -80,8 +71,6 @@ impl Viewport {
         }
     }
 
-    /// Show `scroll` until the cursor moves, instead of following the cursor.
-    /// The move animates over `duration` ms, or the scroll setting when `None`.
     #[cfg(feature = "plugins")]
     pub(crate) fn pin_scroll(&mut self, scroll: ScrollPosition, duration: Option<u64>) {
         let from = self
@@ -99,9 +88,6 @@ impl Viewport {
         self.next_duration = duration;
     }
 
-    /// Keep a pinned scroll while the cursor stays where the pin found it.
-    /// `Some` holds the pin: its target, and the rows shown before it on its
-    /// first frame.
     fn hold_pin(
         &mut self,
         cursor: (usize, usize),
@@ -114,23 +100,18 @@ impl Viewport {
         Some((pin.scroll, pin.from.take()))
     }
 
-    /// Turn the scroll target set by [`Self::update`]/[`Self::update_visual`]
-    /// into the row shown this frame. `first` is their return value: a full
-    /// redraw jumps straight to the target.
     pub(crate) fn settle(
         &mut self,
         frame: &crate::motion::Frame,
         settings: &crate::motion::MotionSettings,
         first: bool,
     ) {
-        // A requested duration also animates the short scrolls that would snap.
         let (ms, min_rows) = self
             .next_duration
             .take()
             .map_or((settings.scroll, SMOOTH_SCROLL_MIN_ROWS), |ms| (ms, 1));
         let duration = std::time::Duration::from_millis(ms);
         let animate = !first && frame.enabled && !duration.is_zero();
-        // A retarget starts from the row in motion, not the rounded one.
         let shown = |tween: Option<crate::motion::Tween>, prev: usize| {
             tween.map_or_else(|| crate::num::usize_to_f64(prev), |t| t.value(frame.now))
         };
@@ -197,8 +178,6 @@ impl Viewport {
     ) -> bool {
         self.prev_top_line = self.top_line;
         self.prev_left_col = self.left_col;
-        // Only the line axis moves here; a stale visual row would animate a
-        // scroll nobody made.
         self.prev_top_visual_row = self.top_visual_row;
         let was_first = self.first_update;
         self.first_update = false;
@@ -241,7 +220,6 @@ impl Viewport {
         _gutter_width: usize,
     ) -> bool {
         self.prev_top_visual_row = self.top_visual_row;
-        // Only the visual axis moves here; see `update`.
         self.prev_top_line = self.top_line;
         let was_first = self.first_update;
         self.first_update = false;

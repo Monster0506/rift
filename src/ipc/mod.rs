@@ -11,9 +11,6 @@ use crossbeam_channel::Receiver;
 
 type Frames = Receiver<io::Result<Vec<u8>>>;
 
-// On Windows, shutdown on a cloned socket does not interrupt a synchronous
-// receive already in progress. Check cancellation below the framing layer
-// so a timeout in the middle of a header or body never discards bytes.
 #[cfg(windows)]
 struct InterruptibleReader {
     socket: BufReader<TcpStream>,
@@ -37,7 +34,6 @@ impl io::Read for InterruptibleReader {
     }
 }
 
-/// Closing the queue unblocks a pending send; interrupt the socket read too.
 fn with_frame_reader<T>(
     reader: BufReader<TcpStream>,
     stream: &mut TcpStream,

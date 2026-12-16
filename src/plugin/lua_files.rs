@@ -478,7 +478,6 @@ fn register_env(lua: &Lua, api: &LuaTable, shared: &Shared) -> LuaResult<()> {
 
 static START: LazyLock<Instant> = LazyLock::new(Instant::now);
 
-/// Milliseconds on the `rift.sys.now()` clock.
 pub(super) fn clock_ms(at: Instant) -> u64 {
     u64::try_from(at.saturating_duration_since(*START).as_millis()).unwrap_or(u64::MAX)
 }

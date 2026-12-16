@@ -57,7 +57,6 @@ struct Motion {
     start: Instant,
     row: f64,
     col: f64,
-    /// Fraction of the remaining distance per 16.67 ms.
     speed: f64,
 }
 
@@ -85,8 +84,6 @@ impl CursorAnimator {
             return;
         }
 
-        // Sample the previous trajectory before redirecting it. Sampling from
-        // a fixed origin keeps extra paints from changing the rounded cell.
         if let Some(motion) = &self.motion {
             let frames = now
                 .saturating_duration_since(motion.start)
@@ -104,7 +101,6 @@ impl CursorAnimator {
         if (row, col) != (self.target_row, self.target_col) {
             self.target_row = row;
             self.target_col = col;
-            // Give input one immediate step, regardless of the preceding idle time.
             self.row += (coord(row) - self.row) * speed;
             self.col += (coord(col) - self.col) * speed;
             if self.at_target() {

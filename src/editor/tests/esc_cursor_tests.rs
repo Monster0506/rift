@@ -66,8 +66,6 @@ fn esc_from_visual_does_not_move_cursor() {
     assert_eq!(editor.active_document().buffer().cursor(), 1);
 }
 
-/// Tab on a blank line in Insert mode changes no cells, only the cursor. That
-/// frame must still send the cursor move.
 #[test]
 fn insert_tab_on_blank_line_still_moves_the_cursor() {
     let mut editor = create_editor();

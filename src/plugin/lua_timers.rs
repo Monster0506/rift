@@ -272,7 +272,6 @@ impl LuaHost {
         let mut fired = false;
         let started = Instant::now();
         for id in due {
-            // Leave overdue timers in the ordered queue for the next turn.
             if fired && started.elapsed() >= Duration::from_millis(2) {
                 break;
             }

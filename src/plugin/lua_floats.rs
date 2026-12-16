@@ -37,7 +37,6 @@ fn float_value(lua: &Lua, id: u64) -> LuaResult<LuaValue> {
     Ok(LuaValue::UserData(handle))
 }
 
-/// A whole number option no smaller than `min`, or `None` when absent.
 fn size_option(opts: &LuaTable, what: &str, name: &str, min: i64) -> LuaResult<Option<usize>> {
     opts.get::<Option<i64>>(name)?
         .map(|value| {
@@ -49,8 +48,6 @@ fn size_option(opts: &LuaTable, what: &str, name: &str, min: i64) -> LuaResult<O
         .transpose()
 }
 
-/// The float `opts` describe. Fields `opts` leaves out keep their value from
-/// `base`, so an update can move a float without resending its lines.
 fn spec(opts: &LuaTable, base: Option<&FloatSpec>, what: &str) -> LuaResult<FloatSpec> {
     super::prompts_api::reject_unknown(opts, what, OPTIONS)?;
     let lines = match opts.get::<LuaValue>("lines")? {
@@ -155,7 +152,6 @@ pub(super) fn register(
 }
 
 impl LuaHost {
-    /// The editor closed float `id` (Esc); its handle stops being valid.
     pub(in crate::plugin) fn forget_float(&self, id: u64) {
         self.shared.borrow_mut().floats.remove(&id);
     }

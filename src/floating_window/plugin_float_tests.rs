@@ -10,7 +10,6 @@ fn row_text(layer: &Layer, row: usize) -> String {
         .collect()
 }
 
-/// Characters `start..end` of `row` (box drawing is multi-byte).
 fn span(row: &str, start: usize, end: usize) -> String {
     row.chars().skip(start).take(end - start).collect()
 }
@@ -58,7 +57,6 @@ fn an_unplaced_float_is_centered_and_fits_its_lines() {
     let mut stack = FloatStack::default();
     stack.open(1, spec(&["abcd"]));
     let layer = drawn(&mut stack, 21, 40);
-    // 20 rows above the status line, 3 rows tall: top row 8. 6 wide: col 17.
     assert_eq!(span(&row_text(&layer, 8), 17, 23), "╭────╮");
     assert_eq!(span(&row_text(&layer, 9), 17, 23), "│abcd│");
 }

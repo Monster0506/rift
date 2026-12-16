@@ -34,7 +34,6 @@ struct EditorInstance {
 
 impl EditorInstance {
     fn shutdown(self) {
-        // An idle editor may be waiting indefinitely on its input receiver.
         drop(self.input_tx);
         let _ = self.thread.join();
     }
@@ -97,7 +96,6 @@ pub fn run(file: Option<&str>) -> anyhow::Result<()> {
     let shutdown = Arc::new(AtomicBool::new(false));
     install_sigterm_handler(Arc::clone(&shutdown));
 
-    // Only Unix has a signal flag to check while awaiting a client.
     listener.set_nonblocking(cfg!(unix))?;
     let mut instance = spawn_editor(file);
 
@@ -127,7 +125,6 @@ pub fn run(file: Option<&str>) -> anyhow::Result<()> {
             break;
         };
 
-        // Restore blocking I/O on platforms that inherit the listener mode.
         if let Err(e) = stream.set_nonblocking(false) {
             eprintln!("rift: failed to set stream blocking: {e}");
             continue;
@@ -473,11 +470,9 @@ fn serve_client(
 
     while output_rx.try_recv().is_ok() {}
     while detach_rx.try_recv().is_ok() {}
-    // A reconnect needs a fresh frame even when the previous client filled the queue.
     let _ = input_tx.send(InputEvent::Resize(size.cols, size.rows));
 
     super::with_frame_reader(reader, &mut write_stream, |stream, messages| {
-        // The Unix signal handler can only set a flag, not send on a channel.
         let check_signal = match shutdown {
             Some(_) => crossbeam_channel::tick(Duration::from_millis(200)),
             None => crossbeam_channel::never(),
@@ -505,7 +500,6 @@ fn serve_client(
                         send_session_ending(stream, "detached");
                         break ServeResult::Detach;
                     }
-                    // Drain any final renders before reporting editor exit.
                     detach = &closed;
                 }
                 recv(output_rx) -> frame => {
