@@ -80,7 +80,7 @@ impl CursorAnimator {
     }
 
     pub(crate) fn step(&mut self, row: usize, col: usize, speed: f64, now: Instant) {
-        if !(speed > 0.0 && speed < 1.0) || !self.initialized {
+        if !(speed > 0.0 && speed < 1.0 && self.initialized) {
             self.snap_to(row, col);
             return;
         }

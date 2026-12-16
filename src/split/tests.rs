@@ -13,8 +13,8 @@ mod motion {
 
     fn settings() -> MotionSettings {
         MotionSettings {
-            split_duration: 100,
-            window_duration: 100,
+            split: 100,
+            window: 100,
             ..MotionSettings::default()
         }
     }

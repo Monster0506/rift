@@ -323,7 +323,7 @@ fn notification_slide(
 
 /// Whether any notification is mid-slide in this frame.
 fn notifications_animating(state: &State, frame: &crate::motion::Frame) -> bool {
-    let duration = std::time::Duration::from_millis(state.settings.motion.notification_duration);
+    let duration = std::time::Duration::from_millis(state.settings.motion.notification);
     if !frame.enabled || duration.is_zero() {
         return false;
     }
@@ -1489,7 +1489,7 @@ fn render_notifications_to_paint_frame(
     (viewport_rows, viewport_cols): (usize, usize),
 ) {
     let notifications = &state.notifications;
-    let duration = std::time::Duration::from_millis(state.settings.motion.notification_duration);
+    let duration = std::time::Duration::from_millis(state.settings.motion.notification);
     let mut current_row = viewport_rows.saturating_sub(2);
     let max_width = f64_to_usize(usize_to_f64(viewport_cols) * NOTIFICATION_WIDTH_RATIO);
 

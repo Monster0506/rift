@@ -508,8 +508,8 @@ fn serve_client(
                     // Drain any final renders before reporting editor exit.
                     detach = &closed;
                 }
-                recv(output_rx) -> render => {
-                    let Ok(bytes) = render else {
+                recv(output_rx) -> frame => {
+                    let Ok(bytes) = frame else {
                         send_session_ending(stream, "editor-quit");
                         break ServeResult::EditorExited;
                     };

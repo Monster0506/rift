@@ -915,7 +915,7 @@ impl LuaHost {
         treesitter_api::register(&lua, &api, &shared)?;
         Self::register_services(&lua, &api, &shared)?;
         plugins_api::register(&lua, &api, &shared)?;
-        Self::finish(lua, api, shared, hook_deadline, generation)
+        Self::finish(lua, &api, shared, hook_deadline, generation)
     }
 
     fn register_services(
@@ -1099,7 +1099,7 @@ impl LuaHost {
 
     fn finish(
         lua: Lua,
-        api: LuaTable,
+        api: &LuaTable,
         shared: Rc<RefCell<LuaSharedState>>,
         hook_deadline: Rc<RefCell<Option<std::time::Instant>>>,
         generation: crate::plugin::PluginGeneration,

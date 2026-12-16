@@ -7,10 +7,10 @@ fn motion_frame(now: crate::time::Instant) -> crate::motion::Frame {
 }
 
 const SMOOTH: crate::motion::MotionSettings = crate::motion::MotionSettings {
-    scroll_duration: 100,
-    split_duration: 0,
-    window_duration: 0,
-    notification_duration: 0,
+    scroll: 100,
+    split: 0,
+    window: 0,
+    notification: 0,
 };
 
 #[test]

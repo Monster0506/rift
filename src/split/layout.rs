@@ -249,9 +249,9 @@ impl SplitMotion {
             self.active = previous.and_then(|from| {
                 let resize = same_shape(&from, target);
                 let ms = next_duration.unwrap_or(if resize {
-                    settings.split_duration
+                    settings.split
                 } else {
-                    settings.window_duration
+                    settings.window
                 });
                 (frame.enabled && ms > 0 && interpolate(&from, target, 0.0).is_some()).then(|| {
                     SplitTween {

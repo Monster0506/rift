@@ -127,9 +127,7 @@ impl Viewport {
         let (ms, min_rows) = self
             .next_duration
             .take()
-            .map_or((settings.scroll_duration, SMOOTH_SCROLL_MIN_ROWS), |ms| {
-                (ms, 1)
-            });
+            .map_or((settings.scroll, SMOOTH_SCROLL_MIN_ROWS), |ms| (ms, 1));
         let duration = std::time::Duration::from_millis(ms);
         let animate = !first && frame.enabled && !duration.is_zero();
         // A retarget starts from the row in motion, not the rounded one.

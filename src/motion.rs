@@ -17,10 +17,10 @@ pub(crate) fn ease_out(t: f64) -> f64 {
 /// Durations are milliseconds; 0 turns that animation off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MotionSettings {
-    pub(crate) scroll_duration: u64,
-    pub(crate) split_duration: u64,
-    pub(crate) window_duration: u64,
-    pub(crate) notification_duration: u64,
+    pub(crate) scroll: u64,
+    pub(crate) split: u64,
+    pub(crate) window: u64,
+    pub(crate) notification: u64,
 }
 
 const DEFAULT_DURATION_MS: u64 = 250;
@@ -29,20 +29,20 @@ impl MotionSettings {
     /// Every animation off, for tests that check settled frames.
     #[cfg(test)]
     pub(crate) const STILL: Self = Self {
-        scroll_duration: 0,
-        split_duration: 0,
-        window_duration: 0,
-        notification_duration: 0,
+        scroll: 0,
+        split: 0,
+        window: 0,
+        notification: 0,
     };
 }
 
 impl Default for MotionSettings {
     fn default() -> Self {
         Self {
-            scroll_duration: DEFAULT_DURATION_MS,
-            split_duration: DEFAULT_DURATION_MS,
-            window_duration: DEFAULT_DURATION_MS,
-            notification_duration: DEFAULT_DURATION_MS,
+            scroll: DEFAULT_DURATION_MS,
+            split: DEFAULT_DURATION_MS,
+            window: DEFAULT_DURATION_MS,
+            notification: DEFAULT_DURATION_MS,
         }
     }
 }

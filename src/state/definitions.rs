@@ -700,9 +700,9 @@ fn display_ms(ms: u64) -> SettingValue {
 }
 
 macro_rules! motion_duration {
-    ($field:ident, $description:literal) => {
+    ($name:literal, $field:ident, $description:literal) => {
         SettingDescriptor {
-            name: concat!("appearance.", stringify!($field)),
+            name: concat!("appearance.", $name),
             aliases: &[],
             description: $description,
             ty: SettingType::Integer {
@@ -852,19 +852,23 @@ const SETTINGS: &[SettingDescriptor<UserSettings>] = &[
         effect: SettingEffect::None,
     },
     motion_duration!(
-        scroll_duration,
+        "scroll_duration",
+        scroll,
         "Scroll animation duration in ms (0 disables animation)"
     ),
     motion_duration!(
-        split_duration,
+        "split_duration",
+        split,
         "Split resize animation duration in ms (0 disables animation)"
     ),
     motion_duration!(
-        window_duration,
+        "window_duration",
+        window,
         "Window open and close animation duration in ms (0 disables animation)"
     ),
     motion_duration!(
-        notification_duration,
+        "notification_duration",
+        notification,
         "Notification animation duration in ms (0 disables animation)"
     ),
     SettingDescriptor {

@@ -172,19 +172,7 @@ impl<T: TerminalBackend> Editor<T> {
         };
 
         self.refresh_search_highlights();
-        self.state.notifications.prune_expired();
-        let jobs = &self.job_manager;
-        self.state
-            .notifications
-            .retain_jobs(|id| jobs.is_job_live(id));
-        let exit = if self.render_system.motion.enabled {
-            std::time::Duration::from_millis(self.state.settings.motion.notification_duration)
-        } else {
-            std::time::Duration::ZERO
-        };
-        self.state
-            .notifications
-            .prune_leaving(self.render_system.motion.now, exit);
+        self.prune_notifications();
         let gutter_width = self.active_gutter_cols(doc_id);
 
         let visible_rows = self.render_system.viewport.visible_rows();
@@ -218,33 +206,55 @@ impl<T: TerminalBackend> Editor<T> {
             .viewport
             .settle(&render_system.motion, &motion, needs_clear);
 
-        let scroll_hint = {
-            let vp = &self.render_system.viewport;
-            let content_bottom = vp.visible_rows().saturating_sub(2);
-            let (viewport_delta, horizontal) = if display_map.is_some() {
-                (
-                    vp.top_visual_row().cast_signed() - vp.prev_top_visual_row().cast_signed(),
-                    false,
-                )
-            } else {
-                (
-                    vp.top_line().cast_signed() - vp.prev_top_line().cast_signed(),
-                    vp.left_col() != vp.prev_left_col(),
-                )
-            };
-            let delta = viewport_delta.saturating_add(
-                self.document_manager
-                    .get_document(doc_id)
-                    .map_or(0, crate::document::Document::terminal_scroll),
-            );
-            if !needs_clear && !horizontal && delta != 0 && content_bottom >= 1 {
-                Some((0usize, content_bottom, delta))
-            } else {
-                None
-            }
-        };
-
+        let scroll_hint = self.scroll_hint(doc_id, display_map.is_some(), needs_clear);
         Some((doc_id, needs_clear, display_map, scroll_hint))
+    }
+
+    fn prune_notifications(&mut self) {
+        self.state.notifications.prune_expired();
+        let jobs = &self.job_manager;
+        self.state
+            .notifications
+            .retain_jobs(|id| jobs.is_job_live(id));
+        let exit = if self.render_system.motion.enabled {
+            std::time::Duration::from_millis(self.state.settings.motion.notification)
+        } else {
+            std::time::Duration::ZERO
+        };
+        self.state
+            .notifications
+            .prune_leaving(self.render_system.motion.now, exit);
+    }
+
+    fn scroll_hint(
+        &self,
+        doc_id: crate::document::DocumentId,
+        wrapped: bool,
+        needs_clear: bool,
+    ) -> Option<(usize, usize, isize)> {
+        let vp = &self.render_system.viewport;
+        let content_bottom = vp.visible_rows().saturating_sub(2);
+        let (viewport_delta, horizontal) = if wrapped {
+            (
+                vp.top_visual_row().cast_signed() - vp.prev_top_visual_row().cast_signed(),
+                false,
+            )
+        } else {
+            (
+                vp.top_line().cast_signed() - vp.prev_top_line().cast_signed(),
+                vp.left_col() != vp.prev_left_col(),
+            )
+        };
+        let delta = viewport_delta.saturating_add(
+            self.document_manager
+                .get_document(doc_id)
+                .map_or(0, crate::document::Document::terminal_scroll),
+        );
+        (!needs_clear && !horizontal && delta != 0 && content_bottom >= 1).then_some((
+            0,
+            content_bottom,
+            delta,
+        ))
     }
 
     fn update_selection_highlights(&mut self) {
