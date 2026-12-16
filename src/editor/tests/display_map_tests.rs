@@ -221,7 +221,7 @@ fn test_opening_a_file_shows_its_content_immediately_not_after_a_later_edit() {
         .replace_content(line_index, crate::document::ops::ContentKind::Load);
 
     editor.tick().unwrap();
-    let screen = editor.term.get_written_string();
+    let screen = crate::test_utils::strip_ansi(&editor.term.get_written_string());
     assert!(
         screen.contains("line one") && screen.contains("line two") && screen.contains("line three"),
         "loaded content must be visible on screen right after load, not only after a later edit:\n{screen}"
