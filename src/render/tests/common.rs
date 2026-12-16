@@ -13,28 +13,7 @@ pub(super) use crate::render::{
 };
 pub(super) use crate::state::State;
 pub(super) use crate::status::StatusBar;
-pub(super) use crate::test_utils::MockTerminal;
-
-pub(super) fn strip_ansi(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = String::with_capacity(s.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\x1b' {
-            i += 1;
-            if i < bytes.len() && bytes[i] == b'[' {
-                i += 1;
-                while i < bytes.len() && !(0x40..=0x7E).contains(&bytes[i]) {
-                    i += 1;
-                }
-            }
-        } else {
-            out.push(bytes[i] as char);
-        }
-        i += 1;
-    }
-    out
-}
+pub(super) use crate::test_utils::{strip_ansi, MockTerminal};
 
 pub(super) fn create_default_statusdrawstate() -> StatusDrawState {
     StatusDrawState {

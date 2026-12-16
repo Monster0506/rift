@@ -7,6 +7,26 @@ use crate::error::RiftError;
 use crate::key::InputEvent;
 use crate::term::{CursorShape, Size, TerminalBackend};
 
+#[must_use]
+pub(crate) fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c != '\x1b' {
+            out.push(c);
+            continue;
+        }
+        if chars.next() == Some('[') {
+            for c in chars.by_ref() {
+                if ('\x40'..='\x7e').contains(&c) {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Mock `TerminalBackend` for testing; records writes, cursor moves and
 /// visibility changes, flushes, and clear-screen calls for later assertion.
 pub(crate) struct MockTerminal {
