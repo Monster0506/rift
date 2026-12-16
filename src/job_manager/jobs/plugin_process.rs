@@ -103,7 +103,7 @@ enum JobControl {
 struct PluginProcess {
     child: Mutex<Option<Child>>,
     #[cfg(windows)]
-    job_object: Option<std::os::windows::io::OwnedHandle>,
+    job_object: Option<crate::win_job::ProcessJob>,
 }
 
 impl PluginProcess {
@@ -116,7 +116,7 @@ impl PluginProcess {
         let killed = self
             .job_object
             .as_ref()
-            .is_some_and(|job| windows_job::terminate(job, KILLED_EXIT_CODE.unsigned_abs()));
+            .is_some_and(|job| job.terminate(KILLED_EXIT_CODE.unsigned_abs()));
         #[cfg(unix)]
         let killed = kill_process_group(child);
         #[cfg(not(any(unix, windows)))]
@@ -162,33 +162,6 @@ fn exit_code(status: ExitStatus) -> i32 {
         }
     }
     status.code().unwrap_or(KILLED_EXIT_CODE)
-}
-
-#[cfg(windows)]
-mod windows_job {
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
-
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn CreateJobObjectW(attributes: *const std::ffi::c_void, name: *const u16) -> RawHandle;
-        fn AssignProcessToJobObject(job: RawHandle, process: RawHandle) -> i32;
-        fn TerminateJobObject(job: RawHandle, exit_code: u32) -> i32;
-    }
-
-    pub(super) fn contain(child: &std::process::Child) -> Option<OwnedHandle> {
-        let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-        if raw.is_null() {
-            return None;
-        }
-        let job = unsafe { OwnedHandle::from_raw_handle(raw) };
-        let assigned =
-            unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) };
-        (assigned != 0).then_some(job)
-    }
-
-    pub(super) fn terminate(job: &OwnedHandle, exit_code: u32) -> bool {
-        unsafe { TerminateJobObject(job.as_raw_handle(), exit_code) != 0 }
-    }
 }
 
 #[derive(Debug)]
@@ -265,7 +238,9 @@ pub(crate) fn start(
     }
     let mut child = command.spawn()?;
     #[cfg(windows)]
-    let job_object = windows_job::contain(&child);
+    let job_object = crate::win_job::ProcessJob::contain(
+        std::os::windows::io::AsRawHandle::as_raw_handle(&child),
+    );
     let (Some(stdin), Some(stdout), Some(stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {

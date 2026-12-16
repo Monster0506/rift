@@ -66,6 +66,8 @@ mod tracked;
 mod transport;
 mod undotree_view;
 mod viewport;
+#[cfg(all(windows, any(feature = "plugins", feature = "terminal_emulation")))]
+mod win_job;
 mod wrap;
 
 #[cfg(test)]
