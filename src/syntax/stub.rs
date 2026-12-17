@@ -11,12 +11,11 @@ pub(crate) struct Syntax {
 impl Syntax {
     pub(crate) const fn notify_edit(
         &mut self,
+        _buffer: &crate::buffer::TextBuffer,
         _start_byte: usize,
         _old_end_byte: usize,
         _new_end_byte: usize,
-        _start_point: (usize, usize),
         _old_end_point: (usize, usize),
-        _new_end_point: (usize, usize),
     ) {
     }
 

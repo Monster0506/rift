@@ -559,7 +559,7 @@ impl Document {
 
         let start_byte = self.buffer.char_to_byte(start);
         let old_end_byte = self.buffer.char_to_byte(end);
-        let (start_position, history_start) = self.get_edit_points(start_byte);
+        let (_, history_start) = self.get_edit_points(start_byte);
         let (old_end_position, history_end) = self.get_edit_points(old_end_byte);
         #[cfg(feature = "plugins")]
         let old_text_bytes = super::journal::recording_text_changes().then(|| {
@@ -573,13 +573,14 @@ impl Document {
         splice(&mut self.buffer, start, end, &text);
         let new_end = start + text.len();
         let new_end_byte = self.buffer.char_to_byte(new_end);
-        let new_end_position = self.get_point(new_end_byte);
         #[cfg(feature = "plugins")]
         if let Some(old_text) = old_text_bytes {
             let mut new_text = Vec::new();
             for character in &text {
                 character.encode_utf8(&mut new_text);
             }
+            let start_position = self.get_point(start_byte);
+            let new_end_position = self.get_point(new_end_byte);
             self.record_text_edit(super::journal::TextChange {
                 start: start_position,
                 old_stop: old_end_position,
@@ -608,12 +609,11 @@ impl Document {
 
         if let Some(syntax) = &mut self.syntax {
             syntax.notify_edit(
+                &self.buffer,
                 start_byte,
                 old_end_byte,
                 new_end_byte,
-                start_position,
                 old_end_position,
-                new_end_position,
             );
         }
 

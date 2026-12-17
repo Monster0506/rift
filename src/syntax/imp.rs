@@ -17,45 +17,100 @@ type Highlight = (Range<usize>, u32);
 
 // Highlight chunks
 
-/// Highlights of one line-aligned slice of the document, clipped to it.
 struct Chunk {
     range: Range<usize>,
     items: Vec<Highlight>,
 }
 
-/// Highlights of one tree, queried a chunk at a time and only on request.
-/// Chunk `k` starts at the first line start at or after `k * CHUNK_BYTES`.
+impl Chunk {
+    fn truncate(&mut self, end: usize) {
+        let len = end - self.range.start;
+        let keep = self.items.partition_point(|(r, _)| r.start < len);
+        self.items.truncate(keep);
+        if let Some((last, _)) = self.items.last_mut() {
+            last.end = last.end.min(len);
+        }
+        self.range.end = end;
+    }
+
+    fn split_off(&mut self, at: usize) -> Self {
+        let offset = at - self.range.start;
+        let first = self.items.partition_point(|(r, _)| r.end <= offset);
+        let items = self.items[first..]
+            .iter()
+            .map(|(r, capture)| (r.start.saturating_sub(offset)..r.end - offset, *capture))
+            .collect();
+        let tail = Self {
+            range: at..self.range.end,
+            items,
+        };
+        self.truncate(at);
+        tail
+    }
+
+    fn extend_clipped(&self, out: &mut Vec<Highlight>, range: &Range<usize>) {
+        let base = self.range.start;
+        let first = self
+            .items
+            .partition_point(|(r, _)| base + r.end <= range.start);
+        for (r, capture) in &self.items[first..] {
+            let start = (base + r.start).max(range.start);
+            if start >= range.end {
+                break;
+            }
+            let end = (base + r.end).min(range.end);
+            match out.last_mut() {
+                Some((last, c)) if last.end == start && c == capture => last.end = end,
+                _ => out.push((start..end, *capture)),
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct ChunkCache {
-    chunks: BTreeMap<usize, Chunk>,
+    chunks: Vec<Chunk>,
 }
 
 impl ChunkCache {
-    /// Drops the chunk touching `byte` and every later chunk.
-    fn invalidate_from(&mut self, byte: usize) -> bool {
-        if self
-            .chunks
-            .last_key_value()
-            .is_none_or(|(_, c)| c.range.end < byte)
-        {
+    fn invalidate(&mut self, range: Range<usize>) -> bool {
+        if range.is_empty() {
+            return false;
+        }
+        let first = self.chunks.partition_point(|c| c.range.end <= range.start);
+        let last = first + self.chunks[first..].partition_point(|c| c.range.start < range.end);
+        if first == last {
             return false;
         }
 
-        let start = self
-            .chunks
-            .range(..byte)
-            .next_back()
-            .filter(|(_, c)| c.range.end >= byte)
-            .map_or(byte, |(&start, _)| start);
-        self.chunks.split_off(&start);
+        let tail = (self.chunks[last - 1].range.end > range.end)
+            .then(|| self.chunks[last - 1].split_off(range.end));
+        let keep_head = self.chunks[first].range.start < range.start;
+        if keep_head {
+            self.chunks[first].truncate(range.start);
+        }
+        self.chunks
+            .splice(first + usize::from(keep_head)..last, tail);
         true
+    }
+
+    fn edit(&mut self, old: Range<usize>, new_end: usize) -> bool {
+        let mut changed = self.invalidate(old.clone());
+        if new_end != old.end {
+            let after = self.chunks.partition_point(|c| c.range.start < old.end);
+            for chunk in &mut self.chunks[after..] {
+                chunk.range =
+                    chunk.range.start - old.end + new_end..chunk.range.end - old.end + new_end;
+            }
+            changed |= after < self.chunks.len();
+        }
+        changed
     }
 
     fn clear(&mut self) {
         self.chunks.clear();
     }
 
-    /// Highlights overlapping `range`, querying any chunk not cached yet.
     fn highlights(
         &mut self,
         source: Source,
@@ -63,33 +118,43 @@ impl ChunkCache {
         query: &Query,
         range: Range<usize>,
     ) -> Vec<Highlight> {
-        let end = range.end.min(source.len());
+        let range = range.start..range.end.min(source.len());
         let mut out = Vec::new();
-        if range.start >= end {
+        if range.is_empty() {
             return out;
         }
 
-        let mut start = source.line_start(range.start);
-        while start < end {
-            let index = start / CHUNK_BYTES;
-            let bounds = source.next_line_start(index * CHUNK_BYTES)
-                ..source.next_line_start((index + 1) * CHUNK_BYTES);
-            let chunk = self
-                .chunks
-                .entry(bounds.start)
-                .or_insert_with(|| query_chunk(source, tree, query, bounds));
-
-            out.extend(
-                chunk
-                    .items
-                    .iter()
-                    .filter(|(r, _)| r.start < end && r.end > range.start)
-                    .cloned(),
-            );
-            start = chunk.range.end;
+        let mut pos = source.line_start(range.start);
+        let mut index = self.chunks.partition_point(|c| c.range.end <= pos);
+        while pos < range.end {
+            if self.chunks.get(index).is_none_or(|c| c.range.start > pos) {
+                let prev_end = index.checked_sub(1).map_or(0, |i| self.chunks[i].range.end);
+                let next_start = self
+                    .chunks
+                    .get(index)
+                    .map_or(source.len(), |c| c.range.start);
+                let grid = pos / CHUNK_BYTES;
+                let start = source
+                    .next_line_start(grid * CHUNK_BYTES)
+                    .max(prev_end)
+                    .min(pos);
+                let end = source
+                    .next_line_start((grid + 1) * CHUNK_BYTES)
+                    .min(next_start);
+                self.chunks
+                    .insert(index, query_chunk(source, tree, query, start..end));
+            }
+            let chunk = &self.chunks[index];
+            chunk.extend_clipped(&mut out, &range);
+            pos = chunk.range.end;
+            index += 1;
         }
         out
     }
+}
+
+fn line_span(source: Source, range: &Range<usize>) -> Range<usize> {
+    source.line_start(range.start)..source.next_line_start(range.end + 1)
 }
 
 fn query_chunk(source: Source, tree: &Tree, query: &Query, bounds: Range<usize>) -> Chunk {
@@ -115,34 +180,18 @@ fn query_chunk(source: Source, tree: &Tree, query: &Query, bounds: Range<usize>)
         .into_iter()
         .filter_map(|(r, capture)| {
             let clipped = r.start.max(bounds.start)..r.end.min(bounds.end);
-            (!clipped.is_empty()).then_some((clipped, capture))
+            (!clipped.is_empty()).then(|| {
+                (
+                    clipped.start - bounds.start..clipped.end - bounds.start,
+                    capture,
+                )
+            })
         })
         .collect();
     Chunk {
         range: bounds,
         items,
     }
-}
-
-/// First byte whose highlights may differ between `old` (already edited
-/// with `edits`) and its reparse `new`.
-fn reparse_start(old: &Tree, new: &Tree, edits: &[InputEdit]) -> usize {
-    let root = new.root_node();
-    // A token absorbing an edit (e.g. a block comment) can start in an
-    // earlier chunk without showing up in `changed_ranges`.
-    let edit_start = edits
-        .iter()
-        .map(|e| {
-            root.descendant_for_byte_range(e.start_byte, e.new_end_byte)
-                .map_or(e.start_byte, |n| n.start_byte().min(e.start_byte))
-        })
-        .min();
-
-    old.changed_ranges(new)
-        .map(|r| r.start_byte)
-        .chain(edit_start)
-        .min()
-        .unwrap_or(usize::MAX)
 }
 
 /// Parses `buffer` straight from its piece table, for callers without a `Syntax`.
@@ -180,15 +229,24 @@ impl InjectedLayer {
         }
     }
 
+    #[cfg(test)]
+    fn uncached(&self) -> Self {
+        Self {
+            language: self.language.clone(),
+            language_name: self.language_name.clone(),
+            highlights_query: self.highlights_query.clone(),
+            tree: self.tree.clone(),
+            highlights: ChunkCache::default(),
+        }
+    }
+
     /// Returns whether highlights the renderer may have seen were dropped.
     fn reset(&mut self) -> bool {
         self.highlights.clear();
         self.tree.take().is_some()
     }
 
-    /// Reparses over the host byte `ranges`; returns whether highlights the
-    /// renderer may have seen were dropped.
-    fn reparse(&mut self, source: Source, ranges: &[Range<usize>], edits: &[InputEdit]) -> bool {
+    fn reparse(&mut self, source: Source, ranges: &[Range<usize>]) -> bool {
         if ranges.is_empty() {
             return self.reset();
         }
@@ -213,15 +271,9 @@ impl InjectedLayer {
             return false;
         };
 
-        let dropped = if let Some(old) = &self.tree {
-            self.highlights
-                .invalidate_from(reparse_start(old, &new_tree, edits))
-        } else {
-            self.highlights.clear();
-            true
-        };
+        self.highlights.clear();
         self.tree = Some(new_tree);
-        dropped
+        true
     }
 
     fn highlights_named(
@@ -278,8 +330,6 @@ pub(crate) struct Syntax {
     /// Optional loader used to create dynamic injection layers.
     language_loader: Option<Arc<super::loader::LanguageLoader>>,
 
-    /// Edits since the last completed parse, bounding what it invalidates.
-    pending_edits: Vec<InputEdit>,
     highlights_generation: u64,
     /// Same as `highlights_generation`, for every injection layer.
     injection_generation: u64,
@@ -305,7 +355,33 @@ impl Syntax {
             injection_layers: Vec::new(),
             dynamic_injection_layers: BTreeMap::new(),
             language_loader: None,
-            pending_edits: Vec::new(),
+            highlights_generation: next_generation(),
+            injection_generation: next_generation(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn uncached(&self) -> Self {
+        Self {
+            language: self.language.clone(),
+            tree: self.tree.clone(),
+            highlights_query: self.highlights_query.clone(),
+            language_name: self.language_name.clone(),
+            highlights: ChunkCache::default(),
+            lib: self.lib.clone(),
+            injections_query: self.injections_query.clone(),
+            injection_capture_langs: self.injection_capture_langs.clone(),
+            injection_layers: self
+                .injection_layers
+                .iter()
+                .map(InjectedLayer::uncached)
+                .collect(),
+            dynamic_injection_layers: self
+                .dynamic_injection_layers
+                .iter()
+                .map(|(name, layer)| (name.clone(), layer.uncached()))
+                .collect(),
+            language_loader: self.language_loader.clone(),
             highlights_generation: next_generation(),
             injection_generation: next_generation(),
         }
@@ -357,7 +433,6 @@ impl Syntax {
         self.tree = None;
         self.highlights.clear();
         self.highlights_generation = next_generation();
-        self.pending_edits.clear();
         for layer in &mut self.injection_layers {
             layer.reset();
         }
@@ -367,39 +442,34 @@ impl Syntax {
         self.injection_generation = next_generation();
     }
 
-    /// Notify the syntax tree of an edit, in the caller's own vocabulary
-    /// (byte offsets and row/column pairs) rather than tree-sitter's types.
     pub(crate) fn notify_edit(
         &mut self,
+        buffer: &TextBuffer,
         start_byte: usize,
         old_end_byte: usize,
         new_end_byte: usize,
-        start_point: (usize, usize),
         old_end_point: (usize, usize),
-        new_end_point: (usize, usize),
     ) {
+        let source = Source::new(buffer);
         let edit = InputEdit {
             start_byte,
             old_end_byte,
             new_end_byte,
-            start_position: tree_sitter::Point {
-                row: start_point.0,
-                column: start_point.1,
-            },
+            start_position: source.point(start_byte),
             old_end_position: tree_sitter::Point {
                 row: old_end_point.0,
                 column: old_end_point.1,
             },
-            new_end_position: tree_sitter::Point {
-                row: new_end_point.0,
-                column: new_end_point.1,
-            },
+            new_end_position: source.point(new_end_byte),
         };
+
+        let lines = line_span(source, &(start_byte..new_end_byte));
+        let old_lines = lines.start..lines.end - new_end_byte + old_end_byte;
 
         if let Some(tree) = &mut self.tree {
             tree.edit(&edit);
         }
-        if self.highlights.invalidate_from(start_byte) {
+        if self.highlights.edit(old_lines.clone(), lines.end) {
             self.highlights_generation = next_generation();
         }
 
@@ -412,13 +482,11 @@ impl Syntax {
             if let Some(tree) = &mut layer.tree {
                 tree.edit(&edit);
             }
-            injections_dropped |= layer.highlights.invalidate_from(start_byte);
+            injections_dropped |= layer.highlights.edit(old_lines.clone(), lines.end);
         }
         if injections_dropped {
             self.injection_generation = next_generation();
         }
-
-        self.pending_edits.push(edit);
     }
 
     // Parsing
@@ -480,23 +548,11 @@ impl Syntax {
         true
     }
 
-    /// Install a freshly parsed host tree, dropping the highlight chunks it
-    /// may have changed, then reparse injection layers.
     fn apply_tree(&mut self, tree: Tree, source: Source) {
-        let dropped = if let Some(old) = &self.tree {
-            self.highlights
-                .invalidate_from(reparse_start(old, &tree, &self.pending_edits))
-        } else {
-            self.highlights.clear();
-            true
-        };
-        if dropped {
-            self.highlights_generation = next_generation();
-        }
-
+        self.highlights.clear();
+        self.highlights_generation = next_generation();
         self.tree = Some(tree);
         self.parse_injections(source);
-        self.pending_edits.clear();
     }
 
     /// Dispatch to static or dynamic injection parsing depending on the query.
@@ -556,7 +612,7 @@ impl Syntax {
         let mut dropped = false;
         for (layer, mut ranges) in self.injection_layers.iter_mut().zip(layer_ranges) {
             sort_included_ranges(&mut ranges);
-            dropped |= layer.reparse(source, &ranges, &self.pending_edits);
+            dropped |= layer.reparse(source, &ranges);
         }
         dropped
     }
@@ -598,14 +654,13 @@ impl Syntax {
                 }
             };
             sort_included_ranges(&mut ranges);
-            dropped |= layer.reparse(source, &ranges, &self.pending_edits);
+            dropped |= layer.reparse(source, &ranges);
         }
         dropped
     }
 
     // Highlight queries
 
-    /// Host grammar highlights overlapping `range`, querying uncached chunks.
     pub(crate) fn highlights(
         &mut self,
         buffer: &TextBuffer,
@@ -618,8 +673,6 @@ impl Syntax {
             .highlights(Source::new(buffer), tree, query, range)
     }
 
-    /// Injection layer highlights (static and dynamic) overlapping `range`
-    /// as `(byte_range, capture_name)` pairs.
     pub(crate) fn injection_highlights_named(
         &mut self,
         buffer: &TextBuffer,

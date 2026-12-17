@@ -38,7 +38,6 @@ fn edit(
     range: Range<usize>,
     replacement: &str,
 ) {
-    let start_point = point(text, range.start);
     let old_end_point = point(text, range.end);
     let start_char = text[..range.start].chars().count();
     let old_chars = text[range.clone()].chars().count();
@@ -52,14 +51,12 @@ fn edit(
     ));
     crate::document::ops::Edit::type_text(replacement).apply_to(buffer);
     text.replace_range(range.clone(), replacement);
-    let new_end = range.start + replacement.len();
     syntax.notify_edit(
+        buffer,
         range.start,
         range.end,
-        new_end,
-        start_point,
+        range.start + replacement.len(),
         old_end_point,
-        point(text, new_end),
     );
 }
 
@@ -198,6 +195,153 @@ fn markdown_deep_fenced_rust_capture_disappears_when_language_changes() {
         &buffer,
         text.len(),
         0..text.len(),
+    );
+}
+
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        usize::try_from(self.0 % n as u64).unwrap()
+    }
+}
+
+fn assert_cache_matches_uncached(syntax: &mut Syntax, buffer: &TextBuffer, range: Range<usize>) {
+    let mut uncached = syntax.uncached();
+    assert_eq!(
+        syntax.highlights(buffer, range.clone()),
+        uncached.highlights(buffer, range.clone()),
+        "host highlights in {range:?}"
+    );
+    assert_eq!(
+        syntax.injection_highlights_named(buffer, range.clone()),
+        uncached.injection_highlights_named(buffer, range.clone()),
+        "injection highlights in {range:?}"
+    );
+}
+
+fn random_window(rng: &mut Rng, len: usize) -> Range<usize> {
+    let start = rng.below(len + 1);
+    start..(start + 1 + rng.below(1500)).min(len)
+}
+
+fn randomized_edits_match_fresh(language: &str, mut text: String, tokens: &[&str], steps: usize) {
+    let loader = Arc::new(LanguageLoader::new(".".into()));
+    let mut buffer = buffer(&text);
+    let mut syntax = syntax(&loader, language, &buffer);
+    let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+    let _ = syntax.highlights(&buffer, 0..text.len());
+    let _ = syntax.injection_highlights_named(&buffer, 0..text.len());
+
+    for step in 0..steps {
+        for _ in 0..=rng.below(4) {
+            let at = rng.below(text.len() + 1);
+            if at < text.len() && rng.below(3) == 0 {
+                let end = (at + 1 + rng.below(40)).min(text.len());
+                edit(&mut syntax, &mut buffer, &mut text, at..end, "");
+            } else {
+                let token = tokens[rng.below(tokens.len())];
+                edit(&mut syntax, &mut buffer, &mut text, at..at, token);
+            }
+            let window = random_window(&mut rng, text.len());
+            assert_cache_matches_uncached(&mut syntax, &buffer, window);
+        }
+
+        assert!(syntax.incremental_parse(&buffer));
+        let window = random_window(&mut rng, text.len());
+        assert_cache_matches_uncached(&mut syntax, &buffer, window);
+        if step % 4 == 3 {
+            let mut fresh = self::syntax(&loader, language, &buffer);
+            let all = 0..text.len();
+            assert_eq!(
+                syntax.highlights(&buffer, all.clone()),
+                fresh.highlights(&buffer, all.clone()),
+                "host highlights after step {step}"
+            );
+            assert_eq!(
+                syntax.injection_highlights_named(&buffer, all.clone()),
+                fresh.injection_highlights_named(&buffer, all),
+                "injection highlights after step {step}"
+            );
+        }
+    }
+}
+
+#[test]
+fn randomized_rust_edits_keep_cached_highlights_equal_to_fresh() {
+    use std::fmt::Write;
+
+    let text = (0..140).fold(String::new(), |mut out, i| {
+        let _ = writeln!(
+            out,
+            "/// Doc {i}\nfn f{i}(x: u32) -> &'static str {{\n    // note {i}\n    let s = \"v{i}\"; /* c */\n    if x > {i} {{ s }} else {{ CONST_{i} }}\n}}"
+        );
+        out
+    });
+    randomized_edits_match_fresh(
+        "rust",
+        text,
+        &[
+            "\"",
+            "/*",
+            "*/",
+            "//",
+            "\n",
+            "'",
+            "r#\"",
+            "\"#",
+            "{",
+            "}",
+            "(",
+            ")",
+            "x",
+            " ",
+            "\\",
+            "let a = 1;",
+            "fn g() {}",
+            "/// doc\n",
+            "CONST",
+            "b'",
+            "#[attr]",
+            "m!()",
+        ],
+        160,
+    );
+}
+
+#[test]
+fn randomized_markdown_edits_keep_injected_highlights_equal_to_fresh() {
+    use std::fmt::Write;
+
+    let text = (0..60).fold(String::from("# Title\n\n"), |mut out, i| {
+        let _ = writeln!(
+            out,
+            "Para {i} with `code` and *em*.\n\n```rust\nfn f{i}() {{ let s = \"v{i}\"; /* c */ }}\n```\n"
+        );
+        out
+    });
+    randomized_edits_match_fresh(
+        "markdown",
+        text,
+        &[
+            "```",
+            "```rust\n",
+            "\n",
+            "*",
+            "`",
+            "\"",
+            "/*",
+            "*/",
+            "# ",
+            "x",
+            " ",
+            "let a = 1;",
+            "```\n",
+        ],
+        80,
     );
 }
 

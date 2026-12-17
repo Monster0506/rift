@@ -87,16 +87,13 @@ fn insert(syntax: &mut Syntax, buffer: &mut TextBuffer, pos: usize, text: &str) 
     assert!(crate::document::ops::standalone::place_cursor(buffer, pos));
     crate::document::ops::Edit::type_text(text).apply_to(buffer);
     let new_end_byte = start_byte + text.len();
-    let new_source = buffer.to_logical_bytes();
 
-    let start_point = point_at(&old_source, start_byte);
     syntax.notify_edit(
+        buffer,
         start_byte,
         start_byte,
         new_end_byte,
-        start_point,
-        start_point,
-        point_at(&new_source, new_end_byte),
+        point_at(&old_source, start_byte),
     );
 }
 
