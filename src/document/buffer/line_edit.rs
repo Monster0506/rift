@@ -6,7 +6,6 @@ pub(crate) struct LineReplacement {
     pub(crate) start: usize,
     pub(crate) end: usize,
     pub(crate) text: String,
-    pub(crate) cursor: usize,
 }
 
 impl TextBuffer {
@@ -30,24 +29,14 @@ impl TextBuffer {
             self.line_index.get_line_start(last + 1)
         };
         let mut text = lines.join("\n");
-        let cursor = if lines.is_empty() {
+        if lines.is_empty() {
             if reaches_end && first > 0 {
                 start -= 1;
             }
-            start
-        } else {
-            let cursor = start + text.chars().count();
-            if !reaches_end {
-                text.push('\n');
-            }
-            cursor
-        };
-        Some(LineReplacement {
-            start,
-            end,
-            text,
-            cursor,
-        })
+        } else if !reaches_end {
+            text.push('\n');
+        }
+        Some(LineReplacement { start, end, text })
     }
 
     #[must_use]

@@ -81,12 +81,12 @@ fn plugin_edits_and_moves_raise_text_changed_and_cursor_moved() {
     let win = editor.split_tree.focused_window_id().get();
     editor
         .plugin_host
-        .queue_mutation(PluginMutation::SetWindowCursor { win, buf, chars: 0 });
+        .queue_mutation(PluginMutation::SetWindowCursor { win, buf, chars: 4 });
     editor.apply_plugin_mutations();
     editor.update_and_render().unwrap();
     assert!(matches!(
         moves.lock().unwrap().as_slice(),
-        [EventPayload::CursorMoved { row: 0, col: 0, .. }]
+        [EventPayload::CursorMoved { row: 1, col: 0, .. }]
     ));
 }
 

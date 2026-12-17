@@ -1,6 +1,7 @@
 use super::{CursorCause, Edit, EditPolicy, EditSource};
 use crate::buffer::TextBuffer;
 use crate::document::Document;
+use std::ops::Range;
 
 #[derive(Debug)]
 pub(crate) struct TextEdit {
@@ -60,21 +61,10 @@ impl BufferWriteTarget<'_> {
         }
     }
 
-    fn edit(&mut self, edit: Edit) -> bool {
+    fn replace(&mut self, range: Range<usize>, text: &str) {
         match self {
-            Self::Document(doc) => matches!(doc.edit(edit, EditSource::Plugin), Ok(true)),
-            Self::Snapshot(buffer, policy) => policy.project(buffer, edit),
-        }
-    }
-
-    fn set_cursor(&mut self, cursor: usize) {
-        match self {
-            Self::Document(doc) => {
-                let _ = doc.set_cursor(cursor, CursorCause::Plugin);
-            }
-            Self::Snapshot(buffer, _) => {
-                let _ = buffer.set_cursor(cursor);
-            }
+            Self::Document(doc) => replace_in_document(doc, range, text),
+            Self::Snapshot(buffer, policy) => replace_in_snapshot(buffer, *policy, range, text),
         }
     }
 
@@ -82,21 +72,49 @@ impl BufferWriteTarget<'_> {
         match self {
             Self::Document(doc) => doc.edit_group("plugin edit", |doc| {
                 for edit in edits {
-                    let _ = doc.edit(
-                        Edit::replace(edit.start..edit.end, edit.text.as_str()),
-                        EditSource::Plugin,
-                    );
+                    replace_in_document(doc, edit.start..edit.end, &edit.text);
                 }
             }),
             Self::Snapshot(buffer, policy) => {
                 for edit in edits {
-                    policy.project(
-                        buffer,
-                        Edit::replace(edit.start..edit.end, edit.text.as_str()),
-                    );
+                    replace_in_snapshot(buffer, *policy, edit.start..edit.end, &edit.text);
                 }
             }
         }
+    }
+}
+
+fn replace_in_document(doc: &mut super::DocumentWrite<'_>, range: Range<usize>, text: &str) {
+    let cursor = shifted_cursor(doc.buffer().cursor(), &range, text);
+    if matches!(
+        doc.edit(Edit::replace(range, text), EditSource::Plugin),
+        Ok(true)
+    ) {
+        let _ = doc.set_cursor(cursor.min(doc.buffer().len()), CursorCause::Plugin);
+    }
+}
+
+fn replace_in_snapshot(
+    buffer: &mut TextBuffer,
+    policy: EditPolicy,
+    range: Range<usize>,
+    text: &str,
+) {
+    let cursor = shifted_cursor(buffer.cursor(), &range, text);
+    if policy.project(buffer, Edit::replace(range, text)) {
+        let _ = buffer.set_cursor(cursor.min(buffer.len()));
+    }
+}
+
+fn shifted_cursor(cursor: usize, range: &Range<usize>, text: &str) -> usize {
+    let inserted = text.chars().count();
+    if cursor > range.end || (cursor == range.end && !range.is_empty()) {
+        cursor - range.len() + inserted
+    } else if cursor > range.start {
+        let room = inserted - usize::from(text.ends_with('\n'));
+        range.start + (cursor - range.start).min(room)
+    } else {
+        cursor
     }
 }
 
@@ -123,9 +141,7 @@ impl BufferChange<'_> {
         match self {
             Self::ReplaceLines { start, end, lines } => {
                 if let Some(edit) = target.buffer().line_replacement(start, end, lines) {
-                    if target.edit(Edit::replace(edit.start..edit.end, edit.text)) {
-                        target.set_cursor(edit.cursor.min(target.buffer().len()));
-                    }
+                    target.replace(edit.start..edit.end, &edit.text);
                 }
             }
             Self::ReplaceText(edits) => target.replace_all(edits),
