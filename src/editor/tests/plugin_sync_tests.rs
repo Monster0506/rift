@@ -2350,3 +2350,83 @@ fn lsp_diagnostic_columns_are_byte_offsets_on_the_open_buffer() {
          assert(p.row == 1 and p.col == 3, p.col)",
     );
 }
+
+fn lua_text_literal(text: &str) -> String {
+    format!("[==[\n{text}]==]")
+}
+
+#[test]
+fn lua_reads_match_the_document_across_interleaved_editor_and_plugin_edits() {
+    let mut editor = lua_editor("alpha\nbeta\ngamma\n");
+    editor.call_plugins(|editor| {
+        lua_ok(
+            editor,
+            "_G.seen = nil
+             rift.event.on('TextChanged', function(ev) _G.seen = ev.buf:text() end)",
+        );
+    });
+    let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut next = |bound: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        usize::try_from(seed % bound as u64).unwrap()
+    };
+    for _ in 0..300 {
+        let len = editor.active_document().buffer().len();
+        match next(4) {
+            0 => {
+                let at = next(len + 1);
+                let text = ["z", "\n", "é", "xy\nw"][next(4)];
+                editor
+                    .active_document()
+                    .edit(Edit::insert(at, text), EditSource::User)
+                    .unwrap();
+            }
+            1 if len > 0 => {
+                let start = next(len);
+                let end = (start + 1 + next(3)).min(len);
+                editor
+                    .active_document()
+                    .edit(Edit::delete(start..end), EditSource::User)
+                    .unwrap();
+            }
+            2 => {
+                editor.call_plugins(|editor| {
+                    lua_ok(
+                        editor,
+                        "local b = rift.buf()
+                         b:insert({ row = 1, col = 0 }, 'p')
+                         _G.after_write = b:text()",
+                    );
+                });
+                let expected = lua_text_literal(&editor.active_document().buffer().to_string());
+                editor.call_plugins(|editor| {
+                    lua_ok(editor, &format!("assert(_G.after_write == {expected})"));
+                });
+            }
+            _ => {
+                let buffer = editor.active_document().buffer();
+                let start = buffer
+                    .line_index
+                    .get_line_start(next(buffer.get_total_lines()));
+                editor
+                    .active_document()
+                    .set_cursor(start, CursorCause::User)
+                    .unwrap();
+            }
+        }
+        editor.deliver_frame_events();
+        let expected = lua_text_literal(&editor.active_document().buffer().to_string());
+        editor.call_plugins(|editor| {
+            lua_ok(
+                editor,
+                &format!(
+                    "assert(rift.buf():text() == {expected}, rift.buf():text())
+                     assert(_G.seen == nil or _G.seen == {expected}, _G.seen)
+                     _G.seen = nil"
+                ),
+            );
+        });
+    }
+}

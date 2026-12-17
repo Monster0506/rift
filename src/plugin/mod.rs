@@ -739,6 +739,7 @@ impl CursorHoldState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct BufSyncKey {
     pub(crate) text: u64,
+    pub(crate) text_held: bool,
     pub(crate) meta: u64,
     pub(crate) options: u64,
     pub(crate) annotations: u64,
@@ -836,6 +837,18 @@ impl PluginHost {
         self.synced_bufs
             .borrow_mut()
             .retain(|doc_id, _| live.contains(doc_id));
+    }
+
+    pub(crate) fn release_lua_text(&self) {
+        let Some(lua) = &self.lua else {
+            return;
+        };
+        lua.release_snapshot_text();
+        for key in self.synced_bufs.borrow_mut().values_mut() {
+            key.text_held = false;
+        }
+        #[cfg(feature = "treesitter")]
+        self.synced_syntax.borrow_mut().clear();
     }
 
     pub(crate) fn invalidate_diverged_lua_buffers(&self) {

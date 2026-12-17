@@ -800,3 +800,75 @@ fn poll_timeout_shrinks_to_the_next_notification_expiry() {
     assert!(editor.term.polls[0] <= Duration::from_secs(3));
     assert!(editor.term.polls[0] > Duration::from_secs(2));
 }
+
+#[cfg(feature = "plugins")]
+fn type_keys_one_tick_each(editor: &mut Editor<FrameTerminal>, keys: &str) -> Vec<usize> {
+    keys.chars()
+        .map(|key| {
+            editor
+                .term
+                .events
+                .push_back(Some(InputEvent::Key(Key::char(key))));
+            let before = editor.term.inner.flushes;
+            editor.tick().unwrap();
+            editor.term.inner.flushes - before
+        })
+        .collect()
+}
+
+#[cfg(feature = "plugins")]
+fn tick_with_owed_frames_due(editor: &mut Editor<FrameTerminal>) -> usize {
+    let before = editor.term.inner.flushes;
+    editor.scheduler.last_frame_at = crate::time::Instant::now().checked_sub(FRAME_INTERVAL);
+    editor.tick().unwrap();
+    editor.term.inner.flushes - before
+}
+
+#[cfg(feature = "plugins")]
+#[test]
+fn text_changed_handler_that_changes_nothing_adds_no_frame_after_the_key() {
+    let mut editor = editor();
+    editor.plugin_host.mark_lua_used();
+    assert!(editor
+        .plugin_host
+        .lua_exec(
+            "_G.calls = 0 rift.event.on('TextChanged', function() _G.calls = _G.calls + 1 end)"
+        )
+        .is_none());
+
+    assert_eq!(type_keys_one_tick_each(&mut editor, "iabc"), [1, 1, 1, 1]);
+    assert_eq!(tick_with_owed_frames_due(&mut editor), 0);
+    assert!(!editor.scheduler.background_frame_pending);
+
+    editor.update_lua_state();
+    assert!(editor
+        .plugin_host
+        .lua_exec("assert(_G.calls == 3, _G.calls)")
+        .is_none());
+}
+
+#[cfg(feature = "plugins")]
+#[test]
+fn text_changed_annotation_is_painted_in_the_frame_of_the_key() {
+    let mut editor = editor();
+    editor.plugin_host.mark_lua_used();
+    assert!(editor
+        .plugin_host
+        .lua_exec(
+            "rift.event.on('TextChanged', function(ev)
+               ev.buf:set_annotations('probe', {
+                 { kind = 'probe.mark', pos = { row = 1, col = 0 },
+                   adornment = { text = 'MARK' .. ev.buf:line(1), placement = 'trailing' } },
+               })
+             end)",
+        )
+        .is_none());
+    assert_eq!(type_keys_one_tick_each(&mut editor, "i"), [1]);
+    editor.term.inner.clear();
+
+    assert_eq!(type_keys_one_tick_each(&mut editor, "q"), [1]);
+    assert!(editor.term.inner.get_written_string().contains("MARKq"));
+    assert_eq!(type_keys_one_tick_each(&mut editor, "z"), [1]);
+    assert!(editor.term.inner.get_written_string().contains("MARKqz"));
+    assert_eq!(tick_with_owed_frames_due(&mut editor), 0);
+}

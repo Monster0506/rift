@@ -225,6 +225,7 @@ struct LuaSharedState {
     plugins: plugins_api::Plugins,
     deadline: Rc<RefCell<Option<std::time::Instant>>>,
     bufs: std::collections::HashMap<u64, BufSnapshot>,
+    empty_text: crate::buffer::TextBuffer,
     creation_ids: Vec<u64>,
     creation_failures: std::collections::HashMap<u64, String>,
     /// Active buffer ID.
@@ -586,6 +587,7 @@ impl LuaSharedState {
             plugins: plugins_api::Plugins::default(),
             deadline: Rc::new(RefCell::new(None)),
             bufs: std::collections::HashMap::new(),
+            empty_text: crate::buffer::TextBuffer::default(),
             creation_ids: Vec::new(),
             creation_failures: std::collections::HashMap::new(),
             buf_id: 0,
@@ -1194,6 +1196,16 @@ impl LuaHost {
         for &id in &self.shared.borrow().diverged {
             visit(id);
         }
+    }
+
+    pub(super) fn release_snapshot_text(&self) {
+        let mut guard = self.shared.borrow_mut();
+        let s = &mut *guard;
+        for snap in s.bufs.values_mut() {
+            snap.buffer.clone_from(&s.empty_text);
+        }
+        #[cfg(feature = "treesitter")]
+        s.syntax.clear();
     }
 
     pub(super) fn reconcile_buffers(&self, mut current: impl FnMut(u64) -> Option<BufUpdate>) {

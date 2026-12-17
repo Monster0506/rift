@@ -51,6 +51,7 @@ fn lua_buf_sync_key(
 ) -> BufSyncKey {
     BufSyncKey {
         text: doc.buffer().revision(),
+        text_held: true,
         meta: fingerprint([(
             lua_buf_cursor(doc),
             doc.kind.kind_str(),
@@ -131,7 +132,8 @@ fn lua_buf_update(
     };
     let location_list_updated = changed(|k| k.text) || changed(|k| k.meta);
     BufUpdate {
-        text: changed(|k| k.text).then(|| doc.buffer().clone()),
+        text: (changed(|k| k.text) || changed(|k| u64::from(k.text_held)))
+            .then(|| doc.buffer().clone()),
         meta: changed(|k| k.meta).then(|| lua_buf_meta(doc)),
         options: changed(|k| k.options).then(|| (**doc.options()).clone()),
         annotations: changed(|k| k.annotations).then(|| lua_annotations(doc)),
@@ -167,6 +169,9 @@ impl<T: TerminalBackend> Editor<T> {
         self.update_lua_state();
         let result = f(self);
         self.apply_plugin_mutations();
+        if self.plugin_mutation_rounds.is_none() {
+            self.plugin_host.release_lua_text();
+        }
         result
     }
 

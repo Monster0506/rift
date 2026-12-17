@@ -347,3 +347,33 @@ fn filetype_set_fires_once_when_a_grammar_is_first_attached() {
         "assert(#_G.seen == 1 and _G.seen[1] == 'nil>rust', table.concat(_G.seen, ','))",
     );
 }
+
+#[test]
+fn text_changed_handlers_see_the_syntax_tree_after_every_edit() {
+    let mut editor = editor_with(RUST, "rust");
+    editor.call_plugins(|editor| {
+        let err = editor.plugin_host.lua_exec(
+            "_G.trees = 0
+             rift.event.on('TextChanged', function()
+               local tree = rift.treesitter.get_tree()
+               assert(tree and tree:root():type() == 'source_file')
+               _G.trees = _G.trees + 1
+             end)",
+        );
+        assert!(err.is_none(), "{err:?}");
+    });
+    for at in [0, 3, 9] {
+        editor
+            .active_document()
+            .edit(Edit::insert(at, " "), EditSource::User)
+            .unwrap();
+        editor.deliver_frame_events();
+        editor.call_plugins(|editor| {
+            let err = editor
+                .plugin_host
+                .lua_exec("assert(rift.treesitter.get_tree():root():type() == 'source_file')");
+            assert!(err.is_none(), "{err:?}");
+        });
+    }
+    lua(&mut editor, "assert(_G.trees == 3, _G.trees)");
+}

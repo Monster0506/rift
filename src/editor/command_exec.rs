@@ -175,8 +175,8 @@ impl<T: TerminalBackend> Editor<T> {
                 self.raise(EventPayload::TextChanged {
                     buf,
                     changedtick,
-                    source: changes.edits.source.clone(),
-                    changes: changes.edits.changes.clone(),
+                    source: changes.edits.source,
+                    changes: changes.edits.changes,
                     truncated: changes.edits.truncated,
                 });
             }
