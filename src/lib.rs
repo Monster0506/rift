@@ -73,7 +73,7 @@ mod wrap;
 #[cfg(test)]
 mod test_utils;
 
-// Entry points for the `rift` and `rift-replay` binaries.
+pub use crate::replay::live::{run as run_live, Flush, LiveReport, LiveScript};
 pub use crate::replay::ops::parse as parse_replay;
 pub use crate::replay::runner::{run as run_replay, RunReport};
 pub use editor::Editor;
