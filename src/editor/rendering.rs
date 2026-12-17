@@ -347,6 +347,9 @@ impl<T: TerminalBackend> Editor<T> {
             &self.render_system.motion,
             &self.state.settings.motion,
         );
+        if self.split_frame.is_none() {
+            self.split_tree.forget_closed_windows();
+        }
         let single = self.split_tree.window_count() == 1;
         if single && was_animating && self.split_frame.is_none() {
             self.render_system.viewport.mark_needs_full_redraw();
@@ -410,7 +413,7 @@ impl<T: TerminalBackend> Editor<T> {
             self.frame_layouts((size.rows as usize).saturating_sub(1), size.cols as usize)
                 .into_iter()
                 .filter_map(|l| {
-                    let doc_id = self.split_tree.get_window(l.window_id)?.document_id;
+                    let doc_id = self.split_tree.drawable_window(l.window_id)?.document_id;
                     Some((doc_id, l))
                 })
                 .collect()
@@ -530,7 +533,7 @@ impl<T: TerminalBackend> Editor<T> {
     }
 
     fn window_virtual_text(&self, window: crate::split::window::WindowId) -> bool {
-        self.split_tree.get_window(window).map_or_else(
+        self.split_tree.drawable_window(window).map_or_else(
             || self.state.settings.lsp().virtual_text,
             |window| window.options.lsp_virtual_text(&self.state.settings),
         )
@@ -565,7 +568,7 @@ impl<T: TerminalBackend> Editor<T> {
         let annotations_revision = doc.annotations.revision();
         let params = super::window_wrap_params(
             doc,
-            self.split_tree.get_window(window),
+            self.split_tree.drawable_window(window),
             content_width,
             &self.state.settings,
         );
@@ -1028,7 +1031,7 @@ impl<T: TerminalBackend> Editor<T> {
     }
 
     fn update_layout_viewport(&mut self, layout: &WindowLayout, soft_wrap: bool) {
-        let Some(window) = self.split_tree.get_window(layout.window_id) else {
+        let Some(window) = self.split_tree.drawable_window(layout.window_id) else {
             return;
         };
         let doc_id = window.document_id;
@@ -1108,7 +1111,7 @@ impl<T: TerminalBackend> Editor<T> {
         }
 
         let motion = self.state.settings.motion;
-        if let Some(window) = self.split_tree.get_window_mut(layout.window_id) {
+        if let Some(window) = self.split_tree.drawable_window_mut(layout.window_id) {
             window
                 .viewport
                 .settle(&self.render_system.motion, &motion, first);
@@ -1202,7 +1205,7 @@ impl<T: TerminalBackend> Editor<T> {
         layout: &WindowLayout,
         has_display_map: bool,
     ) -> Option<(usize, usize, isize)> {
-        let window = self.split_tree.get_window(layout.window_id)?;
+        let window = self.split_tree.drawable_window(layout.window_id)?;
         let vp = &window.viewport;
         let viewport_delta = if has_display_map {
             vp.top_visual_row().cast_signed() - vp.prev_top_visual_row().cast_signed()
@@ -1224,7 +1227,7 @@ impl<T: TerminalBackend> Editor<T> {
         cols: usize,
         rows: usize,
     ) -> Option<std::sync::Arc<crate::wrap::DisplayMap>> {
-        let window = self.split_tree.get_window(id)?;
+        let window = self.split_tree.drawable_window(id)?;
         let doc = self.document_manager.get_document(window.document_id)?;
         let width = self.window_content_width(id, doc, cols);
         let cursor = paint_cursor(doc, window.view_cursor(doc.buffer()));
@@ -1275,7 +1278,7 @@ impl<T: TerminalBackend> Editor<T> {
             .iter()
             .filter(|l| {
                 split_tree
-                    .get_window(l.window_id)
+                    .drawable_window(l.window_id)
                     .is_some_and(|w| document_manager.get_document(w.document_id).is_some())
             })
             .map(|l| l.window_id)
@@ -1345,7 +1348,7 @@ impl<T: TerminalBackend> Editor<T> {
             kind_registry,
             ..
         } = self;
-        let Some(window) = split_tree.get_window(layout.window_id) else {
+        let Some(window) = split_tree.drawable_window(layout.window_id) else {
             return false;
         };
         let Some(doc) = document_manager.get_document_mut(window.document_id) else {
@@ -1446,7 +1449,7 @@ impl<T: TerminalBackend> Editor<T> {
         window: crate::split::window::WindowId,
         doc: &crate::document::Document,
     ) -> usize {
-        let number = self.split_tree.get_window(window).map_or_else(
+        let number = self.split_tree.drawable_window(window).map_or_else(
             || doc.options().show_line_numbers(),
             |window| window.shows_numbers(doc),
         );

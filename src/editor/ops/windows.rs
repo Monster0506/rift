@@ -560,7 +560,7 @@ impl<T: TerminalBackend> Editor<T> {
         id: WindowId,
     ) -> Option<&mut crate::viewport::Viewport> {
         self.split_tree
-            .get_window_mut(id)
+            .drawable_window_mut(id)
             .map(|window| &mut window.viewport)
     }
 

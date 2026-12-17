@@ -35,6 +35,7 @@ pub(crate) enum SplitNode {
 pub(crate) struct SplitTree {
     root: SplitNode,
     windows: BTreeMap<WindowId, Window>,
+    closing: BTreeMap<WindowId, Window>,
     pub(super) focused_window: WindowId,
     previous_window: Option<WindowId>,
     next_window_id: WindowId,
@@ -53,6 +54,7 @@ impl SplitTree {
         Self {
             root: SplitNode::Leaf(window_id),
             windows,
+            closing: BTreeMap::new(),
             focused_window: window_id,
             previous_window: None,
             next_window_id: WindowId::new(2),
@@ -255,7 +257,9 @@ impl SplitTree {
 
         let promoted_focus = self.window_after_close(id);
 
-        self.windows.remove(&id);
+        if let Some(window) = self.windows.remove(&id) {
+            self.closing.insert(id, window);
+        }
         self.root = Self::remove_leaf(
             std::mem::replace(&mut self.root, SplitNode::Leaf(WindowId::new(0))),
             id,
@@ -691,6 +695,21 @@ impl SplitTree {
 
     pub(crate) fn get_window_mut(&mut self, id: WindowId) -> Option<&mut Window> {
         self.windows.get_mut(&id)
+    }
+
+    pub(crate) fn drawable_window(&self, id: WindowId) -> Option<&Window> {
+        self.windows.get(&id).or_else(|| self.closing.get(&id))
+    }
+
+    pub(crate) fn drawable_window_mut(&mut self, id: WindowId) -> Option<&mut Window> {
+        match self.windows.get_mut(&id) {
+            Some(window) => Some(window),
+            None => self.closing.get_mut(&id),
+        }
+    }
+
+    pub(crate) fn forget_closed_windows(&mut self) {
+        self.closing.clear();
     }
 
     pub(super) fn set_window_document(

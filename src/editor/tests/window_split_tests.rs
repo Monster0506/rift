@@ -1,4 +1,5 @@
 use super::common::*;
+use super::*;
 
 #[test]
 fn splits_of_one_buffer_restore_their_own_cursor_positions() {
@@ -265,4 +266,106 @@ fn test_split_file_not_found_emits_error() {
 
     assert_eq!(editor.split_tree.window_count(), 1);
     assert!(!editor.state.notifications.is_empty());
+}
+
+fn animated_editor(text: &str) -> Editor<crate::test_utils::MockTerminal> {
+    let mut editor = create_editor();
+    editor.state.settings.motion = crate::motion::MotionSettings::default();
+    load_text(&mut editor, text);
+    editor.update_and_render().unwrap();
+    editor
+}
+
+fn unpainted_cells(editor: &mut Editor<crate::test_utils::MockTerminal>) -> Vec<(usize, usize)> {
+    editor.update_and_render().unwrap();
+    let rows = editor.render_system.compositor.rows();
+    let cols = editor.render_system.compositor.cols();
+    let cells = editor.render_system.compositor.get_composited_slice();
+    (0..rows - 1)
+        .flat_map(|row| (0..cols).map(move |col| (row, col)))
+        .filter(|&(row, col)| cells[row * cols + col].bg.is_none())
+        .collect()
+}
+
+fn settle_split_motion(editor: &mut Editor<crate::test_utils::MockTerminal>) {
+    editor.update_and_render().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    editor.update_and_render().unwrap();
+    assert!(editor.split_frame.is_none(), "the split animation ends");
+}
+
+fn close_and_check_every_frame(
+    editor: &mut Editor<crate::test_utils::MockTerminal>,
+    closed: crate::split::window::WindowId,
+) {
+    settle_split_motion(editor);
+    assert!(
+        unpainted_cells(editor).is_empty(),
+        "a settled layout is fully painted"
+    );
+    let shown = editor.split_tree.window_count();
+    assert!(editor.close_window(closed));
+    for _ in 0..4 {
+        let gaps = unpainted_cells(editor);
+        assert!(editor.split_frame.is_some(), "the close animates");
+        assert_eq!(
+            compositor_ascii(editor).matches("one").count(),
+            shown,
+            "every window, the closing one included, still shows its text"
+        );
+        assert!(
+            gaps.is_empty(),
+            "{} cells show the terminal background mid-close, first {:?}",
+            gaps.len(),
+            gaps.first()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    settle_split_motion(editor);
+    assert!(
+        editor.split_tree.drawable_window(closed).is_none(),
+        "the closed window is dropped once it has slid out"
+    );
+}
+
+#[test]
+fn closing_the_last_right_split_paints_every_cell_while_it_slides_out() {
+    use crate::split::tree::SplitDirection;
+    let mut editor = animated_editor("one\ntwo\n");
+    let doc = editor.active_document_id();
+    let right = editor.split_window(SplitDirection::Vertical, doc).unwrap();
+    close_and_check_every_frame(&mut editor, right);
+}
+
+#[test]
+fn closing_a_lower_split_paints_every_cell_while_it_slides_out() {
+    use crate::split::tree::SplitDirection;
+    let mut editor = animated_editor("one\ntwo\n");
+    let doc = editor.active_document_id();
+    let lower = editor
+        .split_window(SplitDirection::Horizontal, doc)
+        .unwrap();
+    close_and_check_every_frame(&mut editor, lower);
+}
+
+#[test]
+fn closing_an_unfocused_split_paints_every_cell_while_it_slides_out() {
+    use crate::split::tree::SplitDirection;
+    let mut editor = animated_editor("one\ntwo\n");
+    let left = editor.split_tree.focused_window_id();
+    let doc = editor.active_document_id();
+    editor.split_window(SplitDirection::Vertical, doc).unwrap();
+    close_and_check_every_frame(&mut editor, left);
+}
+
+#[test]
+fn closing_a_nested_split_paints_every_cell_while_it_slides_out() {
+    use crate::split::tree::SplitDirection;
+    let mut editor = animated_editor("one\ntwo\n");
+    let doc = editor.active_document_id();
+    editor.split_window(SplitDirection::Vertical, doc).unwrap();
+    let lower_right = editor
+        .split_window(SplitDirection::Horizontal, doc)
+        .unwrap();
+    close_and_check_every_frame(&mut editor, lower_right);
 }
