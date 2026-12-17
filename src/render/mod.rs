@@ -1565,7 +1565,7 @@ fn render_node_dividers(
     fg: Option<Color>,
     bg: Option<Color>,
 ) {
-    use crate::split::layout::{MIN_WINDOW_COLS, MIN_WINDOW_ROWS};
+    use crate::split::layout::{first_part, MIN_WINDOW_COLS, MIN_WINDOW_ROWS};
     use crate::split::tree::{SplitDirection, SplitNode};
     let SplitArea {
         row,
@@ -1583,12 +1583,8 @@ fn render_node_dividers(
     {
         match direction {
             SplitDirection::Horizontal => {
-                let available = rows.saturating_sub(1);
-                let first_rows = f64_to_usize((usize_to_f64(available) * ratio).round());
-                let first_rows = first_rows
-                    .max(MIN_WINDOW_ROWS)
-                    .min(available.saturating_sub(MIN_WINDOW_ROWS));
-                let second_rows = available.saturating_sub(first_rows);
+                let first_rows = first_part(rows, *ratio, MIN_WINDOW_ROWS);
+                let second_rows = rows.saturating_sub(1).saturating_sub(first_rows);
                 let divider_row = row + first_rows;
 
                 for c in col..col + cols {
@@ -1625,12 +1621,8 @@ fn render_node_dividers(
                 );
             }
             SplitDirection::Vertical => {
-                let available = cols.saturating_sub(1);
-                let first_cols = f64_to_usize((usize_to_f64(available) * ratio).round());
-                let first_cols = first_cols
-                    .max(MIN_WINDOW_COLS)
-                    .min(available.saturating_sub(MIN_WINDOW_COLS));
-                let second_cols = available.saturating_sub(first_cols);
+                let first_cols = first_part(cols, *ratio, MIN_WINDOW_COLS);
+                let second_cols = cols.saturating_sub(1).saturating_sub(first_cols);
                 let divider_col = col + first_cols;
 
                 for r in row..row + rows {

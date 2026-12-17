@@ -7,6 +7,15 @@ use std::hash::{Hash, Hasher};
 pub(crate) const MIN_WINDOW_ROWS: usize = 3;
 pub(crate) const MIN_WINDOW_COLS: usize = 10;
 
+pub(crate) fn first_part(total: usize, ratio: f64, min: usize) -> usize {
+    let available = total.saturating_sub(1);
+    if available < 2 * min {
+        return available / 2;
+    }
+    let first = f64_to_usize((super::tree::cells_to_f64(available) * ratio).round());
+    first.clamp(min, available - min)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct WindowLayout {
     pub(crate) window_id: WindowId,
@@ -293,53 +302,36 @@ fn compute_node_layout(
             ratio,
             first,
             second,
-        } => {
-            use super::tree::cells_to_f64;
-            match direction {
-                SplitDirection::Horizontal => {
-                    let available = rows.saturating_sub(1);
-                    let first_rows = f64_to_usize((cells_to_f64(available) * ratio).round());
-                    let first_rows = if available < 2 * MIN_WINDOW_ROWS {
-                        available / 2
-                    } else {
-                        let lo = MIN_WINDOW_ROWS.min(available / 2);
-                        first_rows.clamp(lo, available - lo)
-                    };
-                    let second_rows = available.saturating_sub(first_rows);
+        } => match direction {
+            SplitDirection::Horizontal => {
+                let first_rows = first_part(rows, *ratio, MIN_WINDOW_ROWS);
+                let second_rows = rows.saturating_sub(1).saturating_sub(first_rows);
 
-                    compute_node_layout(first, row, col, first_rows, cols, layouts);
-                    compute_node_layout(
-                        second,
-                        row + first_rows + 1,
-                        col,
-                        second_rows,
-                        cols,
-                        layouts,
-                    );
-                }
-                SplitDirection::Vertical => {
-                    let available = cols.saturating_sub(1);
-                    let first_cols = f64_to_usize((cells_to_f64(available) * ratio).round());
-                    let first_cols = if available < 2 * MIN_WINDOW_COLS {
-                        available / 2
-                    } else {
-                        let lo = MIN_WINDOW_COLS.min(available / 2);
-                        first_cols.clamp(lo, available - lo)
-                    };
-                    let second_cols = available.saturating_sub(first_cols);
-
-                    compute_node_layout(first, row, col, rows, first_cols, layouts);
-                    compute_node_layout(
-                        second,
-                        row,
-                        col + first_cols + 1,
-                        rows,
-                        second_cols,
-                        layouts,
-                    );
-                }
+                compute_node_layout(first, row, col, first_rows, cols, layouts);
+                compute_node_layout(
+                    second,
+                    row + first_rows + 1,
+                    col,
+                    second_rows,
+                    cols,
+                    layouts,
+                );
             }
-        }
+            SplitDirection::Vertical => {
+                let first_cols = first_part(cols, *ratio, MIN_WINDOW_COLS);
+                let second_cols = cols.saturating_sub(1).saturating_sub(first_cols);
+
+                compute_node_layout(first, row, col, rows, first_cols, layouts);
+                compute_node_layout(
+                    second,
+                    row,
+                    col + first_cols + 1,
+                    rows,
+                    second_cols,
+                    layouts,
+                );
+            }
+        },
     }
 }
 
