@@ -813,7 +813,7 @@ impl RenderSystem {
             }
         }
 
-        let underlying = self.compositor.get_composited_cell(anim_row, anim_col);
+        let underlying = self.compositor.resolved_cell(anim_row, anim_col);
         let cursor_cell = crate::cursor::SoftCursor::block_cell(
             underlying.as_ref(),
             ctx.state.settings.cursor_color(),

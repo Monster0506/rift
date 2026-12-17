@@ -66,6 +66,7 @@ mod plugin_ui_tests;
 mod region_bank_ops_tests;
 mod region_bank_selection_tests;
 mod register_kind_tests;
+mod row_frame_tests;
 #[cfg(feature = "plugins")]
 mod save_hook_tests;
 mod save_tests;

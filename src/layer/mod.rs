@@ -42,52 +42,226 @@ impl Rect {
             && self.start_col <= other.end_col
             && self.end_col >= other.start_col
     }
+}
 
-    /// Check if two rects are adjacent (touching)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ColSpan {
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+}
+
+impl ColSpan {
+    pub(crate) const EMPTY: Self = Self {
+        start: usize::MAX,
+        end: 0,
+    };
+
     #[must_use]
-    const fn is_adjacent(&self, other: &Self) -> bool {
-        // Expand self by 1 in all directions and check for intersection
-        let expanded = Self {
-            start_row: self.start_row.saturating_sub(1),
-            start_col: self.start_col.saturating_sub(1),
-            end_row: self.end_row.saturating_add(1),
-            end_col: self.end_col.saturating_add(1),
-        };
-        expanded.intersects(other)
+    pub(crate) const fn new(start: usize, end: usize) -> Self {
+        Self { start, end }
     }
 
-    /// Union of two rects (bounding box)
     #[must_use]
-    pub(crate) fn union(&self, other: &Self) -> Self {
-        Self {
-            start_row: self.start_row.min(other.start_row),
-            start_col: self.start_col.min(other.start_col),
-            end_row: self.end_row.max(other.end_row),
-            end_col: self.end_col.max(other.end_col),
+    pub(crate) const fn full(cols: usize) -> Self {
+        if cols == 0 {
+            Self::EMPTY
+        } else {
+            Self::new(0, cols - 1)
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn is_empty(self) -> bool {
+        self.start > self.end
+    }
+
+    pub(crate) fn include(&mut self, col: usize) {
+        self.start = self.start.min(col);
+        self.end = self.end.max(col);
+    }
+
+    pub(crate) fn merge(&mut self, other: Self) {
+        self.start = self.start.min(other.start);
+        self.end = self.end.max(other.end);
+    }
+
+    #[must_use]
+    pub(crate) const fn intersects(self, other: Self) -> bool {
+        !self.is_empty() && !other.is_empty() && self.start <= other.end && other.start <= self.end
+    }
+
+    #[must_use]
+    pub(crate) const fn covers(self, other: Self) -> bool {
+        other.is_empty() || (self.start <= other.start && other.end <= self.end)
+    }
+
+    #[must_use]
+    pub(crate) fn clip(self, cols: usize) -> Self {
+        if cols == 0 || self.is_empty() || self.start >= cols {
+            Self::EMPTY
+        } else {
+            Self::new(self.start, self.end.min(cols - 1))
         }
     }
 }
 
-/// Repeatedly union overlapping/touching rects so a full invalidation from
-/// several layers (e.g. identical full-screen rects) composites once.
-fn merge_dirty_rects(mut rects: Vec<Rect>) -> Vec<Rect> {
-    loop {
-        let mut merged_any = false;
-        'outer: for i in 0..rects.len() {
-            for j in (i + 1)..rects.len() {
-                if rects[i].intersects(&rects[j]) || rects[i].is_adjacent(&rects[j]) {
-                    rects[i] = rects[i].union(&rects[j]);
-                    rects.remove(j);
-                    merged_any = true;
-                    break 'outer;
-                }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RowShift {
+    pub(crate) top: usize,
+    pub(crate) bottom: usize,
+    pub(crate) cols: ColSpan,
+    pub(crate) delta: isize,
+}
+
+impl RowShift {
+    const fn len(&self) -> usize {
+        self.bottom - self.top + 1
+    }
+
+    #[must_use]
+    pub(crate) const fn source(&self, row: usize) -> usize {
+        let n = self.len();
+        let k = self.delta.unsigned_abs() % n;
+        let i = row - self.top;
+        self.top
+            + if self.delta > 0 {
+                (i + k) % n
+            } else {
+                (i + n - k) % n
             }
-        }
-        if !merged_any {
-            break;
+    }
+
+    #[must_use]
+    pub(crate) const fn exposed(&self) -> std::ops::Range<usize> {
+        let k = self.delta.unsigned_abs();
+        if self.delta > 0 {
+            self.bottom + 1 - k..self.bottom + 1
+        } else {
+            self.top..self.top + k
         }
     }
-    rects
+
+    #[must_use]
+    pub(crate) const fn is_full_width(&self, cols: usize) -> bool {
+        self.cols.start == 0 && self.cols.end + 1 >= cols
+    }
+
+    #[must_use]
+    pub(crate) const fn fits(&self, rows: usize, cols: usize) -> bool {
+        self.top < self.bottom
+            && self.bottom < rows
+            && !self.cols.is_empty()
+            && self.cols.end < cols
+            && self.delta != 0
+            && self.delta.unsigned_abs() < self.len()
+    }
+
+    fn rotate<T>(&self, rows: &mut [T]) {
+        let region = &mut rows[self.top..=self.bottom];
+        let k = self.delta.unsigned_abs();
+        if self.delta > 0 {
+            region.rotate_left(k);
+        } else {
+            region.rotate_right(k);
+        }
+    }
+
+    pub(crate) fn rotate_spans(&self, spans: &mut [ColSpan], width: usize) {
+        if self.is_full_width(width) {
+            self.rotate(spans);
+            return;
+        }
+        let old = spans[self.top..=self.bottom].to_vec();
+        for (i, span) in spans[self.top..=self.bottom].iter_mut().enumerate() {
+            span.merge(old[self.source(self.top + i) - self.top]);
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct RowGrid<T> {
+    cells: Vec<T>,
+    order: Vec<usize>,
+    cols: usize,
+}
+
+impl<T: Copy> RowGrid<T> {
+    pub(crate) fn new(rows: usize, cols: usize, value: T) -> Self {
+        Self {
+            cells: vec![value; rows * cols],
+            order: (0..rows).collect(),
+            cols,
+        }
+    }
+
+    pub(crate) fn row(&self, row: usize) -> &[T] {
+        let start = self.order[row] * self.cols;
+        &self.cells[start..start + self.cols]
+    }
+
+    pub(crate) fn row_mut(&mut self, row: usize) -> &mut [T] {
+        let start = self.order[row] * self.cols;
+        &mut self.cells[start..start + self.cols]
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fill(&mut self, value: T) {
+        self.cells.fill(value);
+    }
+
+    pub(crate) fn copy_from(&mut self, other: &Self) {
+        self.cells.clone_from(&other.cells);
+        self.order.clone_from(&other.order);
+        self.cols = other.cols;
+    }
+
+    #[cfg(any(debug_assertions, test))]
+    pub(crate) fn cell_count(&self) -> usize {
+        self.cells.len()
+    }
+
+    pub(crate) fn rotate(&mut self, shift: &RowShift) {
+        if shift.is_full_width(self.cols) {
+            shift.rotate(&mut self.order);
+            return;
+        }
+        let (start, end) = (shift.cols.start, shift.cols.end + 1);
+        let mut moved: Vec<T> = Vec::with_capacity(shift.len() * (end - start));
+        for row in shift.top..=shift.bottom {
+            moved.extend_from_slice(&self.row(row)[start..end]);
+        }
+        let k = shift.delta.unsigned_abs() * (end - start);
+        if shift.delta > 0 {
+            moved.rotate_left(k);
+        } else {
+            moved.rotate_right(k);
+        }
+        for (row, chunk) in (shift.top..=shift.bottom).zip(moved.chunks_exact(end - start)) {
+            self.row_mut(row)[start..end].copy_from_slice(chunk);
+        }
+    }
+
+    pub(crate) fn resized(&self, rows: usize, cols: usize, value: T) -> Self {
+        let mut grid = Self::new(rows, cols, value);
+        let keep = self.cols.min(cols);
+        for row in 0..self.order.len().min(rows) {
+            grid.row_mut(row)[..keep].copy_from_slice(&self.row(row)[..keep]);
+        }
+        grid
+    }
+
+    #[cfg(test)]
+    pub(crate) fn contiguous(&mut self) -> &[T] {
+        if self.order.iter().enumerate().any(|(i, &row)| i != row) {
+            let mut cells = Vec::with_capacity(self.cells.len());
+            for row in 0..self.order.len() {
+                cells.extend_from_slice(self.row(row));
+            }
+            self.cells = cells;
+            self.order = (0..self.order.len()).collect();
+        }
+        &self.cells
+    }
 }
 
 /// Layer priority - higher values render on top
@@ -311,147 +485,78 @@ impl Default for Cell {
 /// A single rendering layer: a grid of optional cells, `None` = transparent.
 #[derive(Debug, Clone)]
 pub(crate) struct Layer {
-    /// Flat grid of cells - index = row * cols + col
-    /// None = transparent, Some = content
-    cells: Vec<Option<Cell>>,
-    /// List of dirty rectangles that need compositing
-    dirty_rects: Vec<Rect>,
-    /// Number of rows in the layer
+    cells: RowGrid<Option<Cell>>,
+    dirty: Vec<ColSpan>,
+    occupied: Vec<ColSpan>,
+    shifts: Vec<RowShift>,
+    any_dirty: bool,
     rows: usize,
-    /// Number of columns in the layer
     cols: usize,
 }
 
 impl Layer {
-    /// Maximum number of dirty rects before collapsing to full layer
-    const MAX_DIRTY_RECTS: usize = 10;
-
-    /// Create a new layer with the given dimensions
     #[must_use]
     pub(crate) fn new(rows: usize, cols: usize) -> Self {
-        let cells = vec![None; rows * cols];
         Self {
-            cells,
-            // Initial state is fully dirty
-            dirty_rects: vec![Rect::new(
-                0,
-                0,
-                rows.saturating_sub(1),
-                cols.saturating_sub(1),
-            )],
+            cells: RowGrid::new(rows, cols, None),
+            dirty: vec![ColSpan::full(cols); rows],
+            occupied: vec![ColSpan::EMPTY; rows],
+            shifts: Vec::new(),
+            any_dirty: true,
             rows,
             cols,
         }
     }
 
-    /// Check if the layer has been modified
     #[must_use]
     const fn is_dirty(&self) -> bool {
-        !self.dirty_rects.is_empty()
+        self.any_dirty || !self.shifts.is_empty()
     }
 
-    #[cfg(test)]
-    /// Get the list of dirty rectangles
-    #[must_use]
-    fn get_dirty_rects(&self) -> &[Rect] {
-        &self.dirty_rects
+    fn mark_dirty(&mut self, row: usize, span: ColSpan) {
+        self.dirty[row].merge(span);
+        self.any_dirty = true;
     }
 
-    /// Add a dirty rectangle to the tracking list
-    fn add_dirty_rect(&mut self, rect: Rect) {
-        let mut merged = false;
-        for existing in &mut self.dirty_rects {
-            if existing.intersects(&rect) || existing.is_adjacent(&rect) {
-                *existing = existing.union(&rect);
-                merged = true;
-                break;
-            }
-        }
-
-        if !merged {
-            self.dirty_rects.push(rect);
-        }
-
-        // Compact list if too large
-        while self.dirty_rects.len() > Self::MAX_DIRTY_RECTS {
-            let mut best_pair = (0, 1);
-            let mut min_growth = usize::MAX;
-
-            for i in 0..self.dirty_rects.len() {
-                for j in (i + 1)..self.dirty_rects.len() {
-                    let r1 = self.dirty_rects[i];
-                    let r2 = self.dirty_rects[j];
-                    let union = r1.union(&r2);
-
-                    let area_r1 = (r1.end_row - r1.start_row + 1) * (r1.end_col - r1.start_col + 1);
-                    let area_r2 = (r2.end_row - r2.start_row + 1) * (r2.end_col - r2.start_col + 1);
-                    let area_union = (union.end_row - union.start_row + 1)
-                        * (union.end_col - union.start_col + 1);
-
-                    let growth = area_union.saturating_sub(area_r1 + area_r2);
-                    if growth < min_growth {
-                        min_growth = growth;
-                        best_pair = (i, j);
-                    }
-                }
-            }
-
-            // Merge best pair
-            let (i, j) = best_pair;
-            let r2 = self.dirty_rects.remove(j); // Remove higher index first
-            let r1 = self.dirty_rects.remove(i);
-            self.dirty_rects.push(r1.union(&r2));
-        }
-    }
-
-    /// Mark the layer as clean (after compositing)
     fn mark_clean(&mut self) {
-        self.dirty_rects.clear();
+        if self.any_dirty {
+            self.dirty.fill(ColSpan::EMPTY);
+            self.any_dirty = false;
+        }
+        self.shifts.clear();
     }
 
     #[cfg(test)]
-    /// Mark the entire layer as dirty without changing content
     fn mark_fully_dirty(&mut self) {
-        self.dirty_rects.clear();
-        self.dirty_rects.push(Rect::new(
-            0,
-            0,
-            self.rows.saturating_sub(1),
-            self.cols.saturating_sub(1),
-        ));
+        self.dirty.fill(ColSpan::full(self.cols));
+        self.any_dirty = true;
     }
 
-    /// Clear all cells in the layer (make transparent)
     pub(crate) fn clear(&mut self) {
-        self.cells.fill(None);
-        self.dirty_rects.clear();
-        self.dirty_rects.push(Rect::new(
-            0,
-            0,
-            self.rows.saturating_sub(1),
-            self.cols.saturating_sub(1),
-        ));
+        for row in 0..self.rows {
+            let span = std::mem::replace(&mut self.occupied[row], ColSpan::EMPTY);
+            if span.is_empty() {
+                continue;
+            }
+            self.cells.row_mut(row)[span.start..=span.end].fill(None);
+            self.mark_dirty(row, span);
+        }
     }
 
-    /// Helper to get index from row/col
-    #[inline]
-    const fn idx(&self, row: usize, col: usize) -> usize {
-        row * self.cols + col
+    fn row_cells(&self, row: usize) -> &[Option<Cell>] {
+        self.cells.row(row)
     }
 
     /// Set a cell at the given position
     /// Returns false if position is out of bounds
     pub(crate) fn set_cell(&mut self, row: usize, col: usize, cell: Cell) -> bool {
         if row < self.rows && col < self.cols {
-            let idx = self.idx(row, col);
-            // Optimization: only mark dirty if cell actually changed
-            let changed = self.cells[idx]
-                .as_ref()
-                .is_none_or(|current| current != &cell);
-
-            if changed {
-                self.cells[idx] = Some(cell);
-                self.add_dirty_rect(Rect::new(row, col, row, col));
+            let slot = &mut self.cells.row_mut(row)[col];
+            if slot.as_ref() != Some(&cell) {
+                *slot = Some(cell);
+                self.dirty[row].include(col);
+                self.any_dirty = true;
+                self.occupied[row].include(col);
             }
             true
         } else {
@@ -459,14 +564,50 @@ impl Layer {
         }
     }
 
+    pub(crate) fn set_cells(
+        &mut self,
+        row: usize,
+        start: usize,
+        cells: impl Iterator<Item = Cell>,
+    ) {
+        if row >= self.rows {
+            return;
+        }
+        let mut changed = ColSpan::EMPTY;
+        let slots = self.cells.row_mut(row);
+        for (col, cell) in (start..slots.len()).zip(cells) {
+            let slot = &mut slots[col];
+            if slot.as_ref() != Some(&cell) {
+                *slot = Some(cell);
+                changed.include(col);
+            }
+        }
+        if !changed.is_empty() {
+            self.dirty[row].merge(changed);
+            self.occupied[row].merge(changed);
+            self.any_dirty = true;
+        }
+    }
+
     /// Set a cell to transparent at the given position
     pub(crate) fn clear_cell(&mut self, row: usize, col: usize) -> bool {
         if row < self.rows && col < self.cols {
-            let idx = self.idx(row, col);
-            let changed = self.cells[idx].is_some();
-            if changed {
-                self.cells[idx] = None;
-                self.add_dirty_rect(Rect::new(row, col, row, col));
+            if self.cells.row_mut(row)[col].take().is_some() {
+                self.dirty[row].include(col);
+                self.any_dirty = true;
+                let span = self.occupied[row];
+                if col == span.start || col == span.end {
+                    let cells = &self.cells.row(row)[span.start..=span.end];
+                    self.occupied[row] = match (
+                        cells.iter().position(Option::is_some),
+                        cells.iter().rposition(Option::is_some),
+                    ) {
+                        (Some(first), Some(last)) => {
+                            ColSpan::new(span.start + first, span.start + last)
+                        }
+                        _ => ColSpan::EMPTY,
+                    };
+                }
             }
             true
         } else {
@@ -478,11 +619,25 @@ impl Layer {
     #[must_use]
     pub(crate) fn get_cell(&self, row: usize, col: usize) -> Option<&Cell> {
         if row < self.rows && col < self.cols {
-            let idx = self.idx(row, col);
-            self.cells[idx].as_ref()
+            self.cells.row(row)[col].as_ref()
         } else {
             None
         }
+    }
+
+    pub(crate) fn scroll_rows(&mut self, shift: RowShift) -> bool {
+        let shift = RowShift {
+            cols: shift.cols.clip(self.cols),
+            ..shift
+        };
+        if !shift.fits(self.rows, self.cols) {
+            return false;
+        }
+        self.cells.rotate(&shift);
+        shift.rotate_spans(&mut self.dirty, self.cols);
+        shift.rotate_spans(&mut self.occupied, self.cols);
+        self.shifts.push(shift);
+        true
     }
 
     #[cfg(test)]
@@ -519,27 +674,18 @@ impl Layer {
     /// Resize the layer to new dimensions
     /// Content is preserved where possible
     fn resize(&mut self, new_rows: usize, new_cols: usize) {
-        let mut new_cells = vec![None; new_rows * new_cols];
-
-        // Copy existing content
-        for r in 0..self.rows.min(new_rows) {
-            for c in 0..self.cols.min(new_cols) {
-                let old_idx = self.idx(r, c);
-                let new_idx = r * new_cols + c;
-                new_cells[new_idx] = self.cells[old_idx];
-            }
+        let mut occupied = vec![ColSpan::EMPTY; new_rows];
+        for (new, old) in occupied.iter_mut().zip(&self.occupied) {
+            *new = old.clip(new_cols);
         }
 
-        self.cells = new_cells;
+        self.cells = self.cells.resized(new_rows, new_cols, None);
+        self.occupied = occupied;
         self.rows = new_rows;
         self.cols = new_cols;
-        self.dirty_rects.clear();
-        self.dirty_rects.push(Rect::new(
-            0,
-            0,
-            new_rows.saturating_sub(1),
-            new_cols.saturating_sub(1),
-        ));
+        self.dirty = vec![ColSpan::full(new_cols); new_rows];
+        self.any_dirty = true;
+        self.shifts.clear();
     }
 
     /// Get the number of rows
@@ -568,6 +714,8 @@ pub(crate) struct LayerCompositor {
     cols: usize,
     /// Double buffer for rendering
     buffer: DoubleBuffer,
+    upper: Vec<ColSpan>,
+    recompute: Vec<ColSpan>,
 }
 
 impl LayerCompositor {
@@ -579,6 +727,8 @@ impl LayerCompositor {
             rows,
             cols,
             buffer: DoubleBuffer::new(rows, cols),
+            upper: vec![ColSpan::EMPTY; rows],
+            recompute: vec![ColSpan::EMPTY; rows],
         }
     }
 
@@ -644,6 +794,8 @@ impl LayerCompositor {
         self.rows = new_rows;
         self.cols = new_cols;
         self.buffer.resize(new_rows, new_cols);
+        self.upper = vec![ColSpan::full(new_cols); new_rows];
+        self.recompute = vec![ColSpan::EMPTY; new_rows];
 
         for layer in self.layers.values_mut() {
             layer.resize(new_rows, new_cols);
@@ -656,60 +808,118 @@ impl LayerCompositor {
         self.layers.values().any(Layer::is_dirty)
     }
 
-    /// Composite all layers into the output buffer
-    /// Layers are merged from lowest priority to highest
     fn composite(&mut self) {
-        // Collect all dirty rects from all layers
-        // We do this to know WHICH pixels need updating.
-        let mut dirty_rects = Vec::new();
-        for layer in self.layers.values() {
-            dirty_rects.extend_from_slice(&layer.dirty_rects);
-        }
-
-        if dirty_rects.is_empty() {
+        let Self {
+            layers,
+            rows,
+            cols,
+            buffer,
+            upper,
+            recompute,
+        } = self;
+        let (rows, cols) = (*rows, *cols);
+        let Some(&base_key) = layers.keys().next() else {
             return;
-        }
-        let dirty_rects = merge_dirty_rects(dirty_rects);
+        };
 
-        // Process each dirty rect
-        for rect in dirty_rects {
-            let start_row = rect.start_row.saturating_sub(2);
-            let start_col = rect.start_col.saturating_sub(2);
-            let end_row = (rect.end_row + 2).min(self.rows.saturating_sub(1));
-            let end_col = (rect.end_col + 2).min(self.cols.saturating_sub(1));
-            // get_cell/set_cell below already no-op out of range.
-            for r in start_row..=end_row {
-                for c in start_col..=end_col {
-                    // Re-evaluate this pixel's final value by iterating Top-Down (highest priority first)
-                    // This allows early exit (occlusion culling)
-                    let mut final_cell: Option<&Cell> = None;
-
-                    for layer in self.layers.values().rev() {
-                        if let Some(cell) = layer.get_cell(r, c) {
-                            final_cell = Some(cell);
-                            break;
-                        }
-                    }
-
-                    // Skip the write (and its dirty-rect expansion) when
-                    // recompositing this pixel didn't actually change it.
-                    let unchanged = match (final_cell, self.buffer.get_cell(r, c)) {
-                        (Some(new), Some(old)) => new == old,
-                        (None, Some(old)) => *old == Cell::empty(),
-                        _ => false,
-                    };
-                    if !unchanged {
-                        let cell = final_cell.copied().unwrap_or_else(Cell::empty);
-                        self.buffer.set_cell(r, c, cell);
+        let mut shifted: Option<(usize, usize)> = None;
+        for (&key, layer) in layers.iter_mut() {
+            for i in 0..layer.shifts.len() {
+                let shift = layer.shifts[i];
+                if key == base_key && shift.fits(rows, cols) {
+                    buffer.rotate_rows(shift);
+                    shift.rotate_spans(upper, cols);
+                    shifted = Some(shifted.map_or((shift.top, shift.bottom), |(top, bottom)| {
+                        (top.min(shift.top), bottom.max(shift.bottom))
+                    }));
+                } else {
+                    for row in shift.top..=shift.bottom.min(layer.rows.saturating_sub(1)) {
+                        layer.mark_dirty(row, shift.cols);
                     }
                 }
             }
         }
 
-        // Mark all layers as clean
-        for layer in self.layers.values_mut() {
+        if let Some((top, bottom)) = shifted {
+            for row in top..=bottom {
+                recompute[row].merge(upper[row]);
+                for layer in layers.values().skip(1) {
+                    recompute[row].merge(layer.occupied[row]);
+                }
+            }
+        }
+        for layer in layers.values().filter(|l| l.any_dirty) {
+            for (span, dirty) in recompute.iter_mut().zip(&layer.dirty) {
+                span.merge(*dirty);
+            }
+        }
+
+        let empty = Cell::empty();
+        for row in 0..rows {
+            let span = std::mem::replace(&mut recompute[row], ColSpan::EMPTY).clip(cols);
+            if span.is_empty() {
+                continue;
+            }
+            let mut sources = layers
+                .iter()
+                .rev()
+                .filter(|(_, l)| l.occupied[row].intersects(span));
+            let mut resolved_upper = ColSpan::EMPTY;
+            match (sources.next(), sources.next()) {
+                (None, _) => {
+                    for col in span.start..=span.end {
+                        buffer.update_cell(row, col, empty);
+                    }
+                }
+                (Some((&key, layer)), None) => {
+                    let cells = &layer.row_cells(row)[span.start..=span.end];
+                    for (col, cell) in (span.start..).zip(cells) {
+                        if key != base_key && cell.is_some() {
+                            resolved_upper.include(col);
+                        }
+                        buffer.update_cell(row, col, cell.unwrap_or(empty));
+                    }
+                }
+                (Some(_), Some(_)) => {
+                    for col in span.start..=span.end {
+                        let top = layers
+                            .iter()
+                            .rev()
+                            .filter(|(_, l)| l.occupied[row].intersects(ColSpan::new(col, col)))
+                            .find_map(|(&key, l)| l.row_cells(row)[col].map(|cell| (key, cell)));
+                        let cell = match top {
+                            Some((key, cell)) => {
+                                if key != base_key {
+                                    resolved_upper.include(col);
+                                }
+                                cell
+                            }
+                            None => empty,
+                        };
+                        buffer.update_cell(row, col, cell);
+                    }
+                }
+            }
+            if span.covers(upper[row]) {
+                upper[row] = resolved_upper;
+            } else {
+                upper[row].merge(resolved_upper);
+            }
+        }
+
+        for layer in layers.values_mut() {
             layer.mark_clean();
         }
+    }
+
+    pub(crate) fn resolved_cell(&self, row: usize, col: usize) -> Option<Cell> {
+        (row < self.rows && col < self.cols).then(|| {
+            self.layers
+                .values()
+                .rev()
+                .find_map(|layer| layer.get_cell(row, col).copied())
+                .unwrap_or_else(Cell::empty)
+        })
     }
 
     #[cfg(test)]
@@ -720,18 +930,6 @@ impl LayerCompositor {
             self.composite();
         }
         self.buffer.current_slice()
-    }
-
-    /// Get a single composited cell, compositing first if any layer is dirty.
-    pub(crate) fn get_composited_cell(&mut self, row: usize, col: usize) -> Option<Cell> {
-        if self.has_dirty() {
-            self.composite();
-        }
-        if row < self.rows && col < self.cols {
-            Some(self.buffer.current_slice()[row * self.cols + col])
-        } else {
-            None
-        }
     }
 
     /// Render the composited output, diffing against the previous frame.

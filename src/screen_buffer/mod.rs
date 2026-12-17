@@ -4,7 +4,7 @@
 use crate::character::{Character, C1_CONTROL_MIN};
 use crate::color::Color;
 use crate::error::RiftError;
-use crate::layer::{Cell, Rect};
+use crate::layer::{Cell, ColSpan, Rect, RowGrid, RowShift};
 #[cfg(test)]
 use crate::num::usize_to_f64;
 use std::fmt::Write as _;
@@ -110,18 +110,16 @@ impl CellBatch {
 /// Maintains current and previous frame buffers to compute minimal diffs for
 /// efficient terminal rendering.
 pub struct DoubleBuffer {
-    /// Current frame buffer (flat)
-    current: Vec<Cell>,
-    /// Previous frame buffer (flat)
-    previous: Vec<Cell>,
+    current: RowGrid<Cell>,
+    previous: RowGrid<Cell>,
     /// Number of rows
     rows: usize,
     /// Number of columns
     cols: usize,
     /// Whether the next diff should be a full redraw
     force_full_redraw: bool,
-    /// Dirty rectangle for the current frame
-    frame_dirty_rect: Option<Rect>,
+    dirty: Vec<ColSpan>,
+    shifts: Vec<RowShift>,
 
     /// Scratch buffers reused for terminal rendering.
     scratch_output: String,
@@ -139,16 +137,14 @@ impl DoubleBuffer {
     /// Create a new double buffer with the given dimensions
     #[must_use]
     pub fn new(rows: usize, cols: usize) -> Self {
-        let size = rows * cols;
-        let current = vec![Cell::empty(); size];
-        let previous = vec![Cell::empty(); size];
         Self {
-            current,
-            previous,
+            current: RowGrid::new(rows, cols, Cell::empty()),
+            previous: RowGrid::new(rows, cols, Cell::empty()),
             rows,
             cols,
-            force_full_redraw: true, // First frame is always full
-            frame_dirty_rect: None,
+            force_full_redraw: true,
+            dirty: vec![ColSpan::EMPTY; rows],
+            shifts: Vec::new(),
             scratch_output: String::new(),
             scratch_cmd_buf: Vec::new(),
             scratch_ops: Vec::new(),
@@ -172,43 +168,50 @@ impl DoubleBuffer {
         self.cols
     }
 
-    /// Helper to get index from row/col
-    #[inline]
-    const fn idx(&self, row: usize, col: usize) -> usize {
-        row * self.cols + col
-    }
-
-    /// Get read-only access to the current buffer
-    #[must_use]
-    pub(crate) fn current_slice(&self) -> &[Cell] {
-        &self.current
+    #[cfg(test)]
+    pub(crate) fn current_slice(&mut self) -> &[Cell] {
+        self.current.contiguous()
     }
 
     /// Set a cell in the current buffer
     pub fn set_cell(&mut self, row: usize, col: usize, cell: Cell) -> bool {
         if row < self.rows && col < self.cols {
-            let idx = self.idx(row, col);
-            self.current[idx] = cell;
-
-            // Update frame dirty rect
-            let rect = Rect::new(row, col, row, col);
-            if let Some(existing) = self.frame_dirty_rect {
-                self.frame_dirty_rect = Some(existing.union(&rect));
-            } else {
-                self.frame_dirty_rect = Some(rect);
-            }
+            self.current.row_mut(row)[col] = cell;
+            self.dirty[row].include(col);
             true
         } else {
             false
         }
     }
 
-    /// Get a cell from the current buffer
+    pub(crate) fn update_cell(&mut self, row: usize, col: usize, cell: Cell) {
+        let slot = &mut self.current.row_mut(row)[col];
+        if *slot != cell {
+            *slot = cell;
+            self.dirty[row].include(col);
+        }
+    }
+
+    pub(crate) fn rotate_rows(&mut self, shift: RowShift) {
+        self.current.rotate(&shift);
+        shift.rotate_spans(&mut self.dirty, self.cols);
+        if shift.is_full_width(self.cols) {
+            for row in shift.exposed() {
+                self.dirty[row] = ColSpan::full(self.cols);
+            }
+            self.shifts.push(shift);
+        } else {
+            for span in &mut self.dirty[shift.top..=shift.bottom] {
+                span.merge(shift.cols);
+            }
+        }
+    }
+
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn get_cell(&self, row: usize, col: usize) -> Option<&Cell> {
         if row < self.rows && col < self.cols {
-            let idx = self.idx(row, col);
-            Some(&self.current[idx])
+            Some(&self.current.row(row)[col])
         } else {
             None
         }
@@ -221,45 +224,22 @@ impl DoubleBuffer {
             if row_idx >= self.rows {
                 break;
             }
-            let start = self.idx(row_idx, 0);
-            for (col_idx, cell) in row.iter().enumerate() {
-                if col_idx >= self.cols {
-                    break;
-                }
-                self.current[start + col_idx] = *cell;
-            }
+            let keep = row.len().min(self.cols);
+            self.current.row_mut(row_idx)[..keep].copy_from_slice(&row[..keep]);
         }
-        // Mark full screen dirty on copy
-        self.frame_dirty_rect = Some(Rect::new(
-            0,
-            0,
-            self.rows.saturating_sub(1),
-            self.cols.saturating_sub(1),
-        ));
+        self.dirty.fill(ColSpan::full(self.cols));
     }
 
     /// Resize the buffer to new dimensions
     /// Forces a full redraw on next diff
     pub(crate) fn resize(&mut self, new_rows: usize, new_cols: usize) {
-        let new_size = new_rows * new_cols;
-        let mut new_current = vec![Cell::empty(); new_size];
-        let new_previous = vec![Cell::empty(); new_size];
-
-        // Copy existing content where possible
-        for r in 0..self.rows.min(new_rows) {
-            for c in 0..self.cols.min(new_cols) {
-                let old_idx = self.idx(r, c);
-                let new_idx = r * new_cols + c;
-                new_current[new_idx] = self.current[old_idx];
-            }
-        }
-
-        self.current = new_current;
-        self.previous = new_previous;
+        self.current = self.current.resized(new_rows, new_cols, Cell::empty());
+        self.previous = RowGrid::new(new_rows, new_cols, Cell::empty());
         self.rows = new_rows;
         self.cols = new_cols;
         self.force_full_redraw = true;
-        self.frame_dirty_rect = None; // Reset dirty rect, full redraw takes precedence
+        self.dirty = vec![ColSpan::EMPTY; new_rows];
+        self.shifts.clear();
     }
 
     /// Force a full redraw on the next diff
@@ -293,59 +273,48 @@ impl DoubleBuffer {
         }
         let end_row = rect.end_row.min(self.rows - 1);
         let end_col = rect.end_col.min(self.cols - 1);
-        let mut hit: Option<Rect> = None;
+        let mut hit = false;
         for row in rect.start_row..=end_row {
             for col in rect.start_col..=end_col {
                 if !pred(row, col) {
                     continue;
                 }
-                let idx = self.idx(row, col);
-                // A noncharacter never produced by content, so the diff sees a change.
-                let marker = if self.current[idx].content == Character::Unicode('\u{FFFF}') {
+                let marker = if self.current.row(row)[col].content == Character::Unicode('\u{FFFF}')
+                {
                     '\u{FFFE}'
                 } else {
                     '\u{FFFF}'
                 };
-                self.previous[idx] = Cell::from_char(marker);
-                let cell = Rect::new(row, col, row, col);
-                hit = Some(hit.map_or(cell, |h| h.union(&cell)));
+                self.previous.row_mut(row)[col] = Cell::from_char(marker);
+                self.dirty[row].include(col);
+                hit = true;
             }
         }
-        if let Some(hit) = hit {
-            self.frame_dirty_rect = Some(self.frame_dirty_rect.map_or(hit, |d| d.union(&hit)));
-        }
-        hit.is_some()
+        hit
     }
 
     #[cfg(any(debug_assertions, test))]
     pub(crate) fn check_invariants(&self) -> Vec<String> {
         let mut out = Vec::new();
         let expected = self.rows * self.cols;
-        if self.current.len() != expected {
+        if self.current.cell_count() != expected {
             out.push(format!(
                 "current.len()={} != rows*cols={expected}",
-                self.current.len()
+                self.current.cell_count()
             ));
         }
-        if self.previous.len() != expected {
+        if self.previous.cell_count() != expected {
             out.push(format!(
                 "previous.len()={} != rows*cols={expected}",
-                self.previous.len()
+                self.previous.cell_count()
             ));
         }
-        if let Some(rect) = self.frame_dirty_rect {
-            if self.rows > 0 && rect.end_row >= self.rows {
-                out.push(format!(
-                    "frame_dirty_rect.end_row={} >= rows={}",
-                    rect.end_row, self.rows
-                ));
-            }
-            if self.cols > 0 && rect.end_col >= self.cols {
-                out.push(format!(
-                    "frame_dirty_rect.end_col={} >= cols={}",
-                    rect.end_col, self.cols
-                ));
-            }
+        if self.dirty.len() != self.rows {
+            out.push(format!(
+                "dirty.len()={} != rows={}",
+                self.dirty.len(),
+                self.rows
+            ));
         }
         out
     }
@@ -367,8 +336,7 @@ impl DoubleBuffer {
         if row >= self.rows || col >= self.cols {
             return false;
         }
-        let idx = self.idx(row, col);
-        self.current[idx] != self.previous[idx]
+        self.current.row(row)[col] != self.previous.row(row)[col]
     }
 
     #[cfg(test)]
@@ -376,24 +344,15 @@ impl DoubleBuffer {
     /// Returns individual cell changes (not batched)
     fn iter_changes(&self) -> impl Iterator<Item = CellChange<'_>> {
         let force = self.force_full_redraw;
-        let cols = self.cols;
-        self.current
-            .iter()
-            .zip(self.previous.iter())
-            .enumerate()
-            .filter_map(move |(i, (curr, prev))| {
-                if force || curr != prev {
-                    let row = i / cols;
-                    let col = i % cols;
-                    Some(CellChange {
-                        row,
-                        col,
-                        cell: curr,
-                    })
-                } else {
-                    None
-                }
-            })
+        (0..self.rows).flat_map(move |row| {
+            self.current
+                .row(row)
+                .iter()
+                .zip(self.previous.row(row))
+                .enumerate()
+                .filter(move |(_, (curr, prev))| force || curr != prev)
+                .map(move |(col, (cell, _))| CellChange { row, col, cell })
+        })
     }
 
     /// Get batched changes for efficient rendering
@@ -410,54 +369,38 @@ impl DoubleBuffer {
             full_redraw: self.force_full_redraw,
         };
 
-        // Determine scan range
-        let (start_row, end_row, start_col, end_col) = if self.force_full_redraw {
-            (
-                0,
-                self.rows.saturating_sub(1),
-                0,
-                self.cols.saturating_sub(1),
-            )
-        } else if let Some(rect) = self.frame_dirty_rect {
-            (rect.start_row, rect.end_row, rect.start_col, rect.end_col)
-        } else {
-            // Nothing dirty
-            return (batches, stats);
-        };
+        self.settle_shifts();
 
-        // Each open batch pulls from `cell_batch_pool` and moves straight into
-        // the `CellBatch` when closed - no per-batch clone needed.
         let mut current_cells: Option<Vec<Cell>> = None;
 
-        for row_idx in start_row..=end_row {
-            // Ensure bounds
-            if row_idx >= self.rows {
-                break;
-            }
+        for row_idx in 0..self.rows {
+            let ColSpan {
+                start: start_col,
+                end: end_col,
+            } = if self.force_full_redraw {
+                ColSpan::full(self.cols)
+            } else {
+                let dirty = self.dirty[row_idx];
+                if dirty.is_empty() {
+                    continue;
+                }
+                ColSpan::new(dirty.start.saturating_sub(1), dirty.end + 1).clip(self.cols)
+            };
 
-            let row_start_idx = self.idx(row_idx, 0);
+            let current_row = self.current.row(row_idx);
+            let previous_row = self.previous.row(row_idx);
             let mut batch_start: Option<usize> = None;
 
-            // Optimization: Only scan potentially dirty columns
             for col_idx in start_col..=end_col {
-                if col_idx >= self.cols {
-                    break;
-                }
+                let curr = &current_row[col_idx];
+                let mut changed = self.force_full_redraw || *curr != previous_row[col_idx];
 
-                let idx = row_start_idx + col_idx;
-                let curr = &self.current[idx];
-                let prev = &self.previous[idx];
-                let mut changed = self.force_full_redraw || curr != prev;
-
-                // Force-include the tail column of a multi-column char (e.g.
-                // padding after ^M) so stale terminal output is overwritten.
-                if !changed && col_idx > start_col {
-                    let prev_idx = row_start_idx + col_idx - 1;
-                    if cell_visual_width(&self.previous[prev_idx]) > 1
-                        || cell_visual_width(&self.current[prev_idx]) > 1
-                    {
-                        changed = true;
-                    }
+                if !changed
+                    && col_idx > start_col
+                    && (cell_visual_width(&previous_row[col_idx - 1]) > 1
+                        || cell_visual_width(&current_row[col_idx - 1]) > 1)
+                {
+                    changed = true;
                 }
 
                 if changed {
@@ -521,8 +464,7 @@ impl DoubleBuffer {
         };
         let row_shifted = |r: usize| {
             let s = (r.cast_signed() + delta).cast_unsigned();
-            self.current[r * self.cols..(r + 1) * self.cols]
-                == self.previous[s * self.cols..(s + 1) * self.cols]
+            self.current.row(r) == self.previous.row(s)
         };
         if !row_shifted(lo) && !row_shifted(hi) {
             return Ok(false);
@@ -551,58 +493,61 @@ impl DoubleBuffer {
             ..TermTrack::default()
         };
 
-        // Shift the previous-frame model the same way the terminal moved.
-        if delta > 0 {
-            for r in top..=bottom - k {
-                let (dst, src) = (r * self.cols, (r + k) * self.cols);
-                for c in 0..self.cols {
-                    self.previous[dst + c] = self.previous[src + c];
-                }
-            }
-            for r in bottom - k + 1..=bottom {
-                self.previous[r * self.cols..(r + 1) * self.cols].fill(Cell::empty());
-            }
-        } else {
-            for r in (top + k..=bottom).rev() {
-                let (dst, src) = (r * self.cols, (r - k) * self.cols);
-                for c in 0..self.cols {
-                    self.previous[dst + c] = self.previous[src + c];
-                }
-            }
-            for r in top..top + k {
-                self.previous[r * self.cols..(r + 1) * self.cols].fill(Cell::empty());
-            }
+        let cols = self.cols;
+        let shift = RowShift {
+            top,
+            bottom,
+            cols: ColSpan::full(cols),
+            delta,
+        };
+        self.previous.rotate(&shift);
+        for row in shift.exposed() {
+            self.previous.row_mut(row).fill(Cell::empty());
         }
 
-        // Everything in the region is fair game for the diff scan.
-        let region = Rect::new(top, 0, bottom, self.cols.saturating_sub(1));
-        self.frame_dirty_rect = Some(
-            self.frame_dirty_rect
-                .map_or(region, |existing| existing.union(&region)),
-        );
+        if self.shifts.first() == Some(&shift) {
+            self.shifts.remove(0);
+            for row in shift.exposed() {
+                self.dirty[row] = ColSpan::full(cols);
+            }
+        } else {
+            self.settle_shifts();
+            self.dirty[top..=bottom].fill(ColSpan::full(cols));
+        }
         Ok(true)
     }
 
-    /// Swap buffers after rendering
-    /// Copies current to previous and clears `force_full_redraw`
+    fn settle_shifts(&mut self) {
+        for shift in self.shifts.drain(..) {
+            for row in shift.top..=shift.bottom {
+                self.dirty[row] = ColSpan::full(self.cols);
+            }
+        }
+    }
+
     pub fn swap(&mut self) {
-        self.previous.clone_from(&self.current);
+        self.settle_shifts();
+        if self.force_full_redraw {
+            self.previous.copy_from(&self.current);
+        } else {
+            for (row, dirty) in self.dirty.iter().enumerate() {
+                let dirty = dirty.clip(self.cols);
+                if !dirty.is_empty() {
+                    let span = dirty.start..=dirty.end;
+                    self.previous.row_mut(row)[span.clone()]
+                        .copy_from_slice(&self.current.row(row)[span]);
+                }
+            }
+        }
+        self.dirty.fill(ColSpan::EMPTY);
         self.force_full_redraw = false;
-        self.frame_dirty_rect = None;
     }
 
     #[cfg(test)]
     /// Clear content (fill with empty)
     fn clear_content(&mut self) {
-        for cell in &mut self.current {
-            *cell = Cell::empty();
-        }
-        self.frame_dirty_rect = Some(Rect::new(
-            0,
-            0,
-            self.rows.saturating_sub(1),
-            self.cols.saturating_sub(1),
-        ));
+        self.current.fill(Cell::empty());
+        self.dirty.fill(ColSpan::full(self.cols));
     }
 
     #[cfg(test)]
@@ -618,10 +563,14 @@ impl DoubleBuffer {
         if self.force_full_redraw {
             stats.changed_cells = stats.total_cells;
         } else {
-            for (curr, prev) in self.current.iter().zip(self.previous.iter()) {
-                if curr != prev {
-                    stats.changed_cells += 1;
-                }
+            for row in 0..self.rows {
+                stats.changed_cells += self
+                    .current
+                    .row(row)
+                    .iter()
+                    .zip(self.previous.row(row))
+                    .filter(|(curr, prev)| curr != prev)
+                    .count();
             }
         }
 
@@ -651,6 +600,7 @@ impl DoubleBuffer {
 
         self.last_written.clear();
         if batches.is_empty() {
+            self.dirty.fill(ColSpan::EMPTY);
             self.scratch_output = output;
             self.scratch_cmd_buf = cmd_buf;
             self.scratch_ops = ops;

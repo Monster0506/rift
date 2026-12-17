@@ -126,35 +126,34 @@ impl PaintFrame {
     }
 }
 
-/// The terminal renderer's rasterization step: apply a `PaintFrame`'s runs
-/// onto a `Layer`, in row/run/char order, via `Layer::set_cell`.
 pub(crate) fn rasterize(frame: &PaintFrame, layer: &mut Layer) {
-    rasterize_offset(frame, layer, 0, 0);
+    rasterize_rows(frame, layer, 0..frame.rows.len(), 0, 0);
 }
 
-/// Like `rasterize`, but composites `frame` (local row/col coordinates)
-/// into `layer` shifted by `row_offset`/`col_offset`.
-pub(crate) fn rasterize_offset(
+pub(crate) fn rasterize_rows(
     frame: &PaintFrame,
     layer: &mut Layer,
+    rows: std::ops::Range<usize>,
     row_offset: usize,
     col_offset: usize,
 ) {
-    for (row, paint_row) in frame.rows.iter().enumerate() {
-        for run in &paint_row.runs {
-            for (i, &content) in run.chars.iter().enumerate() {
-                layer.set_cell(
-                    row + row_offset,
-                    run.col + i + col_offset,
-                    Cell {
-                        content,
-                        fg: run.fg,
-                        bg: run.bg,
-                        attrs: run.attrs,
-                    },
-                );
-            }
-        }
+    for row in rows {
+        rasterize_row(&frame.rows[row], layer, row + row_offset, col_offset);
+    }
+}
+
+fn rasterize_row(paint_row: &PaintRow, layer: &mut Layer, row: usize, col_offset: usize) {
+    for run in &paint_row.runs {
+        layer.set_cells(
+            row,
+            run.col + col_offset,
+            run.chars.iter().map(|&content| Cell {
+                content,
+                fg: run.fg,
+                bg: run.bg,
+                attrs: run.attrs,
+            }),
+        );
     }
 }
 

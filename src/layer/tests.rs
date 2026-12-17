@@ -4,30 +4,6 @@ use super::*;
 use crate::character::Character;
 
 #[test]
-fn merge_dirty_rects_collapses_identical_full_screen_rects() {
-    // One full-screen rect per layer must collapse to a single rect,
-    // not be re-walked once per layer.
-    let full_screen = Rect::new(0, 0, 23, 79);
-    let rects = vec![full_screen; 8];
-    let merged = merge_dirty_rects(rects);
-    assert_eq!(merged, vec![full_screen]);
-}
-
-#[test]
-fn merge_dirty_rects_keeps_disjoint_rects_separate() {
-    let rects = vec![Rect::new(0, 0, 1, 1), Rect::new(20, 20, 21, 21)];
-    let merged = merge_dirty_rects(rects);
-    assert_eq!(merged.len(), 2);
-}
-
-#[test]
-fn merge_dirty_rects_unions_overlapping_rects() {
-    let rects = vec![Rect::new(0, 0, 5, 5), Rect::new(3, 3, 8, 8)];
-    let merged = merge_dirty_rects(rects);
-    assert_eq!(merged, vec![Rect::new(0, 0, 8, 8)]);
-}
-
-#[test]
 fn test_layer_priority_ordering() {
     assert!(LayerPriority::CONTENT < LayerPriority::STATUS_BAR);
     assert!(LayerPriority::STATUS_BAR < LayerPriority::FLOATING_WINDOW);
@@ -385,25 +361,6 @@ fn test_compositor_multiple_layers() {
 }
 
 #[test]
-fn test_rect_adjacency() {
-    let r1 = Rect::new(0, 0, 1, 1);
-    let r2 = Rect::new(0, 2, 1, 3);
-    assert!(
-        r1.is_adjacent(&r2),
-        "Rects touching horizontally should be adjacent"
-    );
-
-    let r3 = Rect::new(2, 0, 3, 1);
-    assert!(
-        r1.is_adjacent(&r3),
-        "Rects touching vertically should be adjacent"
-    );
-
-    let r4 = Rect::new(3, 3, 4, 4);
-    assert!(!r1.is_adjacent(&r4), "Distant rects should not be adjacent");
-}
-
-#[test]
 fn test_layer_set_cell_dirty_optimization() {
     let mut layer = Layer::new(5, 5);
     layer.mark_clean();
@@ -432,33 +389,6 @@ fn test_layer_set_cell_dirty_optimization() {
 }
 
 #[test]
-fn test_layer_dirty_rects_capping() {
-    let mut layer = Layer::new(20, 20);
-    layer.mark_clean();
-
-    // 11 non-overlapping rects, spaced so the merger won't merge them unless forced by the cap.
-    for i in 0..11 {
-        layer.add_dirty_rect(Rect::new(i * 2, i * 2, i * 2, i * 2));
-    }
-
-    // Old behavior collapsed to 1. New behavior maintains MAX_DIRTY_RECTS (10) for better precision.
-    let count = layer.get_dirty_rects().len();
-    assert_eq!(
-        count, 10,
-        "Should only collapse enough to meet the cap (10), preserving precision"
-    );
-
-    // Verify coverage: The union of all dirty rects should cover the range 0..=20
-    let mut union = layer.get_dirty_rects()[0];
-    for r in &layer.get_dirty_rects()[1..] {
-        union = union.union(r);
-    }
-
-    assert_eq!(union.start_row, 0);
-    assert!(union.end_row >= 20); // 10*2 = 20
-}
-
-#[test]
 fn test_compositor_dirty_rect_optimization() {
     let mut compositor = LayerCompositor::new(5, 5);
 
@@ -482,4 +412,172 @@ fn test_compositor_dirty_rect_optimization() {
     let composited = compositor.get_composited_slice();
     assert_eq!(composited[12].content, Character::from('X')); // 2*5 + 2 = 12
     assert_eq!(composited[0].content, Character::from('.')); // Should still be dot
+}
+
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        usize::try_from(self.0 % n as u64).unwrap()
+    }
+
+    fn cell(&mut self) -> Cell {
+        let colors = [
+            None,
+            Some(Color::Red),
+            Some(Color::Blue),
+            Some(Color::Rgb { r: 1, g: 2, b: 3 }),
+        ];
+        let ch = char::from(b'a' + u8::try_from(self.below(26)).unwrap());
+        let attrs = if self.below(4) == 0 {
+            CellAttrs::BOLD
+        } else {
+            CellAttrs::default()
+        };
+        Cell::from_char(ch)
+            .with_colors(colors[self.below(4)], colors[self.below(4)])
+            .with_attrs(attrs)
+    }
+
+    fn shift(&mut self, rows: usize, cols: usize, full_width: bool) -> RowShift {
+        let top = self.below(rows - 1);
+        let bottom = top + 1 + self.below(rows - top - 1);
+        let span = if full_width {
+            ColSpan::full(cols)
+        } else {
+            let start = self.below(cols);
+            ColSpan::new(start, start + self.below(cols - start))
+        };
+        let amount = (1 + self.below(bottom - top)).cast_signed();
+        RowShift {
+            top,
+            bottom,
+            cols: span,
+            delta: if self.below(2) == 0 { amount } else { -amount },
+        }
+    }
+}
+
+#[test]
+fn row_granular_frames_match_a_full_repaint_under_random_layer_edits() {
+    use crate::screen_buffer::DoubleBuffer;
+    use crate::test_utils::VtScreen;
+
+    let overlays = [
+        LayerPriority::STATUS_BAR,
+        LayerPriority::FLOATING_WINDOW,
+        LayerPriority::NOTIFICATION,
+        LayerPriority::CURSOR,
+    ];
+    for seed in 1..=40u64 {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let (mut rows, mut cols) = (10, 14);
+        let mut compositor = LayerCompositor::new(rows, cols);
+        let mut screen = VtScreen::new(rows, cols);
+        for r in 0..rows {
+            for c in 0..cols {
+                let cell = rng.cell();
+                compositor
+                    .get_layer_mut(LayerPriority::CONTENT)
+                    .set_cell(r, c, cell);
+            }
+        }
+        for step in 0..150 {
+            let mut hints = Vec::new();
+            let mut needs_clear = false;
+            for _ in 0..=rng.below(3) {
+                match rng.below(12) {
+                    0..=2 => {
+                        let priority = if rng.below(2) == 0 {
+                            LayerPriority::CONTENT
+                        } else {
+                            overlays[rng.below(overlays.len())]
+                        };
+                        let (r, c, cell) = (rng.below(rows), rng.below(cols), rng.cell());
+                        compositor.get_layer_mut(priority).set_cell(r, c, cell);
+                    }
+                    3 => {
+                        let priority = overlays[rng.below(overlays.len())];
+                        let (r, c) = (rng.below(rows), rng.below(cols));
+                        compositor.get_layer_mut(priority).clear_cell(r, c);
+                    }
+                    4 => compositor.clear_layer(overlays[rng.below(overlays.len())]),
+                    5 => {
+                        let (top, left) = (rng.below(rows), rng.below(cols));
+                        let (bottom, right) =
+                            (top + rng.below(rows - top), left + rng.below(cols - left));
+                        let cell = rng.cell();
+                        compositor
+                            .get_layer_mut(LayerPriority::FLOATING_WINDOW)
+                            .fill_rect(Rect::new(top, left, bottom, right), cell);
+                    }
+                    6..=8 => {
+                        let full_width = rng.below(3) != 0;
+                        let shift = rng.shift(rows, cols, full_width);
+                        let layer = compositor.get_layer_mut(LayerPriority::CONTENT);
+                        assert!(layer.scroll_rows(shift));
+                        for row in shift.exposed() {
+                            for col in shift.cols.start..=shift.cols.end {
+                                let cell = rng.cell();
+                                compositor
+                                    .get_layer_mut(LayerPriority::CONTENT)
+                                    .set_cell(row, col, cell);
+                            }
+                        }
+                        if full_width && rng.below(4) != 0 {
+                            hints.push((shift.top, shift.bottom, shift.delta));
+                        }
+                    }
+                    9 => {
+                        let full_width = rng.below(2) == 0;
+                        let shift = rng.shift(rows, cols, full_width);
+                        let priority = overlays[rng.below(overlays.len())];
+                        compositor.get_layer_mut(priority).scroll_rows(shift);
+                    }
+                    10 => {
+                        let shift = rng.shift(rows, cols, true);
+                        hints.push((shift.top, shift.bottom, shift.delta));
+                    }
+                    _ => {
+                        rows = 4 + rng.below(10);
+                        cols = 4 + rng.below(16);
+                        compositor.resize(rows, cols);
+                        screen.resize(rows, cols);
+                        needs_clear = true;
+                    }
+                }
+            }
+            compositor
+                .render_to_terminal(&mut screen, needs_clear, &hints)
+                .unwrap();
+
+            let expected: Vec<Cell> = (0..rows * cols)
+                .map(|i| compositor.resolved_cell(i / cols, i % cols).unwrap())
+                .collect();
+            assert_eq!(
+                compositor.buffer.current_slice(),
+                &expected[..],
+                "seed {seed} step {step}: incremental composite diverged from the layers"
+            );
+
+            let mut reference = DoubleBuffer::new(rows, cols);
+            for (i, cell) in expected.iter().enumerate() {
+                reference.set_cell(i / cols, i % cols, *cell);
+            }
+            let mut reference_screen = VtScreen::new(rows, cols);
+            reference.render_to_terminal(&mut reference_screen).unwrap();
+            assert_eq!(
+                screen.text(),
+                reference_screen.text(),
+                "seed {seed} step {step}: terminal text diverged from a full repaint"
+            );
+            assert!(
+                screen.cells == reference_screen.cells,
+                "seed {seed} step {step}: terminal styles diverged from a full repaint"
+            );
+        }
+    }
 }

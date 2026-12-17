@@ -586,7 +586,21 @@ pub(crate) fn render_content_to_layer_offset(
     }
 
     render_content_to_paint_frame(frame, ctx, &policy);
-    crate::paint::rasterize_offset(frame, layer, row_offset, col_offset);
+    let visible_cols = ctx.viewport.visible_cols();
+    let shifted = blit_delta.is_some_and(|delta| {
+        visible_cols > 0
+            && layer.scroll_rows(crate::layer::RowShift {
+                top: row_offset,
+                bottom: row_offset + painted_rows - 1,
+                cols: crate::layer::ColSpan::new(col_offset, col_offset + visible_cols - 1),
+                delta,
+            })
+    });
+    let rows = match &policy {
+        RowPolicy::Only(fresh) if shifted => fresh.clone(),
+        _ => 0..frame.rows.len(),
+    };
+    crate::paint::rasterize_rows(frame, layer, rows, row_offset, col_offset);
 
     if let Some(cache) = blit_cache {
         *cache = Some(new_key);
