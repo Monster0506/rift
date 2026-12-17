@@ -547,6 +547,67 @@ fn getchar_reports_special_keys_in_notation_and_serves_waiters_in_order() {
 }
 
 #[test]
+fn a_cancelled_getchar_hands_the_next_key_back_to_the_editor() {
+    let mut editor = editor_with_text("hello\n");
+    lua_ok(
+        &mut editor,
+        "_G.calls = 0
+         _G.capture = rift.input.getchar(function() _G.calls = _G.calls + 1 end)",
+    );
+    holds(&mut editor, "_G.capture:is_valid()");
+
+    lua_ok(
+        &mut editor,
+        "_G.first = _G.capture:cancel() _G.second = _G.capture:cancel()",
+    );
+    holds(
+        &mut editor,
+        "_G.first == true and _G.second == false and not _G.capture:is_valid()",
+    );
+
+    press(&mut editor, &keys("x"));
+
+    assert_eq!(editor.active_document().buffer().to_string(), "ello\n");
+    holds(&mut editor, "_G.calls == 0");
+}
+
+#[test]
+fn cancelling_one_capture_keeps_the_others_in_order() {
+    let mut editor = editor_with_text("hello\n");
+    lua_ok(
+        &mut editor,
+        "_G.seen = {}
+         local function as(name) return function(_, key) table.insert(seen, name .. ':' .. key) end end
+         rift.input.getchar(as('a'))
+         local b = rift.input.getchar(as('b'))
+         rift.input.getchar(as('c'))
+         b:cancel()",
+    );
+
+    press(&mut editor, &keys("xyx"));
+
+    holds(&mut editor, "table.concat(seen, ',') == 'a:x,c:y'");
+    assert_eq!(editor.active_document().buffer().to_string(), "ello\n");
+}
+
+#[test]
+fn cancelling_after_the_key_arrived_reports_false() {
+    let mut editor = editor_with_text("hello\n");
+    lua_ok(
+        &mut editor,
+        "_G.capture = rift.input.getchar(function() end)",
+    );
+
+    press(&mut editor, &keys("x"));
+
+    holds(
+        &mut editor,
+        "not _G.capture:is_valid() and _G.capture:cancel() == false",
+    );
+    assert_eq!(editor.active_document().buffer().to_string(), "hello\n");
+}
+
+#[test]
 fn getchar_can_be_rearmed_from_its_callback() {
     let mut editor = editor_with_text("hello\n");
     lua_ok(

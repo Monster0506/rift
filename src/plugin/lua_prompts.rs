@@ -82,7 +82,7 @@ fn enqueue(
     kind: Kind,
     what: &str,
     mutation: impl FnOnce(u64, Option<String>) -> PluginMutation,
-) -> LuaResult<()> {
+) -> LuaResult<u64> {
     let mut state = shared.borrow_mut();
     if !state.is_active {
         return Err(error(format!("{what}: plugin generation is retired")));
@@ -103,7 +103,43 @@ fn enqueue(
         },
     );
     state.mutations.push(mutation(id, owner));
-    Ok(())
+    Ok(id)
+}
+
+pub(super) struct KeyCapture {
+    id: u64,
+}
+
+fn shared_state(lua: &Lua) -> LuaResult<Shared> {
+    lua.app_data_ref::<Shared>()
+        .map(|shared| Rc::clone(&shared))
+        .ok_or_else(|| error("plugin state unavailable"))
+}
+
+impl mlua::UserData for KeyCapture {
+    fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method("cancel", |lua, this, ()| {
+            let shared = shared_state(lua)?;
+            let mut state = shared.borrow_mut();
+            let pending = state.ui.entries.remove(&this.id).is_some();
+            if pending {
+                state
+                    .mutations
+                    .push(PluginMutation::UiCancelKey { id: this.id });
+            }
+            Ok(pending)
+        });
+        methods.add_method("is_valid", |lua, this, ()| {
+            Ok(shared_state(lua)?
+                .borrow()
+                .ui
+                .entries
+                .contains_key(&this.id))
+        });
+        methods.add_meta_method(LuaMetaMethod::ToString, |_, this, ()| {
+            Ok(format!("keycapture:{}", this.id))
+        });
+    }
 }
 
 fn input(shared: &Shared, opts: &LuaTable, callback: LuaFunction) -> LuaResult<()> {
@@ -136,6 +172,7 @@ fn input(shared: &Shared, opts: &LuaTable, callback: LuaFunction) -> LuaResult<(
             spec: PromptSpec::Input { prompt, default },
         },
     )
+    .map(|_| ())
 }
 
 fn label_of(what: &str, index: usize, value: &LuaValue) -> LuaResult<String> {
@@ -203,6 +240,7 @@ fn select(
             },
         },
     )
+    .map(|_| ())
 }
 
 fn parse_choice(raw: &str) -> ConfirmChoice {
@@ -279,6 +317,7 @@ fn confirm(
             spec: PromptSpec::Confirm { message, choices },
         },
     )
+    .map(|_| ())
 }
 
 pub(super) fn register(lua: &Lua, api: &LuaTable, ui: &LuaTable, shared: &Shared) -> LuaResult<()> {
@@ -313,13 +352,14 @@ pub(super) fn register(lua: &Lua, api: &LuaTable, ui: &LuaTable, shared: &Shared
     input_api.set(
         "getchar",
         lua.create_function(move |_, callback: LuaFunction| {
-            enqueue(
+            let id = enqueue(
                 &sh,
                 callback,
                 Kind::Key,
                 "rift.input.getchar",
                 |id, owner| PluginMutation::UiCaptureKey { id, owner },
-            )
+            )?;
+            Ok(KeyCapture { id })
         })?,
     )?;
     api.set("input", input_api)

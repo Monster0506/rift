@@ -563,6 +563,9 @@ pub(crate) enum PluginMutation {
         id: u64,
         owner: Option<String>,
     },
+    UiCancelKey {
+        id: u64,
+    },
     UiMessages {
         callback: mlua::RegistryKey,
         owner: Option<String>,

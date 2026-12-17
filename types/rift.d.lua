@@ -407,6 +407,13 @@ function AnimFrame:cancel() end
 ---@return boolean
 function AnimFrame:is_valid() end
 
+---@class KeyCapture
+local KeyCapture = {}
+---@return boolean cancelled false when a key already arrived or it was cancelled before
+function KeyCapture:cancel() end
+---@return boolean true until a key arrives or the capture is cancelled
+function KeyCapture:is_valid() end
+
 ---@class TermOpenOpts
 ---@field cmd? string program to run; the default shell when omitted
 ---@field args? string[] requires `cmd`
@@ -1170,7 +1177,9 @@ function rift.ui.select(items, opts, cb) end
 ---@param cb fun(choice: integer?) nil when cancelled
 function rift.ui.confirm(msg, choices, cb) end
 
+---Takes the next key before the editor sees it. Cancel the capture to give the key back to the editor.
 ---@param cb fun(err: string?, key: string) key in key notation, e.g. "a", "<C-x>", "<Esc>"
+---@return KeyCapture
 function rift.input.getchar(cb) end
 
 ---@param opts JobStartOpts

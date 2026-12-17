@@ -245,6 +245,9 @@ impl<T: TerminalBackend> Editor<T> {
                     .captures
                     .push_back(Capture { id, origin, owner });
             }
+            PluginMutation::UiCancelKey { id } => {
+                self.plugin_ui.captures.retain(|capture| capture.id != id);
+            }
             PluginMutation::UiMessages {
                 callback,
                 owner,

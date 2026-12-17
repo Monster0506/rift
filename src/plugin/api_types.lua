@@ -404,6 +404,13 @@ function AnimFrame:cancel() end
 ---@return boolean
 function AnimFrame:is_valid() end
 
+---@class KeyCapture
+local KeyCapture = {}
+---@return boolean cancelled false when a key already arrived or it was cancelled before
+function KeyCapture:cancel() end
+---@return boolean true until a key arrives or the capture is cancelled
+function KeyCapture:is_valid() end
+
 ---@class TermOpenOpts
 ---@field cmd? string program to run; the default shell when omitted
 ---@field args? string[] requires `cmd`

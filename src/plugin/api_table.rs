@@ -75,7 +75,7 @@ pub(crate) const FUNCTIONS: &[ApiFn] = &[
     ApiFn { name: "ui.input", lua: false, doc: &["---@param opts InputOpts", "---@param cb fun(text: string?) text is nil when cancelled"], params: "opts, cb" },
     ApiFn { name: "ui.select", lua: false, doc: &["---@param items any[]", "---@param opts? SelectOpts", "---@param cb fun(item: any?, index: integer?) both nil when cancelled"], params: "items, opts, cb" },
     ApiFn { name: "ui.confirm", lua: false, doc: &["---@overload fun(msg: string, cb: fun(choice: integer?))", "---@param msg string", "---@param choices? string[] \"&\" marks the hotkey; default { \"&Yes\", \"&No\" }", "---@param cb fun(choice: integer?) nil when cancelled"], params: "msg, choices, cb" },
-    ApiFn { name: "input.getchar", lua: false, doc: &["---@param cb fun(err: string?, key: string) key in key notation, e.g. \"a\", \"<C-x>\", \"<Esc>\""], params: "cb" },
+    ApiFn { name: "input.getchar", lua: false, doc: &["---Takes the next key before the editor sees it. Cancel the capture to give the key back to the editor.", "---@param cb fun(err: string?, key: string) key in key notation, e.g. \"a\", \"<C-x>\", \"<Esc>\"", "---@return KeyCapture"], params: "cb" },
     ApiFn { name: "job.start", lua: false, doc: &["---@param opts JobStartOpts", "---@return Job"], params: "opts" },
     ApiFn { name: "job.shell", lua: false, doc: &["---@param line string", "---@param opts? JobOpts", "---@return Job"], params: "line, opts" },
     ApiFn { name: "job.list", lua: false, doc: &["---@return Job[]"], params: "" },

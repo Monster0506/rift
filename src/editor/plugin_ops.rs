@@ -651,6 +651,7 @@ impl<T: TerminalBackend> Editor<T> {
             | PluginMutation::RequestRedraw => self.apply_ui_mutation(mutation),
             PluginMutation::UiPrompt { .. }
             | PluginMutation::UiCaptureKey { .. }
+            | PluginMutation::UiCancelKey { .. }
             | PluginMutation::UiMessages { .. }
             | PluginMutation::UiStatusRefresh => self.apply_plugin_ui_mutation(mutation, origin),
             PluginMutation::ReplaceLines { .. } | PluginMutation::ReplaceText { .. } => {
