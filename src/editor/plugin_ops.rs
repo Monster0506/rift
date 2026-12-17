@@ -579,6 +579,9 @@ impl<T: TerminalBackend> Editor<T> {
                 let source = origin.and_then(|gen| self.plugin_host.text_change_source(gen));
                 let mark = self.state.notifications.failure_mark();
                 crate::document::ops::with_text_change_source(source, || {
+                    if !Self::joins_undo_group(&envelope.mutation) {
+                        self.close_plugin_undo_groups();
+                    }
                     self.apply_plugin_mutation(envelope.mutation, origin);
                 });
                 if let Some(message) = self.state.notifications.failure_since(mark) {
@@ -632,9 +635,6 @@ impl<T: TerminalBackend> Editor<T> {
         mutation: PluginMutation,
         origin: Option<PluginGeneration>,
     ) {
-        if !Self::joins_undo_group(&mutation) {
-            self.close_plugin_undo_groups();
-        }
         match mutation {
             PluginMutation::Notify { .. }
             | PluginMutation::NotifyTimed { .. }
