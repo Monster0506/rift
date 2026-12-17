@@ -10,6 +10,20 @@ pub(crate) use web_time::{Instant, SystemTime, UNIX_EPOCH};
 pub(crate) const FRAME_INTERVAL: std::time::Duration = std::time::Duration::from_nanos(16_666_667);
 
 #[cfg(windows)]
+const PRECISE_MARGIN: std::time::Duration = std::time::Duration::from_millis(2);
+
+#[cfg(windows)]
+pub(crate) fn coarse_wait(remaining: std::time::Duration) -> std::time::Duration {
+    let coarse = remaining.saturating_sub(PRECISE_MARGIN);
+    std::time::Duration::new(coarse.as_secs(), coarse.subsec_millis() * 1_000_000)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn coarse_wait(remaining: std::time::Duration) -> std::time::Duration {
+    remaining
+}
+
+#[cfg(windows)]
 pub(crate) mod windows {
     #[link(name = "winmm")]
     extern "system" {

@@ -68,7 +68,15 @@ pub(crate) struct Frame {
     pub(crate) now: Instant,
     pub(crate) enabled: bool,
     pub(crate) still_until: Option<Instant>,
+    tick: Instant,
     wake: Cell<Option<Instant>>,
+}
+
+fn next_tick(due: Instant, now: Instant) -> Instant {
+    let late = now.saturating_duration_since(due).as_nanos();
+    u32::try_from(late / FRAME_INTERVAL.as_nanos() + 1).map_or(now + FRAME_INTERVAL, |periods| {
+        due + FRAME_INTERVAL * periods
+    })
 }
 
 impl Frame {
@@ -78,6 +86,7 @@ impl Frame {
             now,
             enabled: pace.rapid_until(now).is_none(),
             still_until: None,
+            tick: now + FRAME_INTERVAL,
             wake: Cell::new(None),
         }
     }
@@ -92,11 +101,14 @@ impl Frame {
         if !self.enabled {
             self.still_until = Some(self.now);
         }
+        if let Some(due) = previous.wake().filter(|due| *due <= self.now) {
+            self.tick = next_tick(due, self.now);
+        }
         self
     }
 
     pub(crate) fn request_frame(&self) {
-        self.wake_at(self.now + FRAME_INTERVAL);
+        self.wake_at(self.tick);
     }
 
     pub(crate) fn wake_at(&self, at: Instant) {

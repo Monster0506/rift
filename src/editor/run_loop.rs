@@ -85,12 +85,12 @@ impl<T: TerminalBackend> Editor<T> {
         #[cfg(feature = "lsp")]
         let immediate = immediate || self.lsp_manager.has_pending_logs();
 
-        let timeout = if immediate {
-            Some(Duration::ZERO)
+        let deadline = if immediate {
+            Some(now)
         } else {
             self.next_deadline(now)
-                .map(|deadline| deadline.saturating_duration_since(now))
         };
+        let timeout = deadline.map(|deadline| deadline.saturating_duration_since(now));
         if timeout == Some(Duration::ZERO) || !self.job_manager.receiver().is_empty() {
             return self.term.poll(Duration::ZERO);
         }
@@ -99,11 +99,23 @@ impl<T: TerminalBackend> Editor<T> {
             wait.recv(self.job_manager.receiver());
             #[cfg(feature = "lsp")]
             self.lsp_manager.register_wait(&mut wait);
-            if let Some(timeout) = timeout {
+            if let (Some(deadline), Some(timeout)) = (deadline, timeout) {
                 if wait.try_ready().is_err() {
                     #[cfg(windows)]
                     let _resolution = crate::time::windows::TimerResolution::for_wait(timeout);
-                    let _ = wait.ready_timeout(timeout.saturating_sub(now.elapsed()));
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if self.is_frame_deadline(deadline, now) {
+                        if wait
+                            .ready_timeout(crate::time::coarse_wait(remaining))
+                            .is_err()
+                        {
+                            while Instant::now() < deadline && wait.try_ready().is_err() {
+                                std::thread::yield_now();
+                            }
+                        }
+                    } else {
+                        let _ = wait.ready_timeout(remaining);
+                    }
                 }
             } else {
                 wait.ready();
@@ -121,6 +133,15 @@ impl<T: TerminalBackend> Editor<T> {
                 e.to_string(),
             )
         })
+    }
+
+    #[cfg_attr(not(feature = "plugins"), allow(unused_variables))]
+    fn is_frame_deadline(&self, deadline: Instant, now: Instant) -> bool {
+        #[cfg(feature = "plugins")]
+        if self.plugin_frame_at(now) == Some(deadline) {
+            return true;
+        }
+        self.scheduler.animation_at == Some(deadline)
     }
 
     fn process_input(&mut self, mut ready: bool) -> Result<(), RiftError> {
