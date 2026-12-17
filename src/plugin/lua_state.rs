@@ -78,6 +78,7 @@ pub(crate) struct WinEntry {
     pub(crate) left: usize,
     pub(crate) visible_rows: usize,
     pub(crate) cursor: usize,
+    pub(crate) follows_buffer: bool,
     pub(crate) top_visual: usize,
     pub(crate) wrap_supported: bool,
     pub(crate) eol_rows: std::sync::Arc<[usize]>,

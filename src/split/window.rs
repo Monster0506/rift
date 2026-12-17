@@ -193,6 +193,11 @@ impl Window {
         self.options.shows_numbers(doc.options())
     }
 
+    #[cfg(feature = "plugins")]
+    pub(in crate::editor) const fn follows_buffer_cursor(&self) -> bool {
+        self.saved_cursor.is_none()
+    }
+
     pub(in crate::editor) fn view_cursor(&self, buffer: &crate::buffer::TextBuffer) -> usize {
         self.saved_cursor
             .map_or_else(|| buffer.cursor(), |position| position.min(buffer.len()))

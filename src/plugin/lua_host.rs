@@ -481,6 +481,16 @@ impl LuaSharedState {
                     let row = buffer.line_index.get_line_at(pos);
                     snap.meta.cursor = (row, pos - buffer.line_index.get_line_start(row));
                     self.diverged.insert(buf);
+                    let mut moved = false;
+                    for win in &mut self.win_list {
+                        if win.follows_buffer && u64::try_from(win.buf).is_ok_and(|b| b == buf) {
+                            win.cursor = pos;
+                            moved = true;
+                        }
+                    }
+                    if moved {
+                        self.synced.win_list = None;
+                    }
                 }
             }
         }

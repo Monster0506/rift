@@ -113,6 +113,28 @@ fn several_text_edits_in_one_write_each_shift_the_cursor() {
 }
 
 #[test]
+fn lua_reads_back_the_same_cursor_the_editor_keeps_after_a_write() {
+    let mut editor = create_editor();
+    load_text(&mut editor, "one\ntwo\nthree");
+    editor.plugin_host.mark_lua_used();
+    editor.update_and_render().unwrap();
+    editor.update_lua_state();
+    let error = editor.plugin_host.lua_exec(
+        "local w = rift.win()
+         w:set_cursor({ row = 3, col = 2 })
+         rift.buf():set_text({ start = { row = 1, col = 0 }, stop = { row = 1, col = 0 } }, 'zero\\n')
+         local c = w:cursor()
+         assert(c.row == 4 and c.col == 2, rift.inspect(c))",
+    );
+    assert!(error.is_none(), "{error:?}");
+    editor.apply_plugin_mutations();
+    let doc = editor.active_document();
+    let text = doc.buffer().to_string();
+    assert_eq!(text, "zero\none\ntwo\nthree");
+    assert_eq!(&text[doc.buffer().cursor()..], "ree");
+}
+
+#[test]
 fn plugin_line_writes_leave_read_only_buffers_unchanged() {
     for mutation in [
         Box::new(|buf| PluginMutation::ReplaceText {

@@ -463,6 +463,8 @@ impl<T: TerminalBackend> Editor<T> {
                     left,
                     visible_rows,
                     cursor,
+                    follows_buffer: window
+                        .is_none_or(crate::split::window::Window::follows_buffer_cursor),
                     top_visual,
                     wrap_supported,
                     eol_rows: trailing(true).into(),
