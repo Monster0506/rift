@@ -1313,6 +1313,8 @@ impl<T: TerminalBackend> Editor<T> {
             }
             if self.render_window_layer(layout, display_map.as_deref(), pass) {
                 rendered_window_ids.insert(layout.window_id);
+            } else if animating {
+                self.fill_vacated_window(layout);
             }
         }
 
@@ -1330,6 +1332,22 @@ impl<T: TerminalBackend> Editor<T> {
         self.render_system.scroll_hint_scratch = scroll_hints;
         result
     }
+    fn fill_vacated_window(&mut self, layout: &WindowLayout) {
+        let blank = crate::layer::Cell::empty().with_colors(
+            self.state.settings.editor_fg(),
+            self.state.settings.editor_bg(),
+        );
+        let layer = self
+            .render_system
+            .compositor
+            .get_layer_mut(crate::layer::LayerPriority::CONTENT);
+        for row in layout.row..layout.row + layout.rows {
+            for col in layout.col..layout.col + layout.cols {
+                layer.set_cell(row, col, blank);
+            }
+        }
+    }
+
     fn render_window_layer(
         &mut self,
         layout: &WindowLayout,

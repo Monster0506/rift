@@ -369,3 +369,26 @@ fn closing_a_nested_split_paints_every_cell_while_it_slides_out() {
         .unwrap();
     close_and_check_every_frame(&mut editor, lower_right);
 }
+
+#[test]
+fn a_split_whose_buffer_closes_mid_slide_is_filled_with_the_editor_background() {
+    use crate::split::tree::SplitDirection;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("other.txt");
+    std::fs::write(&path, "other\n").unwrap();
+    let mut editor = animated_editor("one\ntwo\n");
+    let doc = editor.active_document_id();
+    let right = editor.split_window(SplitDirection::Vertical, doc).unwrap();
+    open_and_load(&mut editor, &path);
+    let other = editor.active_document_id();
+    settle_split_motion(&mut editor);
+
+    assert!(editor.close_window(right));
+    editor
+        .close_buffer(other, crate::document::manager::RemovalIntent::Force)
+        .unwrap();
+    assert!(editor.document_manager.get_document(other).is_none());
+    let gaps = unpainted_cells(&mut editor);
+    assert!(editor.split_frame.is_some(), "the close animates");
+    assert!(gaps.is_empty(), "{} unpainted cells", gaps.len());
+}
