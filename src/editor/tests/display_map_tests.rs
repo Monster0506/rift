@@ -590,3 +590,109 @@ fn exactly_full_wrapped_line_gets_an_eol_row_only_for_its_adornment() {
         0
     );
 }
+
+fn assert_cached_maps_match_fresh_builds(
+    editor: &Editor<crate::test_utils::MockTerminal>,
+) -> usize {
+    let doc_id = editor.split_tree.focused_window().document_id;
+    let doc = editor.document_manager.get_document(doc_id).unwrap();
+    let buf = doc.buffer();
+    let mut checked = 0;
+    for entry in &editor.display_map_cache {
+        if entry.doc_id != doc_id || entry.ghost || entry.revision != buf.revision() {
+            continue;
+        }
+        let Some(map) = entry.map.as_deref() else {
+            continue;
+        };
+        let fresh = super::resolve_display_map(
+            doc,
+            entry.content_width,
+            editor.state.settings.soft_wrap(),
+            editor.state.settings.wrap_width(),
+        )
+        .unwrap();
+        for row in 0..map.total_visual_rows() {
+            assert_eq!(
+                map.get_visual_row(row),
+                fresh.get_visual_row(row),
+                "width {}: row {row} diverged from a fresh build",
+                entry.content_width
+            );
+        }
+        let mut extended = map.clone();
+        extended.extend_to_end(buf);
+        assert_eq!(
+            extended, fresh,
+            "width {}: maintained map diverged from a fresh build",
+            entry.content_width
+        );
+        checked += 1;
+    }
+    checked
+}
+
+#[test]
+fn test_maintained_display_maps_match_fresh_builds_across_random_edits_in_splits() {
+    use crate::action::Motion;
+    use crate::command::Command;
+    use crate::document::ops::CursorCause;
+
+    fn next(seed: &mut u64, m: usize) -> usize {
+        *seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((*seed >> 33) as usize) % m.max(1)
+    }
+
+    let mut editor = create_editor_sized(14, 48);
+    let text: String = (0..400)
+        .map(|i| format!("{}line {i}\n", "lorem ipsum ".repeat(i % 7)))
+        .collect();
+    set_content(&mut editor, &text);
+    do_vsplit(&mut editor);
+    do_resize_pane(&mut editor, 5);
+    editor.current_mode = Mode::Insert;
+
+    let mut seed: u64 = 0x0d15_9a7c_0ffe_e5f1;
+    let mut checked = 0;
+    for _ in 0..240 {
+        let len = editor.active_document().buffer().len();
+        match next(&mut seed, 10) {
+            0 => {
+                let pos = next(&mut seed, len + 1);
+                editor
+                    .active_document()
+                    .set_cursor(pos, CursorCause::User)
+                    .unwrap();
+            }
+            1 => {
+                editor
+                    .execute_buffer_command(Command::MoveBy(Motion::Down, 1 + next(&mut seed, 4)));
+            }
+            2 => {
+                editor.execute_buffer_command(Command::MoveBy(Motion::Up, 1 + next(&mut seed, 4)));
+            }
+            3 => {
+                editor.execute_buffer_command(Command::DeleteMotion(
+                    Motion::Left,
+                    1 + next(&mut seed, 3),
+                ));
+            }
+            4 => type_text(&mut editor, ["wide words ", "\n", "q"][next(&mut seed, 3)]),
+            5 => editor.focus_previous_window(),
+            _ => {
+                let ch = ['a', ' ', '\n', 'w'][next(&mut seed, 4)];
+                editor.execute_buffer_command(Command::TypeChar(ch));
+            }
+        }
+        if next(&mut seed, 3) == 0 {
+            editor.update_and_render().unwrap();
+        }
+        checked += assert_cached_maps_match_fresh_builds(&editor);
+    }
+    assert!(
+        checked > 240,
+        "too few maintained maps were checked: {checked}"
+    );
+}

@@ -428,8 +428,6 @@ impl DisplayMap {
         self.rows.len() < row + extend_margin_rows + 1
     }
 
-    /// Patch only the affected lines after an edit; return false when rebuilding is required.
-    /// `eol_rows` must match unchanged lines outside the rewrapped region.
     pub(crate) fn apply_edit(
         &mut self,
         buf: &TextBuffer,
@@ -438,42 +436,33 @@ impl DisplayMap {
         ins: usize,
         eol_rows: Vec<usize>,
     ) -> bool {
-        let old_lines = self.line_first_visual.len();
-        let old_len = self.rows.last().map_or(0, |r| r.char_end);
         let new_len = buf.len();
-        // The map must describe exactly the pre-edit text.
-        if old_len + ins < del || old_len + ins - del != new_len || pos + ins > new_len {
+        if pos + ins > new_len {
             return false;
         }
-
-        let new_lines = buf.get_total_lines();
-        // Chars before pos are untouched, so the first affected line has the
-        // same index in the old and new buffer.
+        let Some(old_end) = self.rows.last().map(|r| r.char_end) else {
+            self.eol_rows = eol_rows;
+            return true;
+        };
+        let old_lines = self.line_first_visual.len();
         let first_line = buf.line_index.get_line_at(pos);
-        let new_last = buf.line_index.get_line_at(pos + ins);
-        let lines_delta = new_lines.cast_signed() - old_lines.cast_signed();
-        let old_last = new_last.cast_signed() - lines_delta;
-        if old_last < first_line.cast_signed() || old_last >= old_lines.cast_signed() {
-            return false;
+        if pos + del > old_end {
+            return !self.complete && self.truncate_to_line(first_line.min(old_lines), eol_rows);
         }
-        let old_last = old_last.cast_unsigned();
 
-        // Outside the region every old EOL-row line must survive (shifted);
-        // a changed set there means rows we would keep were built wrong.
-        let shifted_old = self.eol_rows.iter().filter_map(|&l| {
-            if l < first_line {
-                Some(l)
-            } else if l > old_last {
-                Some((l.cast_signed() + lines_delta).cast_unsigned())
-            } else {
-                None
-            }
-        });
-        let outside_new = eol_rows
-            .iter()
-            .copied()
-            .filter(|&l| l < first_line || l > new_last);
-        if !shifted_old.eq(outside_new) {
+        let old_last =
+            self.rows[self.rows.partition_point(|r| r.char_start <= pos + del) - 1].logical_line;
+        let new_last = buf.line_index.get_line_at(pos + ins);
+        let lines_delta = new_last.cast_signed() - old_last.cast_signed();
+        let new_lines = buf.get_total_lines();
+        let built_lines = (old_lines.cast_signed() + lines_delta).cast_unsigned();
+        let shifted_end = old_end + ins - del;
+        let consistent = if self.complete {
+            shifted_end == new_len && built_lines == new_lines
+        } else {
+            built_lines < new_lines && buf.line_index.get_line_start(built_lines) == shifted_end + 1
+        };
+        if !consistent || !self.keeps_eol_rows_outside(&eol_rows, first_line, old_last, new_last) {
             return false;
         }
         self.eol_rows = eol_rows;
@@ -490,7 +479,6 @@ impl DisplayMap {
         let end_char = if region_is_tail {
             new_len
         } else {
-            // Include the last region line's newline so its row is emitted.
             buf.line_index.get_line_start(new_last + 1)
         };
 
@@ -522,7 +510,6 @@ impl DisplayMap {
             &mut new_rows,
             &mut new_line_rows,
         );
-        // The region's trailing newline opens a line beyond it; drop that entry.
         if !region_is_tail {
             new_line_rows.pop();
         }
@@ -544,6 +531,50 @@ impl DisplayMap {
             first_line..=old_last,
             new_line_rows.into_iter().map(|r| row_start + r),
         );
+        true
+    }
+
+    fn keeps_eol_rows_outside(
+        &self,
+        eol_rows: &[usize],
+        first_line: usize,
+        old_last: usize,
+        new_last: usize,
+    ) -> bool {
+        let old_lines = self.line_first_visual.len();
+        let lines_delta = new_last.cast_signed() - old_last.cast_signed();
+        let built_lines = (old_lines.cast_signed() + lines_delta).cast_unsigned();
+        let shifted_old = self.eol_rows.iter().filter_map(|&l| {
+            if l < first_line {
+                Some(l)
+            } else if l > old_last && l < old_lines {
+                Some((l.cast_signed() + lines_delta).cast_unsigned())
+            } else {
+                None
+            }
+        });
+        let outside_new = eol_rows
+            .iter()
+            .copied()
+            .filter(|&l| l < first_line || (l > new_last && l < built_lines));
+        shifted_old.eq(outside_new)
+    }
+
+    fn truncate_to_line(&mut self, keep_lines: usize, eol_rows: Vec<usize>) -> bool {
+        let kept = |rows: &[usize]| {
+            rows.iter()
+                .copied()
+                .take_while(|&l| l < keep_lines)
+                .collect::<Vec<_>>()
+        };
+        if kept(&self.eol_rows) != kept(&eol_rows) {
+            return false;
+        }
+        if keep_lines < self.line_first_visual.len() {
+            self.rows.truncate(self.line_first_visual[keep_lines]);
+            self.line_first_visual.truncate(keep_lines);
+        }
+        self.eol_rows = eol_rows;
         true
     }
 

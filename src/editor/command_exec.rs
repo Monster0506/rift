@@ -15,10 +15,27 @@ impl<T: TerminalBackend> Editor<T> {
         {
             let viewport_height = self.focused_viewport().visible_rows();
 
-            let (doc_id, content_width, cursor) = self.command_content_geometry();
+            let (doc_id, content_width, cursor, revision) = self.command_content_geometry();
 
-            let mut display_map =
-                self.resolve_display_map_cached(doc_id, content_width, cursor, viewport_height);
+            let needs_map = matches!(command, crate::command::Command::MoveBy(..))
+                || self.display_map_cache.iter().any(|e| {
+                    e.doc_id == doc_id
+                        && e.content_width == content_width
+                        && !e.ghost
+                        && e.revision != revision
+                });
+            let mut display_map = if needs_map {
+                self.take_display_map_entry(
+                    doc_id,
+                    self.split_tree.focused_window_id(),
+                    content_width,
+                    cursor,
+                    viewport_height,
+                    false,
+                )
+            } else {
+                None
+            };
 
             let doc = self
                 .document_manager
@@ -27,17 +44,22 @@ impl<T: TerminalBackend> Editor<T> {
             let expand_tabs = doc.options().expand_tabs();
             let tab_width = doc.options().tab_width();
 
-            if execute_command(
+            let result = execute_command(
                 command,
                 doc,
                 expand_tabs,
                 tab_width,
                 viewport_height,
                 self.state.last_search_query.as_deref(),
-                display_map.as_mut().map(std::sync::Arc::make_mut),
-            )
-            .is_err()
-            {
+                display_map
+                    .as_mut()
+                    .and_then(|entry| entry.map.as_mut())
+                    .map(std::sync::Arc::make_mut),
+            );
+            if let Some(entry) = display_map {
+                self.store_display_map_entry(entry);
+            }
+            if result.is_err() {
                 return false;
             }
 
@@ -64,7 +86,7 @@ impl<T: TerminalBackend> Editor<T> {
         false
     }
 
-    fn command_content_geometry(&self) -> (crate::document::DocumentId, usize, usize) {
+    fn command_content_geometry(&self) -> (crate::document::DocumentId, usize, usize, u64) {
         let doc = self
             .document_manager
             .get_document(self.active_document_id())
@@ -75,7 +97,12 @@ impl<T: TerminalBackend> Editor<T> {
             .visible_cols()
             .saturating_sub(gutter_width)
             .max(1);
-        (doc.id, content_width, doc.buffer().cursor())
+        (
+            doc.id,
+            content_width,
+            doc.buffer().cursor(),
+            doc.buffer().revision(),
+        )
     }
 
     fn refresh_display_map_after_mutation(

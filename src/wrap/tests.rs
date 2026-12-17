@@ -602,3 +602,100 @@ fn test_motion_range_with_blockwise() {
     assert_eq!(range.new_cursor, 20);
     assert!(!range.inclusive);
 }
+
+fn assert_prefix_of_full(map: &DisplayMap, buf: &TextBuffer, eol_rows: &[usize], context: &str) {
+    let full = DisplayMap::build_with(buf, map.wrap_width, map.tab_width, eol_rows.to_vec());
+    assert_eq!(
+        map.rows[..],
+        full.rows[..map.rows.len()],
+        "rows diverged from a full build: {context}"
+    );
+    assert_eq!(
+        map.line_first_visual[..],
+        full.line_first_visual[..map.line_first_visual.len()],
+        "line starts diverged from a full build: {context}"
+    );
+    let mut extended = map.clone();
+    extended.extend_to_end(buf);
+    assert_eq!(
+        extended, full,
+        "extended map diverged from a full build: {context}"
+    );
+}
+
+fn anchor_lines(buf: &TextBuffer, anchors: &[usize]) -> Vec<usize> {
+    let mut lines: Vec<usize> = anchors
+        .iter()
+        .map(|&a| buf.line_index.get_line_at(a))
+        .collect();
+    lines.sort_unstable();
+    lines.dedup();
+    lines
+}
+
+#[test]
+fn apply_edit_on_partial_map_matches_full_build_random() {
+    let mut seed: u64 = 0x5eed_0fa1_a771_a1b2;
+    let inserts = [
+        "x",
+        "hello ",
+        "\n",
+        "a\nb",
+        "  ",
+        "wrapping-word",
+        "\t",
+        "\n\n",
+    ];
+    let text: String = (0..2500)
+        .map(|i| format!("{}line {i}\n", "word ".repeat(i % 9)))
+        .collect();
+    let mut buf = buf_from(&text);
+    let mut anchors: Vec<usize> = (0..40).map(|_| lcg_next(&mut seed, buf.len())).collect();
+    let mut map = DisplayMap::empty(12, 4).with_eol_rows(anchor_lines(&buf, &anchors));
+    map.extend_to_row(&buf, 300);
+
+    let mut partial_steps = 0;
+    for step in 0..300 {
+        let len = buf.len();
+        let built_end = map.rows.last().map_or(0, |r| r.char_end);
+        let near = (built_end + 40).min(len);
+        let anchor = if lcg_next(&mut seed, 3) == 0 {
+            built_end.saturating_sub(lcg_next(&mut seed, 4)).min(len)
+        } else {
+            lcg_next(&mut seed, near + 1)
+        };
+        let (pos, del, ins) = if lcg_next(&mut seed, 2) == 0 || len == anchor {
+            insert_at(
+                &mut buf,
+                anchor,
+                inserts[lcg_next(&mut seed, inserts.len())],
+            )
+        } else {
+            let n = (lcg_next(&mut seed, 8) + 1).min(len - anchor);
+            delete_at(&mut buf, anchor, n)
+        };
+        for a in &mut anchors {
+            if *a >= pos + del {
+                *a = *a + ins - del;
+            } else if *a > pos {
+                *a = pos;
+            }
+        }
+        let eol_rows = anchor_lines(&buf, &anchors);
+        partial_steps += usize::from(!map.is_complete());
+        assert!(
+            map.apply_edit(&buf, pos, del, ins, eol_rows.clone()),
+            "step {step}: apply_edit refused edit {pos}/{del}/{ins}"
+        );
+        assert_prefix_of_full(&map, &buf, &eol_rows, &format!("step {step}"));
+        match lcg_next(&mut seed, 40) {
+            0 => map.extend_to_row(&buf, map.total_visual_rows() + lcg_next(&mut seed, 20)),
+            1..=9 => map.extend_to_char(&buf, lcg_next(&mut seed, near + 1)),
+            _ => {}
+        }
+    }
+    assert!(
+        partial_steps >= 250,
+        "too few edits hit a partial map: {partial_steps}"
+    );
+}

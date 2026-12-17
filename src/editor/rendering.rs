@@ -175,17 +175,9 @@ impl<T: TerminalBackend> Editor<T> {
         self.prune_notifications();
         let gutter_width = self.active_gutter_cols(doc_id);
 
-        let visible_rows = self.render_system.viewport.visible_rows();
         let display_map = {
-            let content_width = self
-                .render_system
-                .viewport
-                .visible_cols()
-                .saturating_sub(gutter_width)
-                .max(1);
             crate::perf_span!("display_map_resolve", crate::perf::PerfFields::default());
-            let win = self.split_tree.focused_window_id();
-            self.resolve_display_map(doc_id, win, content_width, cursor_char, visible_rows, true)
+            self.single_window_display_map(doc_id, cursor_char)
         };
 
         let needs_clear = if let Some(ref dm) = display_map {
@@ -372,7 +364,11 @@ impl<T: TerminalBackend> Editor<T> {
                 .compositor
                 .clear_layer(crate::layer::LayerPriority::ANNOTATION_TOOLTIP);
         } else {
-            let cursor_row = self.cursor_screen_row();
+            let cursor_row = if self.split_tree.window_count() == 1 {
+                self.single_window_cursor_row(display_map.as_deref())
+            } else {
+                self.cursor_screen_row()
+            };
             self.render_annotation_tooltip(cursor_row);
         }
 
@@ -473,39 +469,28 @@ impl<T: TerminalBackend> Editor<T> {
         let Some(doc) = self.document_manager.get_document(doc_id) else {
             return 0;
         };
-        let (row_off, top_line, top_visual, content_width, rows) =
-            if self.split_tree.window_count() > 1 {
-                let Ok(size) = self.term.get_size() else {
-                    return 0;
-                };
-                let layouts =
-                    self.frame_layouts((size.rows as usize).saturating_sub(1), size.cols as usize);
-                let Some(layout) = layouts.iter().find(|l| l.window_id == focused_id) else {
-                    return 0;
-                };
-                let content_width = self.window_content_width(focused_id, doc, layout.cols);
-                let vp = &self.split_tree.focused_window().viewport;
-                (
-                    layout.row,
-                    vp.top_line(),
-                    vp.top_visual_row(),
-                    content_width,
-                    layout.rows + 1,
-                )
-            } else {
-                let gutter_width = self.active_gutter_cols(doc_id);
-                let vp = &self.render_system.viewport;
-                (
-                    0,
-                    vp.top_line(),
-                    vp.top_visual_row(),
-                    vp.visible_cols().saturating_sub(gutter_width).max(1),
-                    vp.visible_rows(),
-                )
-            };
-        let buffer = paint_buffer(doc);
-        let cursor = buffer.cursor();
-        let line = buffer.get_line();
+        let cursor = paint_buffer(doc).cursor();
+        if self.split_tree.window_count() == 1 {
+            let display_map = self.single_window_display_map(doc_id, cursor);
+            return self.single_window_cursor_row(display_map.as_deref());
+        }
+        let Ok(size) = self.term.get_size() else {
+            return 0;
+        };
+        let layouts =
+            self.frame_layouts((size.rows as usize).saturating_sub(1), size.cols as usize);
+        let Some(layout) = layouts.iter().find(|l| l.window_id == focused_id) else {
+            return 0;
+        };
+        let content_width = self.window_content_width(focused_id, doc, layout.cols);
+        let line = paint_buffer(doc).get_line();
+        let vp = &self.split_tree.focused_window().viewport;
+        let (row_off, top_line, top_visual, rows) = (
+            layout.row,
+            vp.top_line(),
+            vp.top_visual_row(),
+            layout.rows + 1,
+        );
         let row = self
             .resolve_display_map(doc_id, focused_id, content_width, cursor, rows, true)
             .map_or_else(
@@ -513,6 +498,46 @@ impl<T: TerminalBackend> Editor<T> {
                 |dm| dm.char_to_visual_row(cursor).saturating_sub(top_visual),
             );
         row_off + row
+    }
+
+    fn single_window_cursor_row(&self, display_map: Option<&crate::wrap::DisplayMap>) -> usize {
+        let Some(doc) = self
+            .document_manager
+            .get_document(self.active_document_id())
+        else {
+            return 0;
+        };
+        let buffer = paint_buffer(doc);
+        let vp = &self.render_system.viewport;
+        display_map.map_or_else(
+            || buffer.get_line().saturating_sub(vp.top_line()),
+            |dm| {
+                dm.char_to_visual_row(buffer.cursor())
+                    .saturating_sub(vp.top_visual_row())
+            },
+        )
+    }
+
+    fn single_window_display_map(
+        &mut self,
+        doc_id: crate::document::DocumentId,
+        cursor_char: usize,
+    ) -> Option<std::sync::Arc<crate::wrap::DisplayMap>> {
+        let content_width = self
+            .render_system
+            .viewport
+            .visible_cols()
+            .saturating_sub(self.active_gutter_cols(doc_id))
+            .max(1);
+        let rows = self.render_system.viewport.visible_rows();
+        self.resolve_display_map(
+            doc_id,
+            self.split_tree.focused_window_id(),
+            content_width,
+            cursor_char,
+            rows,
+            true,
+        )
     }
 
     pub(super) fn resolve_display_map_cached(
@@ -548,8 +573,37 @@ impl<T: TerminalBackend> Editor<T> {
         extend_margin_rows: usize,
         paint: bool,
     ) -> Option<std::sync::Arc<crate::wrap::DisplayMap>> {
-        use std::sync::Arc;
+        let entry = self.take_display_map_entry(
+            doc_id,
+            window,
+            content_width,
+            cursor_char,
+            extend_margin_rows,
+            paint,
+        )?;
+        let map = entry.map.clone();
+        self.store_display_map_entry(entry);
+        map
+    }
+
+    pub(super) fn store_display_map_entry(&mut self, entry: super::DisplayMapCacheEntry) {
         const CACHE_CAP: usize = 8;
+        if self.display_map_cache.len() >= CACHE_CAP {
+            self.display_map_cache.remove(0);
+        }
+        self.display_map_cache.push(entry);
+    }
+
+    pub(super) fn take_display_map_entry(
+        &mut self,
+        doc_id: crate::document::DocumentId,
+        window: crate::split::window::WindowId,
+        content_width: usize,
+        cursor_char: usize,
+        extend_margin_rows: usize,
+        paint: bool,
+    ) -> Option<super::DisplayMapCacheEntry> {
+        use std::sync::Arc;
         let include_lsp = self.window_virtual_text(window);
         let doc = self.document_manager.get_document_mut(doc_id)?;
         let ghost = paint && doc.ghost_preview().is_some();
@@ -638,10 +692,7 @@ impl<T: TerminalBackend> Editor<T> {
             }
         }
 
-        if self.display_map_cache.len() >= CACHE_CAP {
-            self.display_map_cache.remove(0);
-        }
-        self.display_map_cache.push(super::DisplayMapCacheEntry {
+        Some(super::DisplayMapCacheEntry {
             doc_id,
             revision,
             ghost,
@@ -649,9 +700,8 @@ impl<T: TerminalBackend> Editor<T> {
             content_width,
             annotations_revision,
             lsp_virtual_text: include_lsp,
-            map: map.clone(),
-        });
-        map
+            map,
+        })
     }
 
     fn window_content_width(
