@@ -88,7 +88,7 @@ fn loading_content_advances_the_revision_and_resets_undo_state() {
     doc.edit(Edit::type_text("x"), EditSource::User).unwrap();
     let revision_before = doc.buffer.revision;
     let table = crate::buffer::rope::PieceTable::new(vec![crate::character::Character::from('z')]);
-    let lines = crate::buffer::line_index::LineIndex::from_table_with_starts(table, vec![0]);
+    let lines = crate::buffer::line_index::LineIndex::from_table(table);
     doc.replace_content(lines, ContentKind::Load);
 
     assert!(doc.buffer.revision > revision_before);

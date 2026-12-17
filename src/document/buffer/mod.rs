@@ -655,6 +655,10 @@ impl BufferView for TextBuffer {
         self.line_index.get_line_start(line)
     }
 
+    fn line_starts(&self, first_line: usize) -> impl Iterator<Item = usize> + '_ {
+        self.line_index.line_starts(first_line)
+    }
+
     type CharIter<'a> = crate::buffer::rope::PieceTableIterator<'a>;
 
     fn iter_at(&self, pos: usize) -> Self::CharIter<'_> {

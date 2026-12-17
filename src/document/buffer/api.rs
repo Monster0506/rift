@@ -18,6 +18,10 @@ pub trait BufferView {
     /// Code-point offset of the start of `line` (0-based).
     fn line_start(&self, line: usize) -> usize;
 
+    fn line_starts(&self, first_line: usize) -> impl Iterator<Item = usize> + '_ {
+        (first_line..self.line_count()).map(|line| self.line_start(line))
+    }
+
     type CharIter<'a>: Iterator<Item = Character> + Clone + 'a
     where
         Self: 'a;

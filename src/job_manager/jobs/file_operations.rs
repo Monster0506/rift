@@ -245,7 +245,7 @@ impl Job for FileLoadJob {
                 let decoded = crate::document::factories::decode_file_bytes(&bytes);
                 let piece_table = PieceTable::new(decoded.chars);
                 let content_hash = crate::history::persist::sha256(&piece_table.to_logical_bytes());
-                let line_index = LineIndex::from_table_with_starts(piece_table, decoded.starts);
+                let line_index = LineIndex::from_table(piece_table);
 
                 Ok(Box::new(FileLoadResult {
                     document_id: self.document_id,

@@ -85,8 +85,6 @@ fn test_char_access() {
     assert_eq!(range, b"ell");
 }
 
-/// Independent oracle: line-start char offsets computed directly from a
-/// materialized char vector.
 fn oracle_starts(text: &[char]) -> Vec<usize> {
     let mut starts = vec![0];
     for (i, &c) in text.iter().enumerate() {
@@ -97,74 +95,182 @@ fn oracle_starts(text: &[char]) -> Vec<usize> {
     starts
 }
 
-/// Hammer the incremental line-start cache against the oracle across a long
-/// deterministic sequence of inserts, deletes, and replaces.
+fn assert_matches_oracle(idx: &LineIndex, model: &[char], context: &str) {
+    let expected = oracle_starts(model);
+    let total = model.len();
+    assert_eq!(idx.len(), total, "len {context}");
+    assert_eq!(idx.line_count(), expected.len(), "line count {context}");
+    for (line, &want) in expected.iter().enumerate() {
+        assert_eq!(
+            idx.get_start(line),
+            Some(want),
+            "get_start({line}) {context}"
+        );
+        assert_eq!(
+            idx.get_line_start(line),
+            want,
+            "get_line_start({line}) {context}"
+        );
+        let want_end = expected.get(line + 1).map_or(total, |next| next - 1);
+        assert_eq!(
+            idx.get_end(line, total),
+            Some(want_end),
+            "get_end({line}) {context}"
+        );
+    }
+    assert_eq!(
+        idx.get_start(expected.len()),
+        None,
+        "get_start past end {context}"
+    );
+    assert_eq!(
+        idx.get_line_start(expected.len()),
+        total,
+        "get_line_start past end {context}"
+    );
+    for pos in 0..=total + 1 {
+        let want = expected.partition_point(|&s| s <= pos) - 1;
+        assert_eq!(idx.get_line_at(pos), want, "get_line_at({pos}) {context}");
+    }
+    for first in [0, 1, expected.len() / 2, expected.len() - 1, expected.len()] {
+        let got: Vec<usize> = idx.line_starts(first).collect();
+        assert_eq!(
+            got,
+            expected[first.min(expected.len())..],
+            "line_starts({first}) {context}"
+        );
+    }
+    let chars = as_chars(model);
+    assert!(idx.table.iter().eq(chars.iter().copied()), "text {context}");
+    let mut byte = 0;
+    for (pos, c) in chars.iter().enumerate() {
+        assert_eq!(idx.char_to_byte(pos), byte, "char_to_byte({pos}) {context}");
+        assert_eq!(
+            idx.byte_to_char(byte),
+            pos,
+            "byte_to_char({byte}) {context}"
+        );
+        byte += c.len_utf8();
+    }
+    assert_eq!(idx.char_to_byte(total), byte, "char_to_byte(len) {context}");
+    assert!(idx.check_invariants().is_empty(), "invariants {context}");
+}
+
+fn random_text(rng: &mut impl FnMut() -> usize, max_len: usize) -> Vec<char> {
+    const ALPHABET: [char; 7] = ['a', 'b', '\n', '\r', 'é', '\n', '😀'];
+    let n = 1 + rng() % max_len;
+    (0..n).map(|_| ALPHABET[rng() % ALPHABET.len()]).collect()
+}
+
+fn as_chars(text: &[char]) -> Vec<Character> {
+    text.iter().copied().map(Character::from).collect()
+}
+
 #[test]
-fn test_incremental_line_cache_matches_oracle_under_random_edits() {
-    // Tiny deterministic LCG so the sequence is reproducible without a dep.
+fn line_queries_match_a_fresh_scan_under_random_edits_and_snapshots() {
     let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
-    let mut rng = || {
+    let mut rng = move || {
         seed = seed
             .wrapping_mul(6_364_136_223_846_793_005)
             .wrapping_add(1_442_695_040_888_963_407);
-        (seed >> 33) as usize
+        usize::try_from(seed >> 33).unwrap()
     };
 
-    let mut idx = LineIndex::new();
-    let mut model: Vec<char> = Vec::new();
-    let alphabet = ['a', 'b', '\n', 'c', '\n'];
+    let mut model = random_text(&mut rng, 300);
+    let mut idx = LineIndex::from_table(PieceTable::new(as_chars(&model)));
+    assert_matches_oracle(&idx, &model, "initial");
+    let mut snapshots: Vec<(usize, LineIndex, Vec<char>)> = Vec::new();
 
-    for step in 0..4000 {
+    for step in 0..2500 {
         let len = model.len();
         let op = rng() % 10;
-        if op < 6 || len == 0 {
-            // Insert 1-4 chars (often containing newlines) at a random offset.
-            let pos = if len == 0 { 0 } else { rng() % (len + 1) };
-            let n = 1 + rng() % 4;
-            let text: Vec<char> = (0..n).map(|_| alphabet[rng() % alphabet.len()]).collect();
-            idx.insert(pos, &chars(&text.iter().collect::<String>()));
+        if op < 5 || len == 0 {
+            let pos = rng() % (len + 1);
+            let max_len = if rng() % 8 == 0 { 40 } else { 4 };
+            let text = random_text(&mut rng, max_len);
+            idx.insert(pos, &as_chars(&text));
             model.splice(pos..pos, text);
-        } else if op < 9 {
-            // Delete a random range.
+        } else if op < 8 {
             let pos = rng() % len;
-            let n = 1 + rng() % 4.min(len - pos).max(1);
-            let n = n.min(len - pos);
+            let n = (1 + rng() % if len > 400 { 60 } else { 6 }).min(len - pos);
             idx.delete(pos, n);
             model.drain(pos..pos + n);
         } else {
-            // Replace a random range with new (possibly multi-line) text.
             let pos = rng() % len;
-            let count = (1 + rng() % 3).min(len - pos);
-            let n = 1 + rng() % 3;
-            let text: Vec<char> = (0..n).map(|_| alphabet[rng() % alphabet.len()]).collect();
-            idx.replace(pos, count, &chars(&text.iter().collect::<String>()));
+            let count = (1 + rng() % 8).min(len - pos);
+            let text = random_text(&mut rng, 8);
+            idx.replace(pos, count, &as_chars(&text));
             model.splice(pos..pos + count, text);
         }
 
-        // Every line start matches the oracle, and the line count agrees.
-        let expected = oracle_starts(&model);
-        assert_eq!(
-            idx.line_count(),
-            expected.len(),
-            "line count mismatch at step {step}"
-        );
-        for (line, &want) in expected.iter().enumerate() {
-            assert_eq!(
-                idx.get_start(line),
-                Some(want),
-                "get_start({line}) at step {step}"
-            );
+        assert_matches_oracle(&idx, &model, &format!("at step {step}"));
+
+        if step % 97 == 0 {
+            snapshots.push((step, idx.clone(), model.clone()));
         }
-        // get_line_at at several probe positions matches the oracle.
-        let total = model.len();
-        for probe in [0, total / 3, total / 2, total.saturating_sub(1), total] {
-            let want = expected.partition_point(|&s| s <= probe).saturating_sub(1);
-            assert_eq!(
-                idx.get_line_at(probe),
-                want,
-                "get_line_at({probe}) at step {step}"
-            );
+        if step % 250 == 0 {
+            for (taken, snapshot, snapshot_model) in &snapshots {
+                assert_matches_oracle(
+                    snapshot,
+                    snapshot_model,
+                    &format!("snapshot from step {taken} checked at step {step}"),
+                );
+            }
         }
+    }
+}
+
+#[test]
+fn clones_keep_their_text_while_the_original_types_far_past_them() {
+    let mut idx = LineIndex::from_table(PieceTable::new(as_chars(
+        &"ab\ncd\n".chars().collect::<Vec<_>>(),
+    )));
+    let mut model: Vec<char> = "ab\ncd\n".chars().collect();
+    let mut snapshots: Vec<(LineIndex, Vec<char>)> = Vec::new();
+    let paste: Vec<char> = "pasted line é\n".chars().cycle().take(3000).collect();
+
+    for key in 0..6000 {
+        let ch = match key % 13 {
+            0 => '\n',
+            5 => '😀',
+            _ => char::from(b'a' + u8::try_from(key % 26).unwrap()),
+        };
+        let pos = if key % 3 == 0 {
+            model.len()
+        } else {
+            model.len() / 2
+        };
+        idx.insert(pos, &as_chars(&[ch]));
+        model.insert(pos, ch);
+        if key == 2500 {
+            idx.insert(1, &as_chars(&paste));
+            model.splice(1..1, paste.iter().copied());
+        }
+        if key % 9 == 0 {
+            let pos = model.len() / 3;
+            idx.delete(pos, 1);
+            model.remove(pos);
+        }
+        if key % 700 == 0 {
+            snapshots.push((idx.clone(), model.clone()));
+        }
+    }
+
+    let (mut fork, mut fork_model) = snapshots[3].clone();
+    for i in 0..1500 {
+        let pos = fork_model.len();
+        fork.insert(pos, &as_chars(&['x']));
+        fork_model.push('x');
+        if i % 50 == 0 {
+            fork.insert(0, &as_chars(&['\n']));
+            fork_model.insert(0, '\n');
+        }
+    }
+    assert_matches_oracle(&fork, &fork_model, "fork of snapshot 3");
+
+    assert_matches_oracle(&idx, &model, "original after typing");
+    for (n, (snapshot, snapshot_model)) in snapshots.iter().enumerate() {
+        assert_matches_oracle(snapshot, snapshot_model, &format!("snapshot {n}"));
     }
 }
 

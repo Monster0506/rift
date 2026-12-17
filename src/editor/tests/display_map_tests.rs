@@ -177,8 +177,7 @@ fn test_resolve_display_map_cached_detects_placeholder_to_loaded_swap() {
     let loaded_text = "line one\nline two\nline three\n";
     let decoded = crate::document::factories::decode_file_bytes(loaded_text.as_bytes());
     let piece_table = crate::buffer::rope::PieceTable::new(decoded.chars);
-    let line_index =
-        crate::buffer::line_index::LineIndex::from_table_with_starts(piece_table, decoded.starts);
+    let line_index = crate::buffer::line_index::LineIndex::from_table(piece_table);
     editor
         .document_manager
         .get_document_mut(doc_id)
@@ -212,8 +211,7 @@ fn test_opening_a_file_shows_its_content_immediately_not_after_a_later_edit() {
     let loaded_text = "line one\nline two\nline three\n";
     let decoded = crate::document::factories::decode_file_bytes(loaded_text.as_bytes());
     let piece_table = crate::buffer::rope::PieceTable::new(decoded.chars);
-    let line_index =
-        crate::buffer::line_index::LineIndex::from_table_with_starts(piece_table, decoded.starts);
+    let line_index = crate::buffer::line_index::LineIndex::from_table(piece_table);
     editor
         .document_manager
         .get_document_mut(doc_id)

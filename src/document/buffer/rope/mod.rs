@@ -24,17 +24,82 @@ fn utf8_len(c: Character) -> u32 {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BufferSource {
-    Original,
-    Add,
+const ADD_CHUNK_CHARS: usize = 1024;
+
+#[derive(Debug)]
+struct Source {
+    chars: Vec<Character>,
+    byte_prefix: Vec<u32>,
+    newlines: Vec<usize>,
+}
+
+impl Clone for Source {
+    fn clone(&self) -> Self {
+        let capacity = self.chars.len().max(ADD_CHUNK_CHARS);
+        let mut chars = Vec::with_capacity(capacity);
+        chars.extend_from_slice(&self.chars);
+        let mut byte_prefix = Vec::with_capacity(capacity + 1);
+        byte_prefix.extend_from_slice(&self.byte_prefix);
+        Self {
+            chars,
+            byte_prefix,
+            newlines: self.newlines.clone(),
+        }
+    }
+}
+
+impl Source {
+    fn new(chars: Vec<Character>) -> Self {
+        let mut source = Self {
+            chars: Vec::new(),
+            byte_prefix: Vec::with_capacity(chars.len() + 1),
+            newlines: Vec::new(),
+        };
+        source.byte_prefix.push(0);
+        source.index(&chars);
+        source.chars = chars;
+        source
+    }
+
+    fn push(&mut self, text: &[Character]) {
+        self.index(text);
+        self.chars.extend_from_slice(text);
+    }
+
+    fn index(&mut self, text: &[Character]) {
+        let base = self.chars.len();
+        let mut bytes = *self.byte_prefix.last().unwrap();
+        for (i, c) in text.iter().enumerate() {
+            bytes += utf8_len(*c);
+            self.byte_prefix.push(bytes);
+            if *c == Character::Newline {
+                self.newlines.push(base + i);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Sources<'a> {
+    sealed: &'a [Arc<Source>],
+    open: &'a Source,
+}
+
+impl<'a> Sources<'a> {
+    fn get(self, index: usize) -> &'a Source {
+        self.sealed.get(index).map_or(self.open, |source| source)
+    }
+
+    fn slice(self, piece: &Piece) -> &'a [Character] {
+        &self.get(piece.source).chars[piece.start..piece.start + piece.len]
+    }
 }
 
 #[derive(Clone, Debug)]
 struct Piece {
-    source: BufferSource,
+    source: usize,
     start: usize,
-    len: usize, // Length in Characters
+    len: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -55,25 +120,20 @@ struct Node {
 /// A Piece Table backed by an AVL Tree (Rope).
 #[derive(Clone, Debug)]
 pub struct PieceTable {
-    original: Arc<Vec<Character>>,
-    add: Arc<Vec<Character>>,
     root: Option<Arc<Node>>,
-    original_byte_prefix: Arc<Vec<u32>>,
-    add_byte_prefix: Arc<Vec<u32>>,
-    #[cfg(test)]
-    original_newline_prefix: Arc<Vec<u32>>,
-    add_newline_prefix: Arc<Vec<u32>>,
+    sealed: Arc<Vec<Arc<Source>>>,
+    open: Arc<Source>,
 }
 
 impl PieceTable {
     #[must_use]
     pub fn new(original: Vec<Character>) -> Self {
         let len = original.len();
-        let (newlines, byte_len, original_byte_prefix) = count_stats_with_prefixes(&original);
-        #[cfg(test)]
-        let original_newline_prefix = Arc::new(newline_prefix_sums(&original));
+        let original = Source::new(original);
+        let byte_len = original.byte_prefix[len] as usize;
+        let newlines = original.newlines.len();
         let piece = Piece {
-            source: BufferSource::Original,
+            source: 0,
             start: 0,
             len,
         };
@@ -95,37 +155,35 @@ impl PieceTable {
         };
 
         Self {
-            original: Arc::new(original),
-            add: Arc::new(Vec::new()),
             root,
-            original_byte_prefix: Arc::new(original_byte_prefix),
-            add_byte_prefix: Arc::new(vec![0]),
-            #[cfg(test)]
-            original_newline_prefix,
-            add_newline_prefix: Arc::new(vec![0]),
+            sealed: Arc::new(vec![Arc::new(original)]),
+            open: Arc::new(Source::new(Vec::new())),
         }
     }
 
-    /// Appends `text` to `add` and extends its byte/newline prefix sums to match, so
-    /// position lookups for pieces in `add` stay O(1)/O(log `piece_len`) instead of an `O(piece_len)` scan.
-    fn push_add(&mut self, text: &[Character]) {
-        let add = Arc::make_mut(&mut self.add);
-        let add_byte_prefix = Arc::make_mut(&mut self.add_byte_prefix);
-        let add_newline_prefix = Arc::make_mut(&mut self.add_newline_prefix);
-        add.reserve(text.len());
-        add_byte_prefix.reserve(text.len());
-        add_newline_prefix.reserve(text.len());
-        let mut bytes = *add_byte_prefix.last().unwrap();
-        let mut newlines = *add_newline_prefix.last().unwrap();
-        for c in text {
-            add.push(*c);
-            let char_bytes = utf8_len(*c);
-            bytes += char_bytes;
-            add_byte_prefix.push(bytes);
-            if *c == Character::Newline {
-                newlines += 1;
-            }
-            add_newline_prefix.push(newlines);
+    fn sources(&self) -> Sources<'_> {
+        Sources {
+            sealed: &self.sealed,
+            open: &self.open,
+        }
+    }
+
+    fn open_fits(&self, added: usize) -> bool {
+        self.open.chars.is_empty() || self.open.chars.len() + added <= ADD_CHUNK_CHARS
+    }
+
+    fn push_add(&mut self, text: &[Character]) -> Piece {
+        if !self.open_fits(text.len()) {
+            let full = std::mem::replace(&mut self.open, Arc::new(Source::new(Vec::new())));
+            Arc::make_mut(&mut self.sealed).push(full);
+        }
+        let open = Arc::make_mut(&mut self.open);
+        let start = open.chars.len();
+        open.push(text);
+        Piece {
+            source: self.sealed.len(),
+            start,
+            len: text.len(),
         }
     }
 
@@ -151,9 +209,38 @@ impl PieceTable {
         out
     }
 
+    #[cfg(any(debug_assertions, test))]
+    pub(super) fn check_newline_invariants(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let sources = self.sources();
+        for index in 0..=self.sealed.len() {
+            let source = sources.get(index);
+            let actual = source
+                .chars
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| **c == Character::Newline)
+                .map(|(i, _)| i);
+            if !actual.eq(source.newlines.iter().copied()) {
+                out.push(format!(
+                    "source {index} newline positions do not match its text"
+                ));
+            }
+            if source.byte_prefix.len() != source.chars.len() + 1 {
+                out.push(format!(
+                    "source {index} byte prefix has {} entries for {} chars",
+                    source.byte_prefix.len(),
+                    source.chars.len()
+                ));
+            }
+        }
+        check_piece_newlines(self.root.as_deref(), sources, &mut out);
+        out
+    }
+
     #[must_use]
     pub(crate) fn chunks(&self) -> PieceTableChunkIterator<'_> {
-        PieceTableChunkIterator::new(self.root.as_deref(), &self.original, &self.add)
+        PieceTableChunkIterator::new(self.root.as_deref(), self.sources())
     }
 
     pub(super) fn insert(&mut self, pos: usize, text: &[Character]) {
@@ -163,10 +250,11 @@ impl PieceTable {
 
         let (newlines, byte_len) = count_stats(text);
 
-        if pos == self.len() {
-            let add_end = self.add.len();
-            if let Some(ref mut root) = self.root {
-                if extend_last_piece(root, add_end, text.len(), newlines, byte_len) {
+        if pos == self.len() && self.open_fits(text.len()) {
+            let open = self.sealed.len();
+            let add_end = self.open.chars.len();
+            if let Some(root) = &mut self.root {
+                if extend_last_piece(root, open, add_end, text.len(), newlines, byte_len) {
                     self.push_add(text);
                     #[cfg(debug_assertions)]
                     assert_tree_metadata(self.root.as_deref());
@@ -175,14 +263,7 @@ impl PieceTable {
             }
         }
 
-        let add_start = self.add.len();
-        self.push_add(text);
-
-        let new_piece = Piece {
-            source: BufferSource::Add,
-            start: add_start,
-            len: text.len(),
-        };
+        let new_piece = self.push_add(text);
 
         let new_node = Arc::new(Node {
             left: None,
@@ -196,13 +277,7 @@ impl PieceTable {
             height: 1,
         });
 
-        self.root = Some(insert_node(
-            self.root.take(),
-            pos,
-            new_node,
-            &self.original,
-            &self.add,
-        ));
+        self.root = Some(insert_node(self.root.take(), pos, new_node, self.sources()));
 
         #[cfg(debug_assertions)]
         assert_tree_metadata(self.root.as_deref());
@@ -219,18 +294,13 @@ impl PieceTable {
             return;
         }
 
-        let add_start = self.add.len();
-        self.push_add(text);
+        let piece = self.push_add(text);
         let (new_nl, new_bytes) = count_stats(text);
 
         let new_node = Arc::new(Node {
             left: None,
             right: None,
-            piece: Piece {
-                source: BufferSource::Add,
-                start: add_start,
-                len: text.len(),
-            },
+            piece,
             len: text.len(),
             byte_len: new_bytes,
             newlines: new_nl,
@@ -239,8 +309,8 @@ impl PieceTable {
             height: 1,
         });
 
-        let (left, right_part) = split(self.root.take(), pos, &self.original, &self.add);
-        let (_, right) = split(right_part, count, &self.original, &self.add);
+        let (left, right_part) = split(self.root.take(), pos, self.sources());
+        let (_, right) = split(right_part, count, self.sources());
         self.root = Some(join_with_root(left, new_node, right));
 
         #[cfg(debug_assertions)]
@@ -256,8 +326,12 @@ impl PieceTable {
 
         if end == self.len() {
             let count = end - start;
-            if let Some(ref mut root) = self.root {
-                if trim_last_piece(root, count, &self.original, &self.add).is_some() {
+            let sources = Sources {
+                sealed: &self.sealed,
+                open: &self.open,
+            };
+            if let Some(root) = &mut self.root {
+                if trim_last_piece(root, count, sources).is_some() {
                     #[cfg(debug_assertions)]
                     assert_tree_metadata(self.root.as_deref());
                     return;
@@ -265,8 +339,8 @@ impl PieceTable {
             }
         }
 
-        let (left, right_part) = split(self.root.take(), start, &self.original, &self.add);
-        let (_, right) = split(right_part, end - start, &self.original, &self.add);
+        let (left, right_part) = split(self.root.take(), start, self.sources());
+        let (_, right) = split(right_part, end - start, self.sources());
 
         self.root = merge(left, right);
 
@@ -284,66 +358,46 @@ impl PieceTable {
     /// Panics if `pos` is not less than the buffer length.
     pub(super) fn char_at(&self, pos: usize) -> Character {
         assert!(pos < self.len(), "Index out of bounds");
-        get_char_recursive(self.root.as_deref(), pos, &self.original, &self.add)
+        get_char_recursive(self.root.as_deref(), pos, self.sources())
     }
 
     #[must_use]
     pub(super) fn bytes_range(&self, range: std::ops::Range<usize>) -> Vec<u8> {
         let mut result = Vec::new();
-        collect_bytes_range(
-            self.root.as_deref(),
-            range,
-            &self.original,
-            &self.add,
-            &mut result,
-        );
+        collect_bytes_range(self.root.as_deref(), range, self.sources(), &mut result);
         result
     }
 
-    #[cfg(test)]
     #[must_use]
-    fn line_start_offset(&self, line_idx: usize) -> usize {
+    pub(super) fn line_start_offset(&self, line_idx: usize) -> usize {
         if line_idx == 0 {
             return 0;
         }
         if line_idx >= self.get_line_count() {
             return self.len();
         }
-        find_nth_newline_end(
-            self.root.as_deref(),
-            line_idx,
-            &self.original_newline_prefix,
-            &self.add_newline_prefix,
-        )
+        find_nth_newline_end(self.root.as_deref(), line_idx, self.sources())
     }
 
-    #[cfg(test)]
     #[must_use]
-    fn line_at_char(&self, pos: usize) -> usize {
+    pub(super) fn line_at_char(&self, pos: usize) -> usize {
         if pos >= self.len() {
-            return self.get_line_count().saturating_sub(1);
+            return self.get_line_count() - 1;
         }
-        get_line_at_pos(
-            self.root.as_deref(),
-            pos,
-            &self.original_newline_prefix,
-            &self.add_newline_prefix,
-        )
+        get_line_at_pos(self.root.as_deref(), pos, self.sources())
     }
 
-    /// Convert character index to byte offset. O(log n) to the target
-    /// piece, then O(1) within it via `original_byte_prefix`/`add_byte_prefix`.
+    #[must_use]
+    pub(crate) fn line_starts(&self, first_line: usize) -> LineStarts<'_> {
+        LineStarts::new(self.root.as_deref(), first_line, self.sources())
+    }
+
     #[must_use]
     pub(super) fn char_to_byte(&self, char_index: usize) -> usize {
         if char_index >= self.len() {
             return self.byte_len();
         }
-        get_byte_offset_recursive(
-            self.root.as_deref(),
-            char_index,
-            &self.original_byte_prefix,
-            &self.add_byte_prefix,
-        )
+        get_byte_offset_recursive(self.root.as_deref(), char_index, self.sources())
     }
 
     /// Convert byte offset to character index (the char containing the byte, or starting at
@@ -353,18 +407,13 @@ impl PieceTable {
         if byte_offset >= self.byte_len() {
             return self.len();
         }
-        get_char_idx_recursive(
-            self.root.as_deref(),
-            byte_offset,
-            &self.original_byte_prefix,
-            &self.add_byte_prefix,
-        )
+        get_char_idx_recursive(self.root.as_deref(), byte_offset, self.sources())
     }
 
     /// Get an O(N) iterator over the characters
     #[must_use]
     pub(crate) fn iter(&self) -> PieceTableIterator<'_> {
-        PieceTableIterator::new(self.root.as_deref(), &self.original, &self.add)
+        PieceTableIterator::new(self.root.as_deref(), self.sources())
     }
 
     /// Collect all logical bytes (UTF-8) from the buffer
@@ -380,13 +429,13 @@ impl PieceTable {
     /// Get an iterator starting at a specific character index
     #[must_use]
     pub(super) fn iter_at(&self, start_pos: usize) -> PieceTableIterator<'_> {
-        PieceTableIterator::new_at(self.root.as_deref(), start_pos, &self.original, &self.add)
+        PieceTableIterator::new_at(self.root.as_deref(), start_pos, self.sources())
     }
 
     /// Get a chunk iterator starting at a specific character index
     #[must_use]
     pub(crate) fn iter_chunks_at(&self, start_pos: usize) -> PieceTableChunkIterator<'_> {
-        PieceTableChunkIterator::new_at(self.root.as_deref(), start_pos, &self.original, &self.add)
+        PieceTableChunkIterator::new_at(self.root.as_deref(), start_pos, self.sources())
     }
 }
 
@@ -411,19 +460,17 @@ pub struct PieceTableIterator<'a> {
     stack_top: usize,
     current_piece: Option<&'a [Character]>,
     current_piece_idx: usize,
-    original: &'a [Character],
-    add: &'a [Character],
+    sources: Sources<'a>,
 }
 
 impl<'a> PieceTableIterator<'a> {
-    fn new(root: Option<&'a Node>, original: &'a [Character], add: &'a [Character]) -> Self {
+    fn new(root: Option<&'a Node>, sources: Sources<'a>) -> Self {
         let mut iter = Self {
             stack: [None; MAX_STACK],
             stack_top: 0,
             current_piece: None,
             current_piece_idx: 0,
-            original,
-            add,
+            sources,
         };
         if let Some(node) = root {
             iter.push_node(node);
@@ -431,19 +478,13 @@ impl<'a> PieceTableIterator<'a> {
         iter
     }
 
-    fn new_at(
-        root: Option<&'a Node>,
-        start_pos: usize,
-        original: &'a [Character],
-        add: &'a [Character],
-    ) -> Self {
+    fn new_at(root: Option<&'a Node>, start_pos: usize, sources: Sources<'a>) -> Self {
         let mut iter = Self {
             stack: [None; MAX_STACK],
             stack_top: 0,
             current_piece: None,
             current_piece_idx: 0,
-            original,
-            add,
+            sources,
         };
 
         let mut current = root;
@@ -459,7 +500,7 @@ impl<'a> PieceTableIterator<'a> {
             } else if remaining < left_len + node.piece.len {
                 // Target is in this node's piece
                 let offset = remaining - left_len;
-                let slice = get_piece_slice(&node.piece, original, add);
+                let slice = sources.slice(&node.piece);
 
                 iter.current_piece = Some(slice);
                 iter.current_piece_idx = offset;
@@ -525,7 +566,7 @@ impl Iterator for PieceTableIterator<'_> {
             }
 
             let node = self.pop_stack()?;
-            let slice = get_piece_slice(&node.piece, self.original, self.add);
+            let slice = self.sources.slice(&node.piece);
             if !slice.is_empty() {
                 self.current_piece = Some(slice);
                 self.current_piece_idx = 0; // Start at 0
@@ -547,29 +588,22 @@ pub struct PieceTableChunkIterator<'a> {
     stack_top: usize,
     current_piece: Option<&'a [Character]>,
     current_piece_idx: usize,
-    original: &'a [Character],
-    add: &'a [Character],
+    sources: Sources<'a>,
 }
 
 impl<'a> PieceTableChunkIterator<'a> {
-    fn new(root: Option<&'a Node>, original: &'a [Character], add: &'a [Character]) -> Self {
-        Self::new_at(root, 0, original, add)
+    fn new(root: Option<&'a Node>, sources: Sources<'a>) -> Self {
+        Self::new_at(root, 0, sources)
     }
 
-    fn new_at(
-        root: Option<&'a Node>,
-        start_pos: usize,
-        original: &'a [Character],
-        add: &'a [Character],
-    ) -> Self {
+    fn new_at(root: Option<&'a Node>, start_pos: usize, sources: Sources<'a>) -> Self {
         // Same logic as PieceTableIterator::new_at, just creates ChunkIterator
         let mut iter = Self {
             stack: [None; MAX_STACK],
             stack_top: 0,
             current_piece: None,
             current_piece_idx: 0,
-            original,
-            add,
+            sources,
         };
 
         let mut current = root;
@@ -583,7 +617,7 @@ impl<'a> PieceTableChunkIterator<'a> {
                 current = node.left.as_deref();
             } else if remaining < left_len + node.piece.len {
                 let offset = remaining - left_len;
-                let slice = get_piece_slice(&node.piece, original, add);
+                let slice = sources.slice(&node.piece);
 
                 iter.current_piece = Some(slice);
                 iter.current_piece_idx = offset;
@@ -643,7 +677,7 @@ impl<'a> Iterator for PieceTableChunkIterator<'a> {
 
             // Fetch next piece from tree
             let node = self.pop_stack()?;
-            let slice = get_piece_slice(&node.piece, self.original, self.add);
+            let slice = self.sources.slice(&node.piece);
             if !slice.is_empty() {
                 self.current_piece = Some(slice);
                 self.current_piece_idx = 0;
@@ -658,10 +692,111 @@ impl<'a> Iterator for PieceTableChunkIterator<'a> {
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct LineStarts<'a> {
+    stack: [Option<&'a Node>; MAX_STACK],
+    stack_top: usize,
+    pending_zero: bool,
+    newlines: std::slice::Iter<'a, usize>,
+    shift: usize,
+    next_piece_start: usize,
+    sources: Sources<'a>,
+}
+
+impl<'a> LineStarts<'a> {
+    fn new(root: Option<&'a Node>, first_line: usize, sources: Sources<'a>) -> Self {
+        let mut iter = Self {
+            stack: [None; MAX_STACK],
+            stack_top: 0,
+            pending_zero: first_line == 0,
+            newlines: [].iter(),
+            shift: 0,
+            next_piece_start: 0,
+            sources,
+        };
+        let mut target = first_line.max(1);
+        let mut base = 0;
+        let mut current = root;
+        while let Some(node) = current {
+            let left_nl = node.left.as_ref().map_or(0, |n| n.newlines);
+            let left_len = node.left.as_ref().map_or(0, |n| n.len);
+            if target <= left_nl {
+                iter.push_stack(node);
+                current = node.left.as_deref();
+                continue;
+            }
+            target -= left_nl;
+            if target <= node.piece_newlines {
+                let piece_start = base + left_len;
+                iter.newlines = piece_newlines(node, sources)[target - 1..].iter();
+                iter.shift = (piece_start + 1).wrapping_sub(node.piece.start);
+                iter.next_piece_start = piece_start + node.piece.len;
+                if let Some(right) = &node.right {
+                    iter.push_node(right);
+                }
+                return iter;
+            }
+            target -= node.piece_newlines;
+            base += left_len + node.piece.len;
+            current = node.right.as_deref();
+        }
+        iter
+    }
+
+    fn push_stack(&mut self, node: &'a Node) {
+        assert!(self.stack_top < MAX_STACK, "LineStarts stack overflow");
+        self.stack[self.stack_top] = Some(node);
+        self.stack_top += 1;
+    }
+
+    fn push_node(&mut self, mut node: &'a Node) {
+        self.push_stack(node);
+        while let Some(left) = &node.left {
+            self.push_stack(left);
+            node = left;
+        }
+    }
+
+    const fn pop_stack(&mut self) -> Option<&'a Node> {
+        if self.stack_top > 0 {
+            self.stack_top -= 1;
+            self.stack[self.stack_top]
+        } else {
+            None
+        }
+    }
+}
+
+impl Iterator for LineStarts<'_> {
+    type Item = usize;
+
+    fn next(&mut self) -> Option<usize> {
+        if self.pending_zero {
+            self.pending_zero = false;
+            return Some(0);
+        }
+        loop {
+            if let Some(&pos) = self.newlines.next() {
+                return Some(pos.wrapping_add(self.shift));
+            }
+            let node = self.pop_stack()?;
+            let piece_start = self.next_piece_start;
+            self.next_piece_start += node.piece.len;
+            if node.piece_newlines > 0 {
+                self.newlines = piece_newlines(node, self.sources).iter();
+                self.shift = (piece_start + 1).wrapping_sub(node.piece.start);
+            }
+            if let Some(right) = &node.right {
+                self.push_node(right);
+            }
+        }
+    }
+}
+
 impl std::fmt::Display for PieceTable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut chars = Vec::with_capacity(self.len());
-        collect_chars(self.root.as_deref(), &self.original, &self.add, &mut chars);
+        collect_chars(self.root.as_deref(), self.sources(), &mut chars);
         for ch in chars {
             ch.render(f)?;
         }
@@ -669,10 +804,9 @@ impl std::fmt::Display for PieceTable {
     }
 }
 
-/// Extend the rightmost piece in-place if it's an Add-buffer piece ending at `add_end`.
-/// Must be called BEFORE new chars are appended to the add buffer; false if a new piece is needed.
 fn extend_last_piece(
     node: &mut Arc<Node>,
+    open: usize,
     add_end: usize,
     added_len: usize,
     added_nl: usize,
@@ -681,7 +815,7 @@ fn extend_last_piece(
     if node.right.is_some() {
         let node_mut = Arc::make_mut(node);
         let right = node_mut.right.as_mut().unwrap();
-        if extend_last_piece(right, add_end, added_len, added_nl, added_bytes) {
+        if extend_last_piece(right, open, add_end, added_len, added_nl, added_bytes) {
             node_mut.len += added_len;
             node_mut.byte_len += added_bytes;
             node_mut.newlines += added_nl;
@@ -691,7 +825,7 @@ fn extend_last_piece(
     }
 
     // This is the rightmost node.
-    if node.piece.source == BufferSource::Add && node.piece.start + node.piece.len == add_end {
+    if node.piece.source == open && node.piece.start + node.piece.len == add_end {
         let node_mut = Arc::make_mut(node);
         node_mut.piece.len += added_len;
         node_mut.piece_newlines += added_nl;
@@ -709,13 +843,12 @@ fn extend_last_piece(
 fn trim_last_piece(
     node: &mut Arc<Node>,
     count: usize,
-    original: &[Character],
-    add: &[Character],
+    sources: Sources<'_>,
 ) -> Option<(usize, usize)> {
     if node.right.is_some() {
         let node_mut = Arc::make_mut(node);
         let right = node_mut.right.as_mut()?;
-        if let Some((removed_nl, removed_bytes)) = trim_last_piece(right, count, original, add) {
+        if let Some((removed_nl, removed_bytes)) = trim_last_piece(right, count, sources) {
             node_mut.len -= count;
             node_mut.byte_len -= removed_bytes;
             node_mut.newlines -= removed_nl;
@@ -725,7 +858,7 @@ fn trim_last_piece(
     }
 
     if node.piece.len > count {
-        let slice = get_piece_slice(&node.piece, original, add);
+        let slice = sources.slice(&node.piece);
         let (removed_nl, removed_bytes) = count_stats(&slice[node.piece.len - count..]);
 
         let node_mut = Arc::make_mut(node);
@@ -821,8 +954,7 @@ fn rotate_right_left(mut node: Arc<Node>) -> Arc<Node> {
 fn split(
     root: Option<Arc<Node>>,
     pos: usize,
-    original: &[Character],
-    add: &[Character],
+    sources: Sources<'_>,
 ) -> (Option<Arc<Node>>, Option<Arc<Node>>) {
     let Some(mut node) = root else {
         return (None, None);
@@ -832,19 +964,14 @@ fn split(
     if pos < left_len {
         // Split in left child
         let taken_left = Arc::make_mut(&mut node).left.take();
-        let (l, r) = split(taken_left, pos, original, add);
+        let (l, r) = split(taken_left, pos, sources);
         Arc::make_mut(&mut node).left = r;
         update(&mut node);
         (l, Some(node))
     } else if pos > left_len + node.piece.len {
         // Split in right child
         let taken_right = Arc::make_mut(&mut node).right.take();
-        let (l, r) = split(
-            taken_right,
-            pos - (left_len + node.piece.len),
-            original,
-            add,
-        );
+        let (l, r) = split(taken_right, pos - (left_len + node.piece.len), sources);
         Arc::make_mut(&mut node).right = l;
         update(&mut node);
         (Some(node), r)
@@ -870,7 +997,7 @@ fn split(
         } else {
             // Actual split of the piece. `split_piece_stats` derives both halves'
             // stats from cached totals (smaller-half scan) instead of an O(piece_len) rescan.
-            let slice = get_piece_slice(&node.piece, original, add);
+            let slice = sources.slice(&node.piece);
             let ((nl1, bytes1), (nl2, bytes2)) =
                 split_piece_stats(slice, offset, node.piece_newlines, node.piece_byte_len);
 
@@ -974,10 +1101,9 @@ fn insert_node(
     root: Option<Arc<Node>>,
     pos: usize,
     new_node: Arc<Node>,
-    original: &[Character],
-    add: &[Character],
+    sources: Sources<'_>,
 ) -> Arc<Node> {
-    let (left, right) = split(root, pos, original, add);
+    let (left, right) = split(root, pos, sources);
     join_with_root(left, new_node, right)
 }
 
@@ -995,46 +1121,10 @@ fn count_stats(chars: &[Character]) -> (usize, usize) {
     (newlines, byte_len)
 }
 
-/// Returns cumulative UTF-8 byte-length prefix sums.
-fn count_stats_with_prefixes(chars: &[Character]) -> (usize, usize, Vec<u32>) {
-    let mut newlines: u32 = 0;
-    let mut byte_len: u32 = 0;
-    let mut byte_prefix = Vec::with_capacity(chars.len() + 1);
-    byte_prefix.push(0);
-    for c in chars {
-        let char_bytes = utf8_len(*c);
-        byte_len += char_bytes;
-        byte_prefix.push(byte_len);
-        if *c == Character::Newline {
-            newlines += 1;
-        }
-    }
-    (newlines as usize, byte_len as usize, byte_prefix)
-}
-
-#[cfg(test)]
-fn newline_prefix_sums(chars: &[Character]) -> Vec<u32> {
-    let mut newlines: u32 = 0;
-    let mut newline_prefix = Vec::with_capacity(chars.len() + 1);
-    newline_prefix.push(0);
-    for c in chars {
-        if *c == Character::Newline {
-            newlines += 1;
-        }
-        newline_prefix.push(newlines);
-    }
-    newline_prefix
-}
-
-fn get_piece_slice<'a>(
-    piece: &Piece,
-    original: &'a [Character],
-    add: &'a [Character],
-) -> &'a [Character] {
-    match piece.source {
-        BufferSource::Original => &original[piece.start..piece.start + piece.len],
-        BufferSource::Add => &add[piece.start..piece.start + piece.len],
-    }
+fn piece_newlines<'a>(node: &Node, sources: Sources<'a>) -> &'a [usize] {
+    let newlines = &sources.get(node.piece.source).newlines;
+    let first = newlines.partition_point(|&p| p < node.piece.start);
+    &newlines[first..first + node.piece_newlines]
 }
 
 fn update_node_metadata(node: &mut Arc<Node>, piece_nl: usize, piece_bytes: usize) {
@@ -1072,25 +1162,15 @@ fn split_piece_stats(
     }
 }
 
-fn collect_chars(
-    node: Option<&Node>,
-    original: &[Character],
-    add: &[Character],
-    out: &mut Vec<Character>,
-) {
+fn collect_chars(node: Option<&Node>, sources: Sources<'_>, out: &mut Vec<Character>) {
     if let Some(n) = node {
-        collect_chars(n.left.as_deref(), original, add, out);
-        out.extend_from_slice(get_piece_slice(&n.piece, original, add));
-        collect_chars(n.right.as_deref(), original, add, out);
+        collect_chars(n.left.as_deref(), sources, out);
+        out.extend_from_slice(sources.slice(&n.piece));
+        collect_chars(n.right.as_deref(), sources, out);
     }
 }
 
-fn get_char_recursive(
-    node: Option<&Node>,
-    pos: usize,
-    original: &[Character],
-    add: &[Character],
-) -> Character {
+fn get_char_recursive(node: Option<&Node>, pos: usize, sources: Sources<'_>) -> Character {
     let Some(node) = node else {
         debug_assert!(false, "rope traversal reached None unexpectedly");
         return Character::from('\0');
@@ -1098,17 +1178,16 @@ fn get_char_recursive(
     let left_len = node.left.as_ref().map_or(0, |n| n.len);
 
     if pos < left_len {
-        get_char_recursive(node.left.as_deref(), pos, original, add)
+        get_char_recursive(node.left.as_deref(), pos, sources)
     } else if pos < left_len + node.piece.len {
         let offset = pos - left_len;
-        let slice = get_piece_slice(&node.piece, original, add);
+        let slice = sources.slice(&node.piece);
         slice[offset]
     } else {
         get_char_recursive(
             node.right.as_deref(),
             pos - left_len - node.piece.len,
-            original,
-            add,
+            sources,
         )
     }
 }
@@ -1116,8 +1195,7 @@ fn get_char_recursive(
 fn collect_bytes_range(
     node: Option<&Node>,
     range: std::ops::Range<usize>,
-    original: &[Character],
-    add: &[Character],
+    sources: Sources<'_>,
     out: &mut Vec<u8>,
 ) {
     if let Some(n) = node {
@@ -1129,7 +1207,7 @@ fn collect_bytes_range(
         if range.start < left_len {
             let l_start = range.start;
             let l_end = std::cmp::min(range.end, left_len);
-            collect_bytes_range(n.left.as_deref(), l_start..l_end, original, add, out);
+            collect_bytes_range(n.left.as_deref(), l_start..l_end, sources, out);
         }
 
         // Check intersection with current piece
@@ -1137,7 +1215,7 @@ fn collect_bytes_range(
             let p_start = std::cmp::max(range.start, left_len) - left_len;
             let p_end = std::cmp::min(range.end, current_len) - left_len;
 
-            let slice = get_piece_slice(&n.piece, original, add);
+            let slice = sources.slice(&n.piece);
             for ch in &slice[p_start..p_end] {
                 ch.encode_utf8(out);
             }
@@ -1147,110 +1225,58 @@ fn collect_bytes_range(
         if range.end > current_len {
             let r_start = std::cmp::max(range.start, current_len) - current_len;
             let r_end = range.end - current_len;
-            collect_bytes_range(n.right.as_deref(), r_start..r_end, original, add, out);
+            collect_bytes_range(n.right.as_deref(), r_start..r_end, sources, out);
         }
     }
 }
 
-#[cfg(test)]
-fn find_nth_newline_end(
-    node: Option<&Node>,
-    target: usize,
-    original_prefix: &[u32],
-    add_prefix: &[u32],
-) -> usize {
-    let Some(node) = node else {
-        debug_assert!(false, "rope traversal reached None unexpectedly");
-        return 0;
-    };
-    let left_nl = node.left.as_ref().map_or(0, |n| n.newlines);
-
-    if target <= left_nl {
-        find_nth_newline_end(node.left.as_deref(), target, original_prefix, add_prefix)
-    } else {
-        let current_nl = left_nl + node.piece_newlines;
-
-        if target <= current_nl {
-            // In this piece: binary search the piece's newline-count prefix
-            // sum instead of an O(piece_len) scan.
-            // Piece-local offsets fit in u32; the prefix sums are u32.
-            let needed_in_piece = u32::try_from(target - left_nl).unwrap_or(u32::MAX);
-            let prefix = match node.piece.source {
-                BufferSource::Original => original_prefix,
-                BufferSource::Add => add_prefix,
-            };
-            let base = prefix[node.piece.start];
-            let target_absolute = base + needed_in_piece;
-            let hi = node.piece.start + node.piece.len;
-            // Smallest index m in [0, piece.len] with prefix[start+m] >= target_absolute;
-            // char at local index m-1 is the needed_in_piece-th newline.
-            let m = prefix[node.piece.start..=hi].partition_point(|&p| p < target_absolute);
-            let left_len = node.left.as_ref().map_or(0, |n| n.len);
-            left_len + m
-        } else {
-            // In right child
-            let left_len = node.left.as_ref().map_or(0, |n| n.len);
-            left_len
-                + node.piece.len
-                + find_nth_newline_end(
-                    node.right.as_deref(),
-                    target - current_nl,
-                    original_prefix,
-                    add_prefix,
-                )
-        }
-    }
-}
-
-#[cfg(test)]
-/// O(log n) to the target piece, then O(1) within it via
-/// `original_newline_prefix`/`add_newline_prefix`.
-fn get_line_at_pos(
-    node: Option<&Node>,
-    pos: usize,
-    original_prefix: &[u32],
-    add_prefix: &[u32],
-) -> usize {
-    let Some(node) = node else {
-        debug_assert!(false, "rope traversal reached None unexpectedly");
-        return 0;
-    };
-    let left_len = node.left.as_ref().map_or(0, |n| n.len);
-
-    if pos < left_len {
-        get_line_at_pos(node.left.as_deref(), pos, original_prefix, add_prefix)
-    } else {
+fn find_nth_newline_end(root: Option<&Node>, mut target: usize, sources: Sources<'_>) -> usize {
+    let mut base = 0;
+    let mut current = root;
+    while let Some(node) = current {
         let left_nl = node.left.as_ref().map_or(0, |n| n.newlines);
-
-        if pos < left_len + node.piece.len {
-            // In this piece: O(1) via the piece's newline-count prefix sum.
-            let offset = pos - left_len;
-            let prefix = match node.piece.source {
-                BufferSource::Original => original_prefix,
-                BufferSource::Add => add_prefix,
-            };
-            let piece_nl_before = prefix[node.piece.start + offset] - prefix[node.piece.start];
-            left_nl + piece_nl_before as usize
-        } else {
-            // In right child
-            left_nl
-                + node.piece_newlines
-                + get_line_at_pos(
-                    node.right.as_deref(),
-                    pos - left_len - node.piece.len,
-                    original_prefix,
-                    add_prefix,
-                )
+        let left_len = node.left.as_ref().map_or(0, |n| n.len);
+        if target <= left_nl {
+            current = node.left.as_deref();
+            continue;
         }
+        target -= left_nl;
+        if target <= node.piece_newlines {
+            let pos = piece_newlines(node, sources)[target - 1];
+            return base + left_len + pos - node.piece.start + 1;
+        }
+        target -= node.piece_newlines;
+        base += left_len + node.piece.len;
+        current = node.right.as_deref();
     }
+    debug_assert!(false, "rope traversal reached None unexpectedly");
+    base
 }
 
-fn get_byte_offset_recursive(
-    node: Option<&Node>,
-    char_pos: usize,
-    original_prefix: &[u32],
-    add_prefix: &[u32],
-) -> usize {
+fn get_line_at_pos(root: Option<&Node>, mut pos: usize, sources: Sources<'_>) -> usize {
+    let mut line = 0;
+    let mut current = root;
+    while let Some(node) = current {
+        let left_len = node.left.as_ref().map_or(0, |n| n.len);
+        if pos < left_len {
+            current = node.left.as_deref();
+            continue;
+        }
+        line += node.left.as_ref().map_or(0, |n| n.newlines);
+        pos -= left_len;
+        if pos < node.piece.len {
+            let end = node.piece.start + pos;
+            return line + piece_newlines(node, sources).partition_point(|&p| p < end);
+        }
+        line += node.piece_newlines;
+        pos -= node.piece.len;
+        current = node.right.as_deref();
+    }
+    debug_assert!(false, "rope traversal reached None unexpectedly");
+    line
+}
+
+fn get_byte_offset_recursive(node: Option<&Node>, char_pos: usize, sources: Sources<'_>) -> usize {
     let Some(node) = node else {
         debug_assert!(false, "rope traversal reached None unexpectedly");
         return 0;
@@ -1259,14 +1285,10 @@ fn get_byte_offset_recursive(
     let left_byte_len = node.left.as_ref().map_or(0, |n| n.byte_len);
 
     if char_pos < left_len {
-        get_byte_offset_recursive(node.left.as_deref(), char_pos, original_prefix, add_prefix)
+        get_byte_offset_recursive(node.left.as_deref(), char_pos, sources)
     } else if char_pos < left_len + node.piece.len {
-        // In this piece: O(1) via the piece's cached byte-length prefix sum.
         let offset = char_pos - left_len;
-        let prefix = match node.piece.source {
-            BufferSource::Original => original_prefix,
-            BufferSource::Add => add_prefix,
-        };
+        let prefix = &sources.get(node.piece.source).byte_prefix;
         let piece_bytes = (prefix[node.piece.start + offset] - prefix[node.piece.start]) as usize;
         left_byte_len + piece_bytes
     } else {
@@ -1276,18 +1298,12 @@ fn get_byte_offset_recursive(
             + get_byte_offset_recursive(
                 node.right.as_deref(),
                 char_pos - left_len - node.piece.len,
-                original_prefix,
-                add_prefix,
+                sources,
             )
     }
 }
 
-fn get_char_idx_recursive(
-    node: Option<&Node>,
-    byte_pos: usize,
-    original_prefix: &[u32],
-    add_prefix: &[u32],
-) -> usize {
+fn get_char_idx_recursive(node: Option<&Node>, byte_pos: usize, sources: Sources<'_>) -> usize {
     let Some(node) = node else {
         debug_assert!(false, "rope traversal reached None unexpectedly");
         return 0;
@@ -1296,16 +1312,10 @@ fn get_char_idx_recursive(
     let left_len = node.left.as_ref().map_or(0, |n| n.len);
 
     if byte_pos < left_byte_len {
-        get_char_idx_recursive(node.left.as_deref(), byte_pos, original_prefix, add_prefix)
+        get_char_idx_recursive(node.left.as_deref(), byte_pos, sources)
     } else if byte_pos < left_byte_len + node.piece_byte_len {
-        // In this piece: binary search the piece's byte-length prefix sum
-        // instead of an O(piece_len) scan.
-        // Piece-local offsets fit in u32; the prefix sums are u32.
         let target_in_piece = u32::try_from(byte_pos - left_byte_len).unwrap_or(u32::MAX);
-        let prefix = match node.piece.source {
-            BufferSource::Original => original_prefix,
-            BufferSource::Add => add_prefix,
-        };
+        let prefix = &sources.get(node.piece.source).byte_prefix;
         let base = prefix[node.piece.start];
         let target_absolute = base + target_in_piece;
         let hi = node.piece.start + node.piece.len;
@@ -1319,8 +1329,7 @@ fn get_char_idx_recursive(
             + get_char_idx_recursive(
                 node.right.as_deref(),
                 byte_pos - left_byte_len - node.piece_byte_len,
-                original_prefix,
-                add_prefix,
+                sources,
             )
     }
 }
@@ -1356,6 +1365,25 @@ fn check_tree_metadata(node: Option<&Node>, out: &mut Vec<String>) {
 
         check_tree_metadata(n.left.as_deref(), out);
         check_tree_metadata(n.right.as_deref(), out);
+    }
+}
+
+#[cfg(any(debug_assertions, test))]
+fn check_piece_newlines(node: Option<&Node>, sources: Sources<'_>, out: &mut Vec<String>) {
+    if let Some(n) = node {
+        let newlines = &sources.get(n.piece.source).newlines;
+        let first = newlines.partition_point(|&p| p < n.piece.start);
+        let end = newlines.partition_point(|&p| p < n.piece.start + n.piece.len);
+        if end - first != n.piece_newlines {
+            out.push(format!(
+                "piece {:?} lists {} newline positions but piece_newlines={}",
+                n.piece,
+                end - first,
+                n.piece_newlines
+            ));
+        }
+        check_piece_newlines(n.left.as_deref(), sources, out);
+        check_piece_newlines(n.right.as_deref(), sources, out);
     }
 }
 

@@ -26,7 +26,6 @@ pub(crate) const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
 pub(crate) struct DecodedFile {
     pub(crate) chars: Vec<crate::character::Character>,
     pub(crate) line_ending: LineEnding,
-    pub(crate) starts: Vec<usize>,
     pub(crate) has_bom: bool,
 }
 
@@ -60,18 +59,17 @@ pub(crate) fn decode_file_bytes(bytes: &[u8]) -> DecodedFile {
     };
     let line_ending = detect_line_ending(remaining);
     let mut chars = Vec::with_capacity(bytes.len());
-    let mut starts = vec![0usize];
     while !remaining.is_empty() {
         match std::str::from_utf8(remaining) {
             Ok(s) => {
-                push_decoded(s, &mut chars, &mut starts, line_ending);
+                push_decoded(s, &mut chars, line_ending);
                 break;
             }
             Err(e) => {
                 let valid_up_to = e.valid_up_to();
                 // SAFETY: `valid_up_to` is the length of the prefix `from_utf8` validated.
                 let valid = unsafe { std::str::from_utf8_unchecked(&remaining[..valid_up_to]) };
-                push_decoded(valid, &mut chars, &mut starts, line_ending);
+                push_decoded(valid, &mut chars, line_ending);
                 let error_len = e.error_len().unwrap_or(1);
                 for &b in &remaining[valid_up_to..valid_up_to + error_len] {
                     chars.push(Character::Byte(b));
@@ -83,23 +81,16 @@ pub(crate) fn decode_file_bytes(bytes: &[u8]) -> DecodedFile {
     DecodedFile {
         chars,
         line_ending,
-        starts,
         has_bom,
     }
 }
 
-fn push_decoded(
-    s: &str,
-    out: &mut Vec<crate::character::Character>,
-    starts: &mut Vec<usize>,
-    line_ending: LineEnding,
-) {
+fn push_decoded(s: &str, out: &mut Vec<crate::character::Character>, line_ending: LineEnding) {
     use crate::character::Character;
     let mut it = s.chars().peekable();
     while let Some(c) = it.next() {
         if c == '\n' {
             out.push(Character::Newline);
-            starts.push(out.len());
             continue;
         }
 
@@ -217,8 +208,7 @@ impl Document {
         let decoded = decode_file_bytes(&bytes);
         drop(bytes);
         let table = crate::buffer::rope::PieceTable::new(decoded.chars);
-        let line_index =
-            crate::buffer::line_index::LineIndex::from_table_with_starts(table, decoded.starts);
+        let line_index = crate::buffer::line_index::LineIndex::from_table(table);
 
         let mut buffer = TextBuffer::new(4096).map_err(io::Error::other)?;
         buffer.line_index = line_index;

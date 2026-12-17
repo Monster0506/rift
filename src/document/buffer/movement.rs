@@ -380,20 +380,16 @@ pub(crate) fn move_paragraph_forward(buffer: &mut TextBuffer) -> bool {
     let last_line = buffer.last_real_line();
     let start_pos = buffer.cursor();
 
-    let mut target_line = current_line + 1;
-    while target_line <= last_line {
-        let start = buffer.line_index.get_start(target_line).unwrap_or(0);
-        let end = buffer
-            .line_index
-            .get_end(target_line, buffer.len())
-            .unwrap_or(buffer.len());
-
-        // Check if this is an empty line (paragraph boundary)
-        if end <= start {
-            let _ = buffer.set_cursor(start);
-            return true;
-        }
-        target_line += 1;
+    let len = buffer.len();
+    let mut starts = buffer.line_index.line_starts(current_line + 1).peekable();
+    let blank_line_start = (current_line + 1..=last_line).find_map(|_| {
+        let start = starts.next()?;
+        let end = starts.peek().map_or(len, |next| next - 1);
+        (end <= start).then_some(start)
+    });
+    if let Some(start) = blank_line_start {
+        let _ = buffer.set_cursor(start);
+        return true;
     }
 
     let end = buffer

@@ -19,16 +19,8 @@ impl<'a, B: BufferView + ?Sized> BufferHaystackContext<'a, B> {
         line_byte_starts.push(0);
         line_char_starts.push(0);
 
-        for i in 0..line_count {
-            let next_line_start_char = if i + 1 < line_count {
-                buffer.line_start(i + 1)
-            } else {
-                buffer.len()
-            };
-
-            let next_line_start_byte = buffer.char_to_byte(next_line_start_char);
-
-            line_byte_starts.push(next_line_start_byte);
+        for next_line_start_char in buffer.line_starts(1).chain(std::iter::once(buffer.len())) {
+            line_byte_starts.push(buffer.char_to_byte(next_line_start_char));
             line_char_starts.push(next_line_start_char);
         }
 
