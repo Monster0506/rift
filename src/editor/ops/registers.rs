@@ -5,6 +5,28 @@ use crate::term::TerminalBackend;
 use crate::wrap::RangeKind;
 
 impl<T: TerminalBackend> Editor<T> {
+    pub(in crate::editor) fn load_named_registers(&mut self, dir: std::path::PathBuf) {
+        self.registers.named = crate::register::NamedRegisters::load(dir, |message| {
+            self.notify(crate::notification::NotificationType::Warning, message);
+        });
+        self.registers.revision += 1;
+    }
+
+    pub(in crate::editor) fn set_named_register(
+        &mut self,
+        slot: u8,
+        clip: Option<crate::clipboard::Clip>,
+    ) {
+        if let Err(err) = self.registers.named.set(slot, clip) {
+            let name = crate::register::Register::Named(slot).name();
+            self.notify(
+                crate::notification::NotificationType::Warning,
+                format!("Could not save register {name}: {err}"),
+            );
+        }
+        self.registers.revision += 1;
+    }
+
     pub(in crate::editor) fn text_registers(&self) -> impl Iterator<Item = (char, &str)> {
         [
             ('.', Some(self.registers.last_inserted.as_str())),

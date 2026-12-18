@@ -377,8 +377,7 @@ impl<T: TerminalBackend> Editor<T> {
         if let (super::operators::ClipDestination::Named(slot), Some(clip)) =
             (destination, clips.last())
         {
-            self.registers.named.set(slot, clip.clone());
-            self.registers.revision += 1;
+            self.set_named_register(slot, Some(clip.clone()));
         }
         for clip in clips {
             self.yank(clip);

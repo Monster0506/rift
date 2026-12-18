@@ -46,7 +46,9 @@ fn reg_reads_named_numbered_and_unnamed_registers() {
 
 #[test]
 fn reg_set_writes_a_named_register_the_editor_can_put() {
+    let dir = tempfile::tempdir().unwrap();
     let mut editor = lua_editor("x\n");
+    editor.load_named_registers(dir.path().to_owned());
     lua_ok(
         &editor,
         "rift.reg.set('q', 'from lua\\r\\n')
@@ -65,9 +67,18 @@ fn reg_set_writes_a_named_register_the_editor_can_put() {
     editor.update_lua_state();
     lua_ok(&editor, "assert(rift.reg.get('q').text == 'from lua\\n')");
 
-    lua_ok(&editor, "rift.reg.set('q', '')");
-    editor.apply_plugin_mutations();
-    assert!(editor.registers.named.get(b'q' - b'a').is_none());
+    let mut restarted = lua_editor("y\n");
+    restarted.load_named_registers(dir.path().to_owned());
+    restarted.update_lua_state();
+    lua_ok(
+        &restarted,
+        "assert(rift.reg.get('q').text == 'from lua\\n') rift.reg.set('q', '')",
+    );
+    restarted.apply_plugin_mutations();
+    let mut cleared = lua_editor("z\n");
+    cleared.load_named_registers(dir.path().to_owned());
+    cleared.update_lua_state();
+    lua_ok(&cleared, "assert(rift.reg.get('q') == nil)");
 }
 
 #[test]

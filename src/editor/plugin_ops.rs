@@ -836,18 +836,14 @@ impl<T: TerminalBackend> Editor<T> {
                 self.yank(crate::clipboard::Clip::new(chars, kind));
             }
             PluginMutation::SetRegister { slot, text, kind } => {
-                if text.is_empty() {
-                    self.registers.named.clear(slot);
-                } else {
+                let clip = (!text.is_empty()).then(|| {
                     let chars = text
                         .chars()
                         .map(crate::character::Character::from)
                         .collect();
-                    self.registers
-                        .named
-                        .set(slot, crate::clipboard::Clip::new(chars, kind));
-                }
-                self.registers.revision += 1;
+                    crate::clipboard::Clip::new(chars, kind)
+                });
+                self.set_named_register(slot, clip);
             }
             PluginMutation::SetSystemClipboard(text) => {
                 if !crate::clipboard::write_system_clipboard_text(&text) {

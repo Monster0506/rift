@@ -1,0 +1,86 @@
+use super::{NamedRegisters, Register};
+use crate::clipboard::Clip;
+use bincode::Options;
+use std::fs;
+use std::io::{self, BufWriter, Write};
+use std::path::{Path, PathBuf};
+
+fn read_clip(path: &Path) -> io::Result<Clip> {
+    let bytes = fs::read(path)?;
+    let (kind, text) = bincode::DefaultOptions::new()
+        .deserialize(&bytes)
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+    Ok(Clip::new(text, kind))
+}
+
+fn save_clip(dir: &Path, name: char, clip: Option<&Clip>) -> io::Result<()> {
+    let path = dir.join(format!("{name}.v1"));
+    let Some(clip) = clip else {
+        return match fs::remove_file(path) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        };
+    };
+    fs::create_dir_all(dir)?;
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    {
+        let mut writer = BufWriter::new(&mut file);
+        bincode::DefaultOptions::new()
+            .serialize_into(&mut writer, &(clip.kind(), clip.text()))
+            .map_err(io::Error::other)?;
+        writer.flush()?;
+    }
+    file.persist(path).map_err(|err| err.error)?;
+    Ok(())
+}
+
+impl NamedRegisters {
+    pub(crate) fn load(dir: PathBuf, mut warn: impl FnMut(String)) -> Self {
+        let mut slots = Default::default();
+        Self::read_slots(&dir, &mut slots, &mut warn);
+        Self {
+            slots,
+            directory: Some(dir),
+        }
+    }
+
+    fn read_slots(dir: &Path, slots: &mut [Option<Clip>; 26], warn: &mut impl FnMut(String)) {
+        let files = match fs::read_dir(dir) {
+            Ok(files) => files,
+            Err(err) => {
+                if err.kind() != io::ErrorKind::NotFound {
+                    warn(format!("Could not read {}: {err}", dir.display()));
+                }
+                return;
+            }
+        };
+        for file in files {
+            let file = match file {
+                Ok(file) => file,
+                Err(err) => {
+                    warn(format!("Could not read {}: {err}", dir.display()));
+                    continue;
+                }
+            };
+            let filename = file.file_name();
+            let [name @ b'a'..=b'z', b'.', b'v', b'1'] = filename.as_encoded_bytes() else {
+                continue;
+            };
+            match read_clip(&file.path()) {
+                Ok(clip) => slots[usize::from(*name - b'a')] = Some(clip),
+                Err(err) => warn(format!(
+                    "Could not read register {}: {err}",
+                    char::from(*name)
+                )),
+            }
+        }
+    }
+
+    pub(crate) fn set(&mut self, slot: u8, clip: Option<Clip>) -> io::Result<()> {
+        self.slots[usize::from(slot)] = clip;
+        if let Some(dir) = &self.directory {
+            save_clip(dir, Register::Named(slot).name(), self.get(slot))?;
+        }
+        Ok(())
+    }
+}

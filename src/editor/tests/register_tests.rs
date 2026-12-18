@@ -56,6 +56,41 @@ fn ring_top(editor: &Editor<ReplayBackend<std::io::Sink>>) -> Option<String> {
 }
 
 #[test]
+fn named_registers_survive_restart_without_persisting_the_ring() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = |text| {
+        let mut editor = new_editor(text);
+        editor.load_named_registers(dir.path().join("registers"));
+        editor
+    };
+    let mut first = open("one\ntwo\n");
+    let mut second = open("three\n");
+    press(&mut first, "\"ayyj\"ayy");
+    press(&mut second, "\"zyiw");
+    let mut restored = open("x\n");
+    assert!(ring_top(&restored).is_none());
+    press(&mut restored, "\"ap\"zP");
+    assert_eq!(
+        restored.active_document().buffer().to_string(),
+        "x\nthreetwo\n"
+    );
+}
+
+#[test]
+fn a_failed_save_keeps_the_named_yank_in_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut editor = new_editor("abc");
+    let path = dir.path().join("registers");
+    editor.load_named_registers(path.clone());
+    std::fs::write(path, "not a directory").unwrap();
+    press(&mut editor, "\"ayiw\"aP");
+    assert_eq!(editor.active_document().buffer().to_string(), "abcabc");
+    assert!(notifications(&editor)
+        .iter()
+        .any(|msg| msg.contains("Could not save register a")));
+}
+
+#[test]
 fn a_named_yank_fills_the_register_and_the_ring() {
     use crate::wrap::RangeKind::{Charwise, Linewise};
 

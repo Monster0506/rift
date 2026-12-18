@@ -7,7 +7,7 @@ pub(crate) const C1_CONTROL_MIN: u8 = 0x80;
 /// Bit toggled to map a control byte to its caret letter (0x01 -> 'A', 0x7F -> '?').
 const CARET_FLIP: u8 = 0x40;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Character {
     /// A Unicode scalar value
     Unicode(char),

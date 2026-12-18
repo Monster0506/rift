@@ -776,7 +776,7 @@ pub(crate) enum OperatorContext {
     Operator,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum RangeKind {
     Charwise,
     Linewise,

@@ -173,6 +173,8 @@ impl<T: TerminalBackend> Editor<T> {
         let doc_id = startup_doc.id;
         crate::keymap::defaults::register_defaults(&mut self.keymap);
         self.insert_buffer(startup_doc, crate::document::manager::Placement::Background);
+        #[cfg(not(test))]
+        self.load_named_registers(crate::paths::rift_dir().join("registers"));
         #[cfg(feature = "plugins")]
         self.load_plugins();
         if restore_undo {
