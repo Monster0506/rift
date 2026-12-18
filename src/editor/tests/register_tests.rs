@@ -33,6 +33,112 @@ fn notifications(editor: &Editor<ReplayBackend<std::io::Sink>>) -> Vec<String> {
         .collect()
 }
 
+fn clip_text(clip: &crate::clipboard::Clip) -> (String, crate::wrap::RangeKind) {
+    (
+        clip.text().iter().map(ToString::to_string).collect(),
+        clip.kind(),
+    )
+}
+
+fn named(
+    editor: &Editor<ReplayBackend<std::io::Sink>>,
+    name: char,
+) -> Option<(String, crate::wrap::RangeKind)> {
+    let slot = u8::try_from(name).unwrap() - b'a';
+    editor.named_registers.get(slot).map(clip_text)
+}
+
+fn ring_top(editor: &Editor<ReplayBackend<std::io::Sink>>) -> Option<String> {
+    editor
+        .clipboard_ring
+        .most_recent()
+        .map(|clip| clip_text(clip).0)
+}
+
+#[test]
+fn a_named_yank_fills_the_register_and_the_ring() {
+    use crate::wrap::RangeKind::{Charwise, Linewise};
+
+    for (text, keys, want) in [
+        ("one\ntwo\n", "\"ayy", ("one\n", Linewise)),
+        ("one\ntwo\n", "\"a2yy", ("one\ntwo\n", Linewise)),
+        ("one two", "\"adw", ("one ", Charwise)),
+        ("one two", "\"ax", ("o", Charwise)),
+        ("one two", "\"aD", ("one two", Charwise)),
+        ("one two", "\"acwX<Esc>", ("one", Charwise)),
+        ("one two", "vl\"ay", ("on", Charwise)),
+        ("one two", "vl\"acX<Esc>", ("on", Charwise)),
+    ] {
+        let mut editor = editor(text);
+        press(&mut editor, keys);
+        assert_eq!(
+            named(&editor, 'a'),
+            Some((want.0.to_string(), want.1)),
+            "{keys}"
+        );
+        assert_eq!(ring_top(&editor).as_deref(), Some(want.0), "{keys}");
+    }
+}
+
+#[test]
+fn the_register_applies_to_one_command_only() {
+    let mut editor = editor("one two");
+    press(&mut editor, "\"axx");
+    assert_eq!(named(&editor, 'a').unwrap().0, "o");
+    assert_eq!(ring_top(&editor).as_deref(), Some("n"));
+}
+
+#[test]
+fn the_black_hole_register_leaves_the_ring_and_ghosts_alone() {
+    let mut editor = editor("one\ntwo\n");
+    editor
+        .set_option(
+            "ghostcut",
+            Some("true"),
+            crate::command_line::settings::resolver::OptionScope::Global,
+        )
+        .unwrap();
+    press(&mut editor, "yy\"_dd");
+    assert_eq!(editor.active_document().buffer().to_string(), "two\n");
+    assert_eq!(ring_top(&editor).as_deref(), Some("one\n"));
+    assert_eq!(editor.clipboard_ring.len(), 1);
+    assert_eq!(editor.active_document().ghost_count(), 0);
+}
+
+#[test]
+fn unnamed_and_zero_registers_yank_like_no_register() {
+    for keys in ["\"\"yy", "\"0yy"] {
+        let mut editor = editor("one\n");
+        press(&mut editor, keys);
+        assert_eq!(ring_top(&editor).as_deref(), Some("one\n"), "{keys}");
+        assert!((0..26).all(|slot| editor.named_registers.get(slot).is_none()));
+    }
+}
+
+#[test]
+fn writing_to_a_read_only_register_is_refused_without_editing() {
+    for (keys, name) in [
+        ("\"3dd", '3'),
+        ("\".x", '.'),
+        ("\":yy", ':'),
+        ("\"/dw", '/'),
+    ] {
+        let mut editor = editor("one\ntwo\n");
+        press(&mut editor, keys);
+        assert_eq!(
+            editor.active_document().buffer().to_string(),
+            "one\ntwo\n",
+            "{keys}"
+        );
+        assert!(editor.clipboard_ring.most_recent().is_none(), "{keys}");
+        assert!(
+            notifications(&editor).contains(&format!("Register {name} is read-only")),
+            "{keys}: {:?}",
+            notifications(&editor)
+        );
+    }
+}
+
 #[test]
 fn counts_before_and_after_a_register_multiply() {
     assert_eq!(text_after("abcdefghij", "2\"a3x"), "ghij");

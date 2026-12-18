@@ -129,6 +129,7 @@ impl<T: TerminalBackend> Editor<T> {
             #[cfg(feature = "plugins")]
             plugin_floats: crate::floating_window::plugin_float::FloatStack::default(),
             clipboard_ring: crate::clipboard::ClipboardRing::new(),
+            named_registers: crate::register::NamedRegisters::default(),
             system_clipboard_cache: crate::clipboard::SystemClipboardCache::new(),
             clipboard_panel_register: None,
             explorer_register: None,

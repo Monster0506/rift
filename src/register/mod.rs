@@ -36,5 +36,27 @@ impl Register {
     }
 }
 
+pub(crate) struct NamedRegisters {
+    slots: [Option<crate::clipboard::Clip>; 26],
+}
+
+impl Default for NamedRegisters {
+    fn default() -> Self {
+        Self {
+            slots: std::array::from_fn(|_| None),
+        }
+    }
+}
+
+impl NamedRegisters {
+    pub(crate) fn get(&self, slot: u8) -> Option<&crate::clipboard::Clip> {
+        self.slots[usize::from(slot)].as_ref()
+    }
+
+    pub(crate) fn set(&mut self, slot: u8, clip: crate::clipboard::Clip) {
+        self.slots[usize::from(slot)] = Some(clip);
+    }
+}
+
 #[cfg(test)]
 mod tests;

@@ -338,6 +338,9 @@ impl<T: TerminalBackend> Editor<T> {
         {
             return false;
         }
+        let Some(destination) = self.take_clip_destination() else {
+            return true;
+        };
         let mut clips = Vec::new();
         let handled = self.enter_multi_insert(
             Command::BeginInsert(crate::command::InsertEntry::AtCursor),
@@ -368,6 +371,14 @@ impl<T: TerminalBackend> Editor<T> {
                 return true;
             }
         };
+        if destination == super::operators::ClipDestination::Discard {
+            return handled;
+        }
+        if let (super::operators::ClipDestination::Named(slot), Some(clip)) =
+            (destination, clips.last())
+        {
+            self.named_registers.set(slot, clip.clone());
+        }
         for clip in clips {
             self.yank(clip);
         }

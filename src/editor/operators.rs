@@ -34,6 +34,13 @@ enum OperatorClip {
     Panel(super::ClipboardPanelRegister),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ClipDestination {
+    Ring,
+    Named(u8),
+    Discard,
+}
+
 impl OperatorClip {
     fn capture(doc: &Document, targets: &TargetSet) -> Option<Self> {
         let (first, rest) = targets.targets().split_last()?;
@@ -184,6 +191,22 @@ impl<T: TerminalBackend> Editor<T> {
         self.execute_resolved_operator(op, Some(motion), count, true)
     }
 
+    pub(super) fn take_clip_destination(&mut self) -> Option<ClipDestination> {
+        use crate::register::Register;
+        match self.input.register.take() {
+            None | Some(Register::Unnamed | Register::Numbered(0)) => Some(ClipDestination::Ring),
+            Some(Register::Named(slot)) => Some(ClipDestination::Named(slot)),
+            Some(Register::BlackHole) => Some(ClipDestination::Discard),
+            Some(register) => {
+                self.notify(
+                    crate::notification::NotificationType::Error,
+                    format!("Register {} is read-only", register.name()),
+                );
+                None
+            }
+        }
+    }
+
     pub(super) fn execute_resolved_operator(
         &mut self,
         op: OperatorType,
@@ -191,8 +214,14 @@ impl<T: TerminalBackend> Editor<T> {
         count: usize,
         allow_ghost: bool,
     ) -> bool {
+        let Some(destination) = self.take_clip_destination() else {
+            self.set_mode(Mode::Normal);
+            return false;
+        };
         let viewport_height = self.focused_viewport().visible_rows();
-        let ghost = allow_ghost && self.state.settings.editing().ghost_cut;
+        let ghost = allow_ghost
+            && self.state.settings.editing().ghost_cut
+            && destination != ClipDestination::Discard;
         let doc_id = self.active_document_id();
         let query = self.state.last_search_query.as_deref();
         let Some(doc) = self.document_manager.get_document_mut(doc_id) else {
@@ -226,7 +255,7 @@ impl<T: TerminalBackend> Editor<T> {
                 self.set_mode(Mode::Normal);
                 return false;
             };
-            self.publish_operator_clip(capture);
+            self.publish_operator_clip(capture, destination);
             if !self.dot_repeat.is_replaying() {
                 self.dot_repeat.start_insert_recording(record);
             }
@@ -249,7 +278,7 @@ impl<T: TerminalBackend> Editor<T> {
         self.set_mode(Mode::Normal);
         if let Some(outcome) = outcome {
             let changed = outcome.changed;
-            self.publish_transfer(outcome);
+            self.publish_transfer(outcome, destination);
             if changed && !self.dot_repeat.is_replaying() {
                 let command = motion.map_or(Command::DeleteRows(count), |motion| {
                     Command::DeleteMotion(motion, count)
@@ -263,11 +292,15 @@ impl<T: TerminalBackend> Editor<T> {
 
     pub(super) fn execute_selection_operator(&mut self, op: OperatorType) -> bool {
         let visual = self.current_mode.visual_range_kind();
-        let ghost = self.state.settings.editing().ghost_cut;
-        let doc = self.active_document();
-        let Some(targets) = doc.selection_targets(visual) else {
+        let Some(targets) = self.active_document().selection_targets(visual) else {
             return false;
         };
+        let Some(destination) = self.take_clip_destination() else {
+            return true;
+        };
+        let ghost =
+            self.state.settings.editing().ghost_cut && destination != ClipDestination::Discard;
+        let doc = self.active_document();
         let transfer = match op {
             OperatorType::Delete => Transfer::Cut {
                 landing: if visual == Some(RangeKind::Linewise) {
@@ -285,7 +318,7 @@ impl<T: TerminalBackend> Editor<T> {
             OperatorType::Change => return false,
         };
         if let Some(outcome) = transfer_targets(doc, &targets, transfer) {
-            self.publish_transfer(outcome);
+            self.publish_transfer(outcome, destination);
             self.set_mode(Mode::Normal);
         }
         true
@@ -308,23 +341,31 @@ impl<T: TerminalBackend> Editor<T> {
         }
         doc.clear_target_selection();
         self.commit_all_pending_ghosts();
-        self.publish_operator_clip(removed);
+        self.publish_operator_clip(removed, ClipDestination::Ring);
         self.set_mode(Mode::Normal);
         self.finish_region_build(None);
         true
     }
 
-    fn publish_transfer(&mut self, outcome: TransferResult) {
+    fn publish_transfer(&mut self, outcome: TransferResult, destination: ClipDestination) {
         if outcome.ghosted {
             self.set_recent_ghost(Some(self.active_document_id()));
         }
-        self.publish_operator_clip(outcome.capture);
+        self.publish_operator_clip(outcome.capture, destination);
         self.set_explorer_register(outcome.entries);
     }
 
-    fn publish_operator_clip(&mut self, capture: Option<OperatorClip>) {
+    fn publish_operator_clip(
+        &mut self,
+        capture: Option<OperatorClip>,
+        destination: ClipDestination,
+    ) {
         match capture {
+            Some(OperatorClip::Ring { .. }) if destination == ClipDestination::Discard => {}
             Some(OperatorClip::Ring { first, rest }) => {
+                if let ClipDestination::Named(slot) = destination {
+                    self.named_registers.set(slot, first.clone());
+                }
                 for clip in rest.into_iter().rev() {
                     self.yank(clip);
                 }
