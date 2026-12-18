@@ -14,6 +14,9 @@ pub(super) struct InputState {
     pub(super) operator: Option<PendingOperator>,
     pub(super) grammar: Option<PendingGrammar>,
     pub(super) multi_insert_anchors: Vec<usize>,
+    pub(super) register: Option<crate::register::Register>,
+    pub(super) register_fresh: bool,
+    pub(super) count_before_register: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +30,7 @@ pub(super) enum PendingOperator {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum PendingGrammar {
     ReplaceChar,
+    Register,
     FindChar {
         forward: bool,
         till: bool,
@@ -67,9 +71,33 @@ impl<T: TerminalBackend> Editor<T> {
         true
     }
 
+    pub(super) fn read_register_name(&mut self) -> bool {
+        self.input.count_before_register = std::mem::take(&mut self.input.count);
+        self.input.grammar = Some(PendingGrammar::Register);
+        true
+    }
+
+    fn select_register(&mut self, key: Key) {
+        let Some(name) = key.text() else {
+            self.input.count_before_register = 0;
+            return;
+        };
+        if let Some(register) = crate::register::Register::from_char(name) {
+            self.input.register = Some(register);
+            self.input.register_fresh = true;
+        } else {
+            self.input.count_before_register = 0;
+            self.notify(
+                crate::notification::NotificationType::Error,
+                format!("No register named {name}"),
+            );
+        }
+    }
+
     pub(super) fn advance_pending_grammar(&mut self, grammar: PendingGrammar, key: Key) {
         match grammar {
             PendingGrammar::ReplaceChar => self.handle_replace_char_grammar(key),
+            PendingGrammar::Register => self.select_register(key),
             PendingGrammar::FindChar { forward, till } => {
                 if let Some(ch) = key.text() {
                     let motion = match (forward, till) {

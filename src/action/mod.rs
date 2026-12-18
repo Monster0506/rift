@@ -174,6 +174,7 @@ pub enum EditorAction {
     },
     /// Enter char-pending state for r (next keypress replaces count chars at cursor)
     ReplaceCharPending,
+    SelectRegister,
     /// Replace the selected characters with a resolved Visual `r` argument.
     ReplaceSelection(char),
     /// Enter Replace mode (R: each char overwrites instead of inserting)
@@ -317,7 +318,7 @@ target_contracts! {
         Self::EnterCommandMode, Self::EnterSearchMode, Self::BufferNext, Self::BufferPrevious,
         Self::ToggleDebug, Self::Redraw, Self::Reload, Self::Save, Self::SaveAndQuit,
         Self::OpenExplorer, Self::OpenUndoTree, Self::OpenMessages, Self::OpenClipboard,
-        Self::ShowBufferList, Self::ClearHighlights, Self::ClearNotifications,
+        Self::ShowBufferList, Self::ClearHighlights, Self::ClearNotifications, Self::SelectRegister,
         Self::ClearLastNotification, Self::Checkpoint, Self::RunCommand(_), Self::Undo,
         Self::Redo, Self::Quit, Self::DotRepeat, Self::QuitKey, Self::OpenFile { .. },
         Self::OpenDirectory(_), Self::OpenTerminal(_), Self::SplitWindow { .. },

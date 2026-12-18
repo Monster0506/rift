@@ -20,6 +20,7 @@ Bindings listed under both Normal and Operator-pending also work as motions afte
 | `<Space>g` | `git_status:open` | Open the git status buffer |
 | `<Space>rn` | `lsp:rename` | Rename the symbol under the cursor |
 | `-` | `explorer:open` | Open the file explorer |
+| `"` | `editor:select_register` | Use the next typed register for the following command |
 | `.` | `editor:dot_repeat` | Repeat the last change |
 | `/` | `mode:search` | Enter Search mode |
 | `:` | `mode:command` | Enter Command mode |

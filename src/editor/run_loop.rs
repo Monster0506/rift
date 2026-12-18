@@ -362,7 +362,22 @@ impl<T: TerminalBackend> Editor<T> {
         {
             self.dispatch_pending_keys(key_press);
         }
+        self.release_spent_register();
         self.finish_key(key_press);
+    }
+
+    fn release_spent_register(&mut self) {
+        if std::mem::take(&mut self.input.register_fresh) {
+            return;
+        }
+        let idle = self.current_mode != Mode::OperatorPending
+            && self.input.grammar.is_none()
+            && self.input.keys.is_empty()
+            && self.input.count == 0;
+        if idle {
+            self.input.register = None;
+            self.input.count_before_register = 0;
+        }
     }
 
     #[cfg(any(feature = "plugins", feature = "lsp"))]
@@ -513,6 +528,10 @@ impl<T: TerminalBackend> Editor<T> {
     fn dispatch_pending_keys(&mut self, key_press: Key) {
         use crate::keymap::trie::MatchResult;
 
+        let before_register = std::mem::take(&mut self.input.count_before_register);
+        if before_register > 0 {
+            self.input.count = before_register.saturating_mul(self.input.count.max(1));
+        }
         self.input.keys.push(key_press);
         loop {
             let context = self.resolve_key_context();

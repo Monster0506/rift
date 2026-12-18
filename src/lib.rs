@@ -49,6 +49,7 @@ mod paths;
 mod plugin;
 #[cfg(all(test, feature = "plugins"))]
 mod reference_docs;
+mod register;
 mod render;
 mod replay;
 mod screen_buffer;

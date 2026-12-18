@@ -60,7 +60,10 @@ impl<T: TerminalBackend> Editor<T> {
                 | EditorAction::RegionBankOccurrenceNext
                 | EditorAction::RegionBankOccurrencePrev
         ) || (self.current_mode.is_visual()
-            && !matches!(editor_action, EditorAction::DotRepeat));
+            && !matches!(
+                editor_action,
+                EditorAction::DotRepeat | EditorAction::SelectRegister
+            ));
         if is_region_building && !self.dot_repeat.is_replaying() {
             self.region_build_recording.push(action.clone());
         }
@@ -517,6 +520,7 @@ impl<T: TerminalBackend> Editor<T> {
             EditorAction::ReplaceSelection(ch) => self.replace_selection(*ch),
 
             EditorAction::ReplaceCharPending => self.read_replace_char(),
+            EditorAction::SelectRegister => self.read_register_name(),
 
             EditorAction::EnterReplaceMode => {
                 self.handle_mode_management(crate::command::Command::BeginReplace);
