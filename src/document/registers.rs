@@ -34,10 +34,7 @@ impl ListedRegister {
             RangeKind::Blockwise => 'b',
         };
         let name = self.register.name();
-        let prefix = match self.register {
-            Register::Named(_) | Register::Numbered(_) => format!("{kind}  \"{name}   "),
-            _ => format!("{kind}  \"{name}   [read-only] "),
-        };
+        let prefix = format!("{kind}  \"{name}   ");
         let label = Adornment::new(prefix, Placement::Leading).with_face(FaceRef::new("diag.info"));
         Annotation::new(
             Kind::new(ENTRY),

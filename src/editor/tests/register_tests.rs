@@ -315,6 +315,14 @@ fn editing_the_ring_does_not_push_cuts_into_it_or_change_named_copies() {
 }
 
 #[test]
+fn create_a_second_register_beside_an_existing_one() {
+    let mut editor = new_editor("first\n");
+    press(&mut editor, "\"ayy:reg ab<Enter>jIsecond<Esc>:w<Enter>");
+    assert_eq!(named(&editor, 'a').unwrap().0, "first\n");
+    assert_eq!(named(&editor, 'b').unwrap().0, "second");
+}
+
+#[test]
 fn register_filter_creates_empty_named_slots_and_emptying_one_clears_it() {
     let mut editor = new_editor("");
     press(&mut editor, ":reg z<Enter>Afresh<Esc>:w<Enter>");
