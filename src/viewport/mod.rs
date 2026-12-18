@@ -195,6 +195,10 @@ impl Viewport {
         let half = content_rows / 2;
         let ideal_top = cursor_line.saturating_sub(half);
         let max_top = total_lines.saturating_sub(content_rows);
+        if self.prev_top_line > max_top {
+            self.prev_top_line = max_top;
+            self.line_tween = None;
+        }
         self.top_line = ideal_top.min(max_top);
         self.sub_line_offset = 0.0;
 
@@ -237,6 +241,10 @@ impl Viewport {
         let half = content_rows / 2;
         let ideal_top = cursor_visual_row.saturating_sub(half);
         let max_top = total_visual_rows.saturating_sub(content_rows);
+        if self.prev_top_visual_row > max_top {
+            self.prev_top_visual_row = max_top;
+            self.visual_tween = None;
+        }
         self.top_visual_row = ideal_top.min(max_top);
         self.sub_line_offset = 0.0;
 

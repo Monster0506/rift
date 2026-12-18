@@ -83,6 +83,31 @@ fn rapid_input_cancels_a_scroll_in_progress() {
 }
 
 #[test]
+fn a_shrunken_buffer_never_scrolls_through_lines_it_no_longer_has() {
+    let now = crate::time::Instant::now();
+    let scrolled_to_500 = || {
+        let mut viewport = Viewport::new(11, 80);
+        let first = viewport.update(505, 0, 1000, 0);
+        viewport.settle(&motion_frame(now), &SMOOTH, first);
+        assert_eq!(viewport.top_line(), 500);
+        viewport
+    };
+
+    let mut viewport = scrolled_to_500();
+    let first = viewport.update(0, 0, 1, 0);
+    viewport.settle(&motion_frame(now), &SMOOTH, first);
+    assert_eq!(viewport.top_line(), 0);
+
+    let mut viewport = scrolled_to_500();
+    let first = viewport.update(0, 0, 100, 0);
+    let frame = motion_frame(now);
+    viewport.settle(&frame, &SMOOTH, first);
+    let shown = viewport.top_line();
+    assert!(shown <= 90, "starts inside the shorter buffer: {shown}");
+    assert!(frame.wake().is_some(), "still scrolls smoothly");
+}
+
+#[test]
 fn test_viewport_new() {
     let viewport = Viewport::new(10, 80);
     assert_eq!(viewport.top_line(), 0);
