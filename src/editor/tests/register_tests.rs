@@ -181,6 +181,31 @@ fn the_registers_command_filters_by_name_and_follows_changes() {
 }
 
 #[test]
+fn ctrl_r_types_a_register_into_insert_mode_and_dot_repeats_it() {
+    assert_eq!(text_after("abc", "\"ayiwA <C-r>a<Esc>"), "abc abc");
+    assert_eq!(text_after("abc", "\"ayiwA <C-r>a<Esc>."), "abc abc abc");
+    assert_eq!(text_after("abc", "yiwA-<C-r>\"<Esc>"), "abc-abc");
+}
+
+#[test]
+fn ctrl_r_appends_a_register_to_the_command_line_without_newlines() {
+    for (keys, want) in [(":<C-r>a", "noh"), ("yy/<C-r>\"", "noh")] {
+        let mut editor = new_editor("noh\n");
+        press(&mut editor, "\"ayiw");
+        press(&mut editor, keys);
+        assert_eq!(editor.state.command_line, want, "{keys}");
+    }
+}
+
+#[test]
+fn ctrl_r_with_an_empty_register_inserts_nothing() {
+    let mut editor = new_editor("abc");
+    press(&mut editor, "i<C-r>b<Esc>");
+    assert_eq!(editor.active_document().buffer().to_string(), "abc");
+    assert!(notifications(&editor).contains(&"Register b is empty".to_string()));
+}
+
+#[test]
 fn putting_an_empty_register_changes_nothing() {
     for (keys, name) in [("\"bp", 'b'), ("\"_p", '_'), ("\"9p", '9'), ("\".p", '.')] {
         let mut editor = new_editor("one");

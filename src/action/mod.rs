@@ -175,6 +175,7 @@ pub enum EditorAction {
     /// Enter char-pending state for r (next keypress replaces count chars at cursor)
     ReplaceCharPending,
     SelectRegister,
+    InsertRegisterPending,
     /// Replace the selected characters with a resolved Visual `r` argument.
     ReplaceSelection(char),
     /// Enter Replace mode (R: each char overwrites instead of inserting)
@@ -336,7 +337,7 @@ target_contracts! {
         Self::GitRebaseToggleFold, Self::GitRebaseOpenMessage, Self::GitHelp,
     ],
     TargetContract::UnavailableInVisual("Character input needs an insertion point or an open prompt") => [
-        Self::InsertChar(_),
+        Self::InsertChar(_), Self::InsertRegisterPending,
     ],
     TargetContract::UnavailableInVisual("This action needs an open prompt") => [
         Self::Submit, Self::HistoryUp, Self::HistoryDown,

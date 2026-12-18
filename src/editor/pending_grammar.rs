@@ -31,6 +31,7 @@ pub(super) enum PendingOperator {
 pub(super) enum PendingGrammar {
     ReplaceChar,
     Register,
+    InsertRegister,
     FindChar {
         forward: bool,
         till: bool,
@@ -77,6 +78,38 @@ impl<T: TerminalBackend> Editor<T> {
         true
     }
 
+    pub(super) fn read_register_to_insert(&mut self) -> bool {
+        self.input.grammar = Some(PendingGrammar::InsertRegister);
+        true
+    }
+
+    fn insert_register(&mut self, key: Key) {
+        let Some(name) = key.text() else {
+            return;
+        };
+        let Some(register) = crate::register::Register::from_char(name) else {
+            self.notify(
+                crate::notification::NotificationType::Error,
+                format!("No register named {name}"),
+            );
+            return;
+        };
+        let Some(clip) = self.register_contents(register) else {
+            return;
+        };
+        let prompt = matches!(
+            self.current_mode,
+            Mode::Command | Mode::Search | Mode::Rename
+        );
+        for ch in clip.text() {
+            let ch = ch.to_char_lossy();
+            if prompt && ch == '\n' {
+                continue;
+            }
+            self.handle_action(&Action::Editor(EditorAction::InsertChar(ch)));
+        }
+    }
+
     fn select_register(&mut self, key: Key) {
         let Some(name) = key.text() else {
             self.input.count_before_register = 0;
@@ -98,6 +131,7 @@ impl<T: TerminalBackend> Editor<T> {
         match grammar {
             PendingGrammar::ReplaceChar => self.handle_replace_char_grammar(key),
             PendingGrammar::Register => self.select_register(key),
+            PendingGrammar::InsertRegister => self.insert_register(key),
             PendingGrammar::FindChar { forward, till } => {
                 if let Some(ch) = key.text() {
                     let motion = match (forward, till) {

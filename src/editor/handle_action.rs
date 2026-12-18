@@ -511,6 +511,19 @@ impl<T: TerminalBackend> Editor<T> {
             }
             Some(register) => register,
         };
+        let clip = self.register_contents(register)?;
+        let ring_index = match register {
+            Register::Numbered(index) => Some(usize::from(index)),
+            _ => None,
+        };
+        Some(PutSource::Register { clip, ring_index })
+    }
+
+    pub(super) fn register_contents(
+        &mut self,
+        register: crate::register::Register,
+    ) -> Option<crate::clipboard::Clip> {
+        use crate::register::Register;
         let text_clip = |text: &str| {
             crate::clipboard::Clip::new(
                 text.chars()
@@ -521,24 +534,21 @@ impl<T: TerminalBackend> Editor<T> {
         };
         let clip = match register {
             Register::Named(slot) => self.registers.named.get(slot).cloned(),
+            Register::Unnamed => self.clipboard_ring.most_recent().cloned(),
             Register::Numbered(index) => self.clipboard_ring.get(usize::from(index)).cloned(),
             Register::LastCommand => self.state.command_history.last().map(text_clip),
             Register::LastSearch => self.state.last_search_query.as_deref().map(text_clip),
             Register::LastInsert => Some(text_clip(&self.registers.last_inserted)),
-            Register::BlackHole | Register::Unnamed => None,
+            Register::BlackHole => None,
         };
-        let Some(clip) = clip.filter(|clip| !clip.text().is_empty()) else {
+        let clip = clip.filter(|clip| !clip.text().is_empty());
+        if clip.is_none() {
             self.notify(
                 crate::notification::NotificationType::Info,
                 format!("Register {} is empty", register.name()),
             );
-            return None;
-        };
-        let ring_index = match register {
-            Register::Numbered(index) => Some(usize::from(index)),
-            _ => None,
-        };
-        Some(PutSource::Register { clip, ring_index })
+        }
+        clip
     }
 
     fn finish_typed_put(&mut self, changed: bool) {
@@ -569,6 +579,7 @@ impl<T: TerminalBackend> Editor<T> {
 
             EditorAction::ReplaceCharPending => self.read_replace_char(),
             EditorAction::SelectRegister => self.read_register_name(),
+            EditorAction::InsertRegisterPending => self.read_register_to_insert(),
 
             EditorAction::EnterReplaceMode => {
                 self.handle_mode_management(crate::command::Command::BeginReplace);

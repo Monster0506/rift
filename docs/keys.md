@@ -124,6 +124,7 @@ Bindings listed under both Normal and Operator-pending also work as motions afte
 
 | Keys | Action | Description |
 | :-- | :--- | :--- |
+| `<C-r>` | `editor:insert_register` | Insert the contents of the next typed register |
 | `<C-w>` | `editor:delete_word_back` | Delete the word before the cursor |
 | `<Enter>` | `editor:insert:\n` | Insert a character |
 | `<Esc>` | `mode:normal` | Enter Normal mode |
@@ -147,6 +148,7 @@ Bindings listed under both Normal and Operator-pending also work as motions afte
 | :-- | :--- | :--- |
 | `<C-n>` | `editor:history_down` | Recall the next command-line entry |
 | `<C-p>` | `editor:history_up` | Recall the previous command-line entry |
+| `<C-r>` | `editor:insert_register` | Insert the contents of the next typed register |
 | `<C-w>` | `editor:delete_word_back` | Delete the word before the cursor |
 | `<Enter>` | `editor:submit` | Submit the command line or search |
 | `<Esc>` | `mode:normal` | Enter Normal mode |
@@ -167,6 +169,7 @@ Bindings listed under both Normal and Operator-pending also work as motions afte
 | :-- | :--- | :--- |
 | `<C-n>` | `editor:history_down` | Recall the next command-line entry |
 | `<C-p>` | `editor:history_up` | Recall the previous command-line entry |
+| `<C-r>` | `editor:insert_register` | Insert the contents of the next typed register |
 | `<C-w>` | `editor:delete_word_back` | Delete the word before the cursor |
 | `<Enter>` | `editor:submit` | Submit the command line or search |
 | `<Esc>` | `mode:normal` | Enter Normal mode |

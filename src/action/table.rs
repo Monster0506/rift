@@ -590,6 +590,7 @@ action_table! {
     "editor:till_char_back" => [FindCharPending { forward: false, till: true }] "Editor::await_char" "Move to just after the previous typed character on the line";
     "editor:replace_char" => [ReplaceCharPending] "Editor::await_char" "Replace characters with the next typed character";
     "editor:select_register" => [SelectRegister] "Editor::await_char" "Use the next typed register for the following command";
+    "editor:insert_register" => [InsertRegisterPending] "Editor::await_char" "Insert the contents of the next typed register";
     "editor:surround" => [SurroundStart] "Editor::surround" "Start a surround (sd, sc, sg)";
     "editor:surround_line" => [SurroundGiveLine] "Editor::surround" "Surround the whole line in a pending sg";
 

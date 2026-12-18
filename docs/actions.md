@@ -120,6 +120,7 @@ Some ids appear twice, once without arguments and once with them (`history:undo_
 | `editor:till_char_back` |  | Move to just after the previous typed character on the line |
 | `editor:replace_char` |  | Replace characters with the next typed character |
 | `editor:select_register` |  | Use the next typed register for the following command |
+| `editor:insert_register` |  | Insert the contents of the next typed register |
 | `editor:surround` |  | Start a surround (sd, sc, sg) |
 | `editor:surround_line` |  | Surround the whole line in a pending sg |
 
