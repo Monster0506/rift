@@ -92,6 +92,7 @@ impl<T: TerminalBackend> Editor<T> {
                 crate::document::ops::CursorCause::Programmatic,
             );
         }
+        self.clamp_normal_cursor();
     }
 
     fn handle_clipboard_select(&mut self) {
@@ -299,6 +300,7 @@ impl<T: TerminalBackend> Editor<T> {
                 crate::document::ops::CursorCause::Programmatic,
             );
         }
+        self.clamp_normal_cursor();
     }
 
     #[cfg(feature = "lsp")]

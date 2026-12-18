@@ -45,3 +45,18 @@ fn undo_of_append_rests_on_last_char() {
 fn leaving_visual_after_dollar_rests_on_last_char() {
     check("new\nkeys iabc<Esc>0v$<Esc>\nassert mode normal\nassert cursor 0 2\n");
 }
+
+#[test]
+fn messages_refresh_keeps_the_normal_cursor_on_a_character() {
+    use crate::replay::backend::ReplayBackend;
+
+    let backend = ReplayBackend::new(std::io::sink(), 24, 80);
+    let mut editor = crate::editor::Editor::with_file(backend, None).unwrap();
+    for key in crate::key::notation::parse_key_sequence(":messages<Enter>mAx<Esc>m").unwrap() {
+        editor.term.push_keys(std::iter::once(key));
+        editor.tick().unwrap();
+    }
+    let buffer = editor.active_document().buffer();
+    assert!(buffer.to_string().contains("Bank a region first"));
+    assert!(buffer.cursor() <= buffer.line_last_char());
+}
