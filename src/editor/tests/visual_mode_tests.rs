@@ -267,6 +267,28 @@ fn readonly_cuts_and_replay_leave_the_clipboard_and_history_alone() {
     }
 }
 
+fn violations(editor: &mut Editor<ReplayBackend<std::io::Sink>>) -> Vec<String> {
+    editor
+        .assert_invariants(crate::invariants::InvariantTier::Deep)
+        .into_iter()
+        .map(|v| format!("{}: {}", v.area, v.detail))
+        .collect()
+}
+
+#[test]
+fn undo_in_visual_mode_leaves_no_selection_behind() {
+    for keys in ["iab<Esc>vu", "oxy<Esc>Vu", "oxy<Esc><C-v>u"] {
+        let mut editor = replay_editor("");
+        press(&mut editor, keys);
+        assert_eq!(editor.mode(), Mode::Normal, "{keys}");
+        assert_eq!(violations(&mut editor), Vec::<String>::new(), "{keys}");
+        assert!(
+            editor.active_document().take_selection_batch().is_empty(),
+            "{keys}"
+        );
+    }
+}
+
 #[test]
 fn visual_change_dot_repeats_selection_deletion_and_inserted_text() {
     assert_eq!(

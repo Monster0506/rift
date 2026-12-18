@@ -28,6 +28,11 @@ impl<T: TerminalBackend> Editor<T> {
         } else {
             "Already at newest change"
         };
+        let active = doc_id == self.active_document_id();
+        if active && self.current_mode.is_visual() {
+            self.set_visual_anchor(None);
+            self.set_mode(Mode::Normal);
+        }
         let Some(doc) = self.document_manager.get_document_mut(doc_id) else {
             return false;
         };
@@ -52,10 +57,6 @@ impl<T: TerminalBackend> Editor<T> {
             .document_manager
             .get_document(doc_id)
             .map_or(0, |doc| doc.history.current_seq());
-        let active = doc_id == self.active_document_id();
-        if active && self.current_mode.is_visual() {
-            self.set_mode(Mode::Normal);
-        }
         if changed {
             self.finish_history_syntax(doc_id);
             #[cfg(feature = "plugins")]
