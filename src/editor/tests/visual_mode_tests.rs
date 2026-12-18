@@ -303,6 +303,24 @@ fn dot_pressed_in_visual_mode_is_not_replayed_by_the_next_dot() {
 }
 
 #[test]
+fn dot_in_visual_mode_repeats_the_change_without_a_stray_selection() {
+    for keys in [
+        "C<Tab><Esc>d$V<Left>.",
+        "a<Enter><Esc>.d{v.",
+        "o<Esc>(I<Tab><Right>(<Esc>dGV.",
+    ] {
+        let mut editor = replay_editor("");
+        press(&mut editor, keys);
+        assert_eq!(editor.mode(), Mode::Normal, "{keys}");
+        assert_eq!(violations(&mut editor), Vec::<String>::new(), "{keys}");
+        assert!(
+            editor.active_document().take_selection_batch().is_empty(),
+            "{keys}"
+        );
+    }
+}
+
+#[test]
 fn focusing_another_document_ends_visual_mode_without_a_stray_selection() {
     for keys in ["vl", "V", "<C-v>j"] {
         let mut editor = replay_editor("abc\ndef");

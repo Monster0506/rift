@@ -369,6 +369,11 @@ impl<T: TerminalBackend> Editor<T> {
             None => return false,
         };
 
+        if self.current_mode.is_visual() {
+            self.set_visual_anchor(None);
+            self.set_mode(Mode::Normal);
+        }
+
         let count = if self.input.count > 0 {
             self.input.count
         } else {
