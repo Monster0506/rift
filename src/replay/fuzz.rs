@@ -169,9 +169,58 @@ mod tests {
         panic!("{}", format_failure(seed_desc, failure));
     }
 
+    const SANDBOXED: &str = "RIFT_FUZZ_SANDBOXED";
+
+    fn in_sandbox(test: &str, session: impl FnOnce()) {
+        if std::env::var_os(SANDBOXED).is_some() {
+            session();
+            return;
+        }
+        let sandbox = tempfile::tempdir().unwrap();
+        let home = sandbox.path().join("home");
+        let work = sandbox.path().join("work");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        let name = module_path!()
+            .split_once("::")
+            .map_or(module_path!(), |(_, path)| path);
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                format!("{name}::{test}").as_str(),
+                "--exact",
+                "--include-ignored",
+                "--nocapture",
+            ])
+            .current_dir(&work)
+            .env(SANDBOXED, "1")
+            .env("GIT_CEILING_DIRECTORIES", sandbox.path())
+            .envs(
+                [
+                    "HOME",
+                    "USERPROFILE",
+                    "APPDATA",
+                    "LOCALAPPDATA",
+                    "XDG_CONFIG_HOME",
+                    "XDG_DATA_HOME",
+                    "XDG_STATE_HOME",
+                    "XDG_CACHE_HOME",
+                ]
+                .map(|var| (var, &home)),
+            )
+            .output()
+            .unwrap();
+        print!("{}", String::from_utf8_lossy(&output.stdout));
+        eprint!("{}", String::from_utf8_lossy(&output.stderr));
+        assert!(output.status.success(), "sandboxed fuzz session failed");
+    }
+
     #[test]
     #[ignore = "manual probe; set RIFT_FUZZ_SEED and run with --ignored"]
     fn single_seed_fuzz_probe() {
+        in_sandbox("single_seed_fuzz_probe", single_seed_session);
+    }
+
+    fn single_seed_session() {
         use std::panic::{self, AssertUnwindSafe};
 
         let seed: u64 = std::env::var("RIFT_FUZZ_SEED")
@@ -226,19 +275,41 @@ mod tests {
     }
 
     #[test]
+    fn fuzz_sessions_run_in_an_empty_sandbox_directory() {
+        in_sandbox("fuzz_sessions_run_in_an_empty_sandbox_directory", || {
+            let work = std::env::current_dir().unwrap();
+            assert!(
+                std::fs::read_dir(&work).unwrap().next().is_none(),
+                "{work:?}"
+            );
+            let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+            assert_eq!(home.parent(), work.parent());
+        });
+    }
+
+    #[test]
     fn short_random_session_holds_its_invariants() {
-        let config = FuzzConfig {
-            steps: 500,
-            ..FuzzConfig::default()
-        };
-        if let Err(failure) = run(&config) {
-            panic_on_failure(&format!("seed={}", config.seed), failure);
-        }
+        in_sandbox("short_random_session_holds_its_invariants", || {
+            let config = FuzzConfig {
+                steps: 500,
+                ..FuzzConfig::default()
+            };
+            if let Err(failure) = run(&config) {
+                panic_on_failure(&format!("seed={}", config.seed), failure);
+            }
+        });
     }
 
     #[test]
     #[ignore = "long sweep; run manually with --ignored"]
     fn long_multi_seed_sweep_holds_its_invariants() {
+        in_sandbox(
+            "long_multi_seed_sweep_holds_its_invariants",
+            long_multi_seed_sweep,
+        );
+    }
+
+    fn long_multi_seed_sweep() {
         for seed in 0..20u64 {
             let config = FuzzConfig {
                 seed,
