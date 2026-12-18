@@ -81,6 +81,69 @@ fn a_named_yank_fills_the_register_and_the_ring() {
 }
 
 #[test]
+fn putting_from_a_named_register_ignores_later_yanks() {
+    assert_eq!(text_after("one\ntwo\n", "\"ayyjyy\"ap"), "one\ntwo\none\n");
+    assert_eq!(text_after("one\ntwo\n", "\"ayyj\"aP"), "one\none\ntwo\n");
+    assert_eq!(text_after("one two", "\"adwP\"aP"), "one one two");
+}
+
+#[test]
+fn putting_from_a_named_register_replaces_a_visual_selection() {
+    assert_eq!(text_after("one\ntwo\n", "\"ayyjV\"ap"), "one\none\n");
+}
+
+#[test]
+fn numbered_registers_read_the_ring_and_cycle_from_there() {
+    let mut editor = new_editor("a\nb\nc\nd\n");
+    press(&mut editor, "yyjyyjyyjyy");
+    assert_eq!(ring_top(&editor).as_deref(), Some("d\n"));
+    press(&mut editor, "\"2P");
+    assert_eq!(
+        editor.active_document().buffer().to_string(),
+        "a\nb\nc\nb\nd\n"
+    );
+    press(&mut editor, "<C-n>");
+    assert_eq!(
+        editor.active_document().buffer().to_string(),
+        "a\nb\nc\na\nd\n"
+    );
+}
+
+#[test]
+fn cycling_after_a_named_put_does_nothing() {
+    let mut editor = new_editor("one\ntwo\n");
+    press(&mut editor, "\"ayyjyy\"ap<C-n>");
+    assert_eq!(
+        editor.active_document().buffer().to_string(),
+        "one\ntwo\none\n"
+    );
+}
+
+#[test]
+fn command_and_search_registers_put_their_last_text() {
+    assert_eq!(text_after("one two", ":noh<Enter>\":P"), "nohone two");
+    assert_eq!(text_after("one two", "/two<Enter>0\"/P"), "twoone two");
+}
+
+#[test]
+fn putting_an_empty_register_changes_nothing() {
+    for (keys, name) in [("\"bp", 'b'), ("\"_p", '_'), ("\"9p", '9'), ("\".p", '.')] {
+        let mut editor = new_editor("one");
+        press(&mut editor, keys);
+        assert_eq!(
+            editor.active_document().buffer().to_string(),
+            "one",
+            "{keys}"
+        );
+        assert!(
+            notifications(&editor).contains(&format!("Register {name} is empty")),
+            "{keys}: {:?}",
+            notifications(&editor)
+        );
+    }
+}
+
+#[test]
 fn change_to_line_end_yanks_what_it_removes() {
     let mut editor = new_editor("one two\nthree");
     press(&mut editor, "wCX<Esc>");

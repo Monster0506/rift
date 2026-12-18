@@ -448,16 +448,26 @@ impl<T: TerminalBackend> Editor<T> {
             self.finish_typed_put(changed);
             return changed;
         }
-        let active = self.active_document_id();
-        let ghost_doc = self
-            .document_manager
-            .most_recent_ghost_doc()
-            .and_then(|id| self.document_manager.get_document(id));
-        let source = ghost_doc
-            .and_then(crate::document::Document::most_recent_ghost)
-            .or_else(|| self.clipboard_ring.most_recent());
-        let Some(clip) = source.cloned() else {
+        let Some(source) = self.take_put_source() else {
             return false;
+        };
+        let active = self.active_document_id();
+        let ghost_doc = matches!(source, PutSource::Default)
+            .then(|| self.document_manager.most_recent_ghost_doc())
+            .flatten()
+            .and_then(|id| self.document_manager.get_document(id));
+        let (clip, ring_index) = match source {
+            PutSource::Default => {
+                let Some(clip) = ghost_doc
+                    .and_then(crate::document::Document::most_recent_ghost)
+                    .or_else(|| self.clipboard_ring.most_recent())
+                    .cloned()
+                else {
+                    return false;
+                };
+                (clip, Some(0))
+            }
+            PutSource::Register { clip, ring_index } => (clip, ring_index),
         };
         if let Some(kind) = self.current_mode.visual_range_kind() {
             return self.put_over_selection(&clip, kind, !before);
@@ -484,13 +494,50 @@ impl<T: TerminalBackend> Editor<T> {
         };
         if result {
             self.commit_all_pending_ghosts();
-            self.post_paste_state = Some(PostPasteState {
-                ring_index: 0,
+            self.post_paste_state = ring_index.map(|ring_index| PostPasteState {
+                ring_index,
                 before,
                 original_cursor,
             });
         }
         result
+    }
+
+    fn take_put_source(&mut self) -> Option<PutSource> {
+        use crate::register::Register;
+        let register = match self.input.register.take() {
+            None | Some(Register::Unnamed | Register::Numbered(0)) => {
+                return Some(PutSource::Default);
+            }
+            Some(register) => register,
+        };
+        let text_clip = |text: &str| {
+            crate::clipboard::Clip::new(
+                text.chars()
+                    .map(crate::character::Character::from)
+                    .collect(),
+                crate::wrap::RangeKind::Charwise,
+            )
+        };
+        let clip = match register {
+            Register::Named(slot) => self.named_registers.get(slot).cloned(),
+            Register::Numbered(index) => self.clipboard_ring.get(usize::from(index)).cloned(),
+            Register::LastCommand => self.state.command_history.last().map(text_clip),
+            Register::LastSearch => self.state.last_search_query.as_deref().map(text_clip),
+            Register::LastInsert | Register::BlackHole | Register::Unnamed => None,
+        };
+        let Some(clip) = clip.filter(|clip| !clip.text().is_empty()) else {
+            self.notify(
+                crate::notification::NotificationType::Info,
+                format!("Register {} is empty", register.name()),
+            );
+            return None;
+        };
+        let ring_index = match register {
+            Register::Numbered(index) => Some(usize::from(index)),
+            _ => None,
+        };
+        Some(PutSource::Register { clip, ring_index })
     }
 
     fn finish_typed_put(&mut self, changed: bool) {
@@ -1265,4 +1312,12 @@ impl<T: TerminalBackend> Editor<T> {
             .get_document_mut(self.active_document_id())
             .is_some_and(|doc| doc.put(clip, at))
     }
+}
+
+enum PutSource {
+    Default,
+    Register {
+        clip: crate::clipboard::Clip,
+        ring_index: Option<usize>,
+    },
 }

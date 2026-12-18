@@ -33,6 +33,10 @@ impl CommandHistory {
         }
     }
 
+    pub(crate) fn last(&self) -> Option<&str> {
+        self.items.last().map(String::as_str)
+    }
+
     /// Add a command to history; skips empty/consecutive-duplicate commands
     /// and resets navigation state.
     pub(crate) fn add(&mut self, command: String) {
