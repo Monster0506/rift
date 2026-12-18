@@ -1,7 +1,7 @@
 use super::*;
 use crate::replay::backend::ReplayBackend;
 
-fn editor(text: &str) -> Editor<ReplayBackend<std::io::Sink>> {
+fn new_editor(text: &str) -> Editor<ReplayBackend<std::io::Sink>> {
     let backend = ReplayBackend::new(std::io::sink(), 24, 80);
     let mut editor = Editor::new(backend).unwrap();
     let doc = editor.active_document();
@@ -19,7 +19,7 @@ fn press(editor: &mut Editor<ReplayBackend<std::io::Sink>>, keys: &str) {
 }
 
 fn text_after(text: &str, keys: &str) -> String {
-    let mut editor = editor(text);
+    let mut editor = new_editor(text);
     press(&mut editor, keys);
     editor.active_document().buffer().to_string()
 }
@@ -69,7 +69,7 @@ fn a_named_yank_fills_the_register_and_the_ring() {
         ("one two", "vl\"ay", ("on", Charwise)),
         ("one two", "vl\"acX<Esc>", ("on", Charwise)),
     ] {
-        let mut editor = editor(text);
+        let mut editor = new_editor(text);
         press(&mut editor, keys);
         assert_eq!(
             named(&editor, 'a'),
@@ -81,8 +81,23 @@ fn a_named_yank_fills_the_register_and_the_ring() {
 }
 
 #[test]
+fn change_to_line_end_yanks_what_it_removes() {
+    let mut editor = new_editor("one two\nthree");
+    press(&mut editor, "wCX<Esc>");
+    assert_eq!(
+        editor.active_document().buffer().to_string(),
+        "one X\nthree"
+    );
+    assert_eq!(ring_top(&editor).as_deref(), Some("two"));
+
+    let mut editor = new_editor("one two\nthree");
+    press(&mut editor, "w\"bCX<Esc>");
+    assert_eq!(named(&editor, 'b').unwrap().0, "two");
+}
+
+#[test]
 fn the_register_applies_to_one_command_only() {
-    let mut editor = editor("one two");
+    let mut editor = new_editor("one two");
     press(&mut editor, "\"axx");
     assert_eq!(named(&editor, 'a').unwrap().0, "o");
     assert_eq!(ring_top(&editor).as_deref(), Some("n"));
@@ -90,7 +105,7 @@ fn the_register_applies_to_one_command_only() {
 
 #[test]
 fn the_black_hole_register_leaves_the_ring_and_ghosts_alone() {
-    let mut editor = editor("one\ntwo\n");
+    let mut editor = new_editor("one\ntwo\n");
     editor
         .set_option(
             "ghostcut",
@@ -108,7 +123,7 @@ fn the_black_hole_register_leaves_the_ring_and_ghosts_alone() {
 #[test]
 fn unnamed_and_zero_registers_yank_like_no_register() {
     for keys in ["\"\"yy", "\"0yy"] {
-        let mut editor = editor("one\n");
+        let mut editor = new_editor("one\n");
         press(&mut editor, keys);
         assert_eq!(ring_top(&editor).as_deref(), Some("one\n"), "{keys}");
         assert!((0..26).all(|slot| editor.named_registers.get(slot).is_none()));
@@ -123,7 +138,7 @@ fn writing_to_a_read_only_register_is_refused_without_editing() {
         ("\":yy", ':'),
         ("\"/dw", '/'),
     ] {
-        let mut editor = editor("one\ntwo\n");
+        let mut editor = new_editor("one\ntwo\n");
         press(&mut editor, keys);
         assert_eq!(
             editor.active_document().buffer().to_string(),
@@ -148,7 +163,7 @@ fn counts_before_and_after_a_register_multiply() {
 
 #[test]
 fn an_unknown_register_is_reported_and_the_next_command_runs_normally() {
-    let mut editor = editor("abc");
+    let mut editor = new_editor("abc");
     press(&mut editor, "\"Ax");
     assert_eq!(editor.active_document().buffer().to_string(), "bc");
     assert!(

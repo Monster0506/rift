@@ -914,8 +914,13 @@ impl<T: TerminalBackend> Editor<T> {
 
     fn action_to_line_end(&mut self, editor_action: &EditorAction) -> bool {
         if matches!(editor_action, EditorAction::ChangeToLineEnd) {
-            self.handle_mode_management(Command::Change(Motion::EndOfLine, 1));
-            self.current_mode == Mode::Insert
+            let count = self.input.count.max(1);
+            self.execute_resolved_operator(
+                OperatorType::Change,
+                Some(Motion::EndOfLine),
+                count,
+                false,
+            )
         } else {
             self.delete_using_targets(Some(Motion::EndOfLine))
         }
