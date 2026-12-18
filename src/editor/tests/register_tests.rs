@@ -128,6 +128,41 @@ fn putting_from_a_named_register_replaces_a_visual_selection() {
 }
 
 #[test]
+fn explicit_ring_puts_do_not_restore_a_pending_ghost() {
+    for (keys, expected) in [
+        ("ddp", "a\nb\nc\n"),
+        ("dd\"0p", "b\na\nc\n"),
+        ("dd\"\"p", "b\na\nc\n"),
+    ] {
+        let mut editor = new_editor("a\nb\nc\n");
+        editor
+            .set_option(
+                "ghostcut",
+                Some("true"),
+                crate::command_line::settings::resolver::OptionScope::Global,
+            )
+            .unwrap();
+        press(&mut editor, keys);
+        assert_eq!(
+            editor.active_document().buffer().to_string(),
+            expected,
+            "{keys}"
+        );
+        assert_eq!(editor.active_document().ghost_count(), 0);
+    }
+}
+
+#[test]
+fn a_register_selected_after_an_operator_keeps_counts_and_cancels_on_bad_input() {
+    let mut editor = new_editor("a\nb\nc\nd\ne\n");
+    press(&mut editor, "2y\"a2y");
+    assert_eq!(named(&editor, 'a').unwrap().0, "a\nb\nc\nd\n");
+    for keys in ["d\"+w", "d\"Aw", "d\"<Esc>w"] {
+        assert_eq!(text_after("one two", keys), "one two", "{keys}");
+    }
+}
+
+#[test]
 fn numbered_registers_read_the_ring_and_cycle_from_there() {
     let mut editor = new_editor("a\nb\nc\nd\n");
     press(&mut editor, "yyjyyjyyjyy");

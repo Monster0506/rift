@@ -111,19 +111,20 @@ impl<T: TerminalBackend> Editor<T> {
     }
 
     fn select_register(&mut self, key: Key) {
-        let Some(name) = key.text() else {
-            self.input.count_before_register = 0;
-            return;
-        };
-        if let Some(register) = crate::register::Register::from_char(name) {
-            self.input.register = Some(register);
-            self.input.register_fresh = true;
-        } else {
-            self.input.count_before_register = 0;
+        if let Some(name) = key.text() {
+            if let Some(register) = crate::register::Register::from_char(name) {
+                self.input.register = Some(register);
+                self.input.register_fresh = true;
+                return;
+            }
             self.notify(
                 crate::notification::NotificationType::Error,
                 format!("No register named {name}"),
             );
+        }
+        self.input.count_before_register = 0;
+        if self.current_mode == Mode::OperatorPending {
+            self.set_mode(Mode::Normal);
         }
     }
 

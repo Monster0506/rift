@@ -505,14 +505,12 @@ impl<T: TerminalBackend> Editor<T> {
 
     fn take_put_source(&mut self) -> Option<PutSource> {
         use crate::register::Register;
-        let register = match self.input.register.take() {
-            None | Some(Register::Unnamed | Register::Numbered(0)) => {
-                return Some(PutSource::Default);
-            }
-            Some(register) => register,
+        let Some(register) = self.input.register.take() else {
+            return Some(PutSource::Default);
         };
         let clip = self.register_contents(register)?;
         let ring_index = match register {
+            Register::Unnamed => Some(0),
             Register::Numbered(index) => Some(usize::from(index)),
             _ => None,
         };

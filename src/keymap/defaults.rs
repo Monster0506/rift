@@ -32,7 +32,7 @@ pub(crate) const DEFAULT_BINDINGS: &[(Contexts, &str, &str, &str)] = &[
     (N, "<Space>g", "git_status:open", "Open the git status buffer"),
     (N, "<Space>rn", "lsp:rename", "Rename the symbol under the cursor"),
     (N, "-", "explorer:open", "Open the file explorer"),
-    (N, "\"", "editor:select_register", "Use the next typed register for the following command"),
+    (NO, "\"", "editor:select_register", "Use the next typed register for the current command"),
     (N, ".", "editor:dot_repeat", "Repeat the last change"),
     (N, "/", "mode:search", "Enter Search mode"),
     (N, ":", "mode:command", "Enter Command mode"),
