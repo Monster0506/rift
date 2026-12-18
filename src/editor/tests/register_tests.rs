@@ -126,6 +126,19 @@ fn command_and_search_registers_put_their_last_text() {
 }
 
 #[test]
+fn the_dot_register_holds_the_text_typed_in_the_last_insert() {
+    for (keys, want) in [
+        ("ihello<Esc>0\".P", "hellohello"),
+        ("ihelx<BS>lo<Esc>0\".P", "hellohello"),
+        ("ione two<C-w>three<Esc>0\".P", "one threeone three"),
+        ("ifirst<Esc>asecond<Esc>0\".P", "secondfirstsecond"),
+        ("ikeep<Esc>i<Esc>0\".P", "keepkeep"),
+    ] {
+        assert_eq!(text_after("", keys), want, "{keys}");
+    }
+}
+
+#[test]
 fn putting_an_empty_register_changes_nothing() {
     for (keys, name) in [("\"bp", 'b'), ("\"_p", '_'), ("\"9p", '9'), ("\".p", '.')] {
         let mut editor = new_editor("one");

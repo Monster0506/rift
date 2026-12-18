@@ -206,6 +206,7 @@ pub struct Editor<T: TerminalBackend> {
     plugin_floats: crate::floating_window::plugin_float::FloatStack,
     clipboard_ring: crate::clipboard::ClipboardRing,
     named_registers: crate::register::NamedRegisters,
+    last_inserted: String,
     system_clipboard_cache: crate::clipboard::SystemClipboardCache,
     clipboard_panel_register: Option<ClipboardPanelRegister>,
     explorer_register: Option<explorer::ExplorerRegister>,

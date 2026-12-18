@@ -36,6 +36,33 @@ impl Register {
     }
 }
 
+pub(crate) fn typed_text(commands: &[crate::command::Command]) -> String {
+    use crate::action::Motion;
+    use crate::command::Command;
+
+    let mut text = String::new();
+    for command in commands {
+        match *command {
+            Command::TypeChar(ch) => text.push(ch),
+            Command::DeleteMotion(Motion::Left, count) => {
+                for _ in 0..count {
+                    text.pop();
+                }
+            }
+            Command::DeleteMotion(Motion::PreviousWord, count) => {
+                for _ in 0..count {
+                    let end = text.trim_end_matches(char::is_whitespace).len();
+                    text.truncate(end);
+                    let end = text.trim_end_matches(|ch: char| !ch.is_whitespace()).len();
+                    text.truncate(end);
+                }
+            }
+            _ => {}
+        }
+    }
+    text
+}
+
 pub(crate) struct NamedRegisters {
     slots: [Option<crate::clipboard::Clip>; 26],
 }

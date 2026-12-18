@@ -524,7 +524,8 @@ impl<T: TerminalBackend> Editor<T> {
             Register::Numbered(index) => self.clipboard_ring.get(usize::from(index)).cloned(),
             Register::LastCommand => self.state.command_history.last().map(text_clip),
             Register::LastSearch => self.state.last_search_query.as_deref().map(text_clip),
-            Register::LastInsert | Register::BlackHole | Register::Unnamed => None,
+            Register::LastInsert => Some(text_clip(&self.last_inserted)),
+            Register::BlackHole | Register::Unnamed => None,
         };
         let Some(clip) = clip.filter(|clip| !clip.text().is_empty()) else {
             self.notify(
@@ -796,6 +797,9 @@ impl<T: TerminalBackend> Editor<T> {
         }
         if self.current_mode == Mode::Insert || self.current_mode == Mode::Replace {
             if !self.dot_repeat.is_replaying() {
+                if let Some(text) = self.dot_repeat.typed_text() {
+                    self.last_inserted = text;
+                }
                 self.dot_repeat.finish_insert_recording();
             }
             if !self.input.multi_insert_anchors.is_empty() {

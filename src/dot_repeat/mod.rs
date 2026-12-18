@@ -106,6 +106,14 @@ impl DotRepeat {
         }
     }
 
+    pub(crate) fn typed_text(&self) -> Option<String> {
+        let recording = self.recording.as_ref()?;
+        if recording.commands.is_empty() {
+            return None;
+        }
+        Some(crate::register::typed_text(&recording.commands))
+    }
+
     pub(crate) fn finish_insert_recording(&mut self) {
         if let Some(rec) = self.recording.take() {
             if !rec.commands.is_empty() || !rec.region_actions.is_empty() {
