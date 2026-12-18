@@ -39,7 +39,7 @@ fn paint_syntax(doc: &mut Document, span: Range<usize>) -> PaintSyntax {
     }
 }
 
-fn paint_buffer(doc: &Document) -> &TextBuffer {
+pub(super) fn paint_buffer(doc: &Document) -> &TextBuffer {
     doc.ghost_preview()
         .map_or_else(|| doc.buffer(), |ghost| &ghost.buffer)
 }

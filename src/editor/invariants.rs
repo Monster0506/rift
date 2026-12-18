@@ -176,7 +176,7 @@ impl<T: TerminalBackend> Editor<T> {
             let Some(doc) = self.document_manager.get_document(window.document_id) else {
                 continue;
             };
-            let total_lines = doc.buffer().get_total_lines();
+            let total_lines = super::rendering::paint_buffer(doc).get_total_lines();
             let viewport = &window.viewport;
             if viewport.visible_rows() == 0 || viewport.visible_cols() == 0 {
                 out.push(Violation::new(

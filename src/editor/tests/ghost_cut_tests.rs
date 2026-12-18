@@ -27,6 +27,20 @@ fn new_cut_commits_the_previously_pending_ghost_first() {
 }
 
 #[test]
+fn split_views_scrolled_over_a_pending_ghost_cut_hold_their_invariants() {
+    let text: String = (0..60).map(|i| format!("line {i}\n")).collect();
+    let mut editor = editor_with_text(&text);
+    press(&mut editor, &keys(":vs<Enter>Gdgg"));
+    assert_eq!(editor.active_document().ghost_count(), 1);
+    let violations: Vec<String> = editor
+        .assert_invariants(crate::invariants::InvariantTier::Deep)
+        .into_iter()
+        .map(|v| format!("{}: {}", v.area, v.detail))
+        .collect();
+    assert_eq!(violations, Vec::<String>::new());
+}
+
+#[test]
 fn escape_commits_every_entry_in_a_multi_region_ghost_list() {
     use crate::action::{Action, EditorAction, OperatorType};
     use crate::selection::Region;
