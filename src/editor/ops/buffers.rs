@@ -132,6 +132,10 @@ impl<T: TerminalBackend> Editor<T> {
                 format!("Document {id} not found"),
             ));
         }
+        if id != self.active_document_id() && self.current_mode.is_visual() {
+            self.set_visual_anchor(None);
+            self.set_mode(crate::mode::Mode::Normal);
+        }
         update_view(self);
         #[cfg(feature = "plugins")]
         if self.active_document_id() == id {
