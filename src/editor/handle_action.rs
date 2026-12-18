@@ -520,11 +520,11 @@ impl<T: TerminalBackend> Editor<T> {
             )
         };
         let clip = match register {
-            Register::Named(slot) => self.named_registers.get(slot).cloned(),
+            Register::Named(slot) => self.registers.named.get(slot).cloned(),
             Register::Numbered(index) => self.clipboard_ring.get(usize::from(index)).cloned(),
             Register::LastCommand => self.state.command_history.last().map(text_clip),
             Register::LastSearch => self.state.last_search_query.as_deref().map(text_clip),
-            Register::LastInsert => Some(text_clip(&self.last_inserted)),
+            Register::LastInsert => Some(text_clip(&self.registers.last_inserted)),
             Register::BlackHole | Register::Unnamed => None,
         };
         let Some(clip) = clip.filter(|clip| !clip.text().is_empty()) else {
@@ -798,7 +798,8 @@ impl<T: TerminalBackend> Editor<T> {
         if self.current_mode == Mode::Insert || self.current_mode == Mode::Replace {
             if !self.dot_repeat.is_replaying() {
                 if let Some(text) = self.dot_repeat.typed_text() {
-                    self.last_inserted = text;
+                    self.registers.last_inserted = text;
+                    self.registers.changed = true;
                 }
                 self.dot_repeat.finish_insert_recording();
             }

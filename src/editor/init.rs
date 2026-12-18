@@ -129,8 +129,7 @@ impl<T: TerminalBackend> Editor<T> {
             #[cfg(feature = "plugins")]
             plugin_floats: crate::floating_window::plugin_float::FloatStack::default(),
             clipboard_ring: crate::clipboard::ClipboardRing::new(),
-            named_registers: crate::register::NamedRegisters::default(),
-            last_inserted: String::new(),
+            registers: crate::register::RegisterState::default(),
             system_clipboard_cache: crate::clipboard::SystemClipboardCache::new(),
             clipboard_panel_register: None,
             explorer_register: None,
@@ -164,16 +163,21 @@ impl<T: TerminalBackend> Editor<T> {
             frame_events: Vec::new(),
         };
 
-        crate::keymap::defaults::register_defaults(&mut editor.keymap);
-        editor.insert_buffer(startup_doc, crate::document::manager::Placement::Background);
-        #[cfg(feature = "plugins")]
-        editor.load_plugins();
-        if effective_file_path.is_some() {
-            editor.restore_startup_undo(initial_doc_id);
-        }
+        editor.load_startup(startup_doc, effective_file_path.is_some());
         editor.finish_startup(target_dir);
 
         Ok(editor)
+    }
+
+    fn load_startup(&mut self, startup_doc: Document, restore_undo: bool) {
+        let doc_id = startup_doc.id;
+        crate::keymap::defaults::register_defaults(&mut self.keymap);
+        self.insert_buffer(startup_doc, crate::document::manager::Placement::Background);
+        #[cfg(feature = "plugins")]
+        self.load_plugins();
+        if restore_undo {
+            self.restore_startup_undo(doc_id);
+        }
     }
 
     fn restore_startup_undo(&mut self, doc_id: DocumentId) {

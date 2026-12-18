@@ -63,6 +63,42 @@ pub(crate) fn typed_text(commands: &[crate::command::Command]) -> String {
     text
 }
 
+pub(crate) struct ListedRegister {
+    pub(crate) name: char,
+    pub(crate) kind: crate::wrap::RangeKind,
+    pub(crate) text: String,
+}
+
+impl ListedRegister {
+    pub(crate) fn new(
+        name: char,
+        kind: crate::wrap::RangeKind,
+        text: impl IntoIterator<Item = crate::character::Character>,
+    ) -> Self {
+        use crate::character::Character;
+        let mut shown = String::new();
+        for ch in text {
+            match ch {
+                Character::Newline => shown.push_str("^J"),
+                Character::Tab => shown.push_str("^I"),
+                other => shown.push_str(&other.to_string()),
+            }
+        }
+        Self {
+            name,
+            kind,
+            text: shown,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct RegisterState {
+    pub(crate) named: NamedRegisters,
+    pub(crate) last_inserted: String,
+    pub(crate) changed: bool,
+}
+
 pub(crate) struct NamedRegisters {
     slots: [Option<crate::clipboard::Clip>; 26],
 }

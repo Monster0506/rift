@@ -190,6 +190,9 @@ impl<T: TerminalBackend> Editor<T> {
             self.last_notification_generation = self.state.notifications.generation;
             self.refresh_messages_buffer_if_open();
         }
+        if std::mem::take(&mut self.registers.changed) {
+            self.refresh_registers_buffer_if_open();
+        }
         #[cfg(feature = "plugins")]
         if !self.frame_events.is_empty() && !self.scheduler.background_frame_pending {
             self.dispatch_frame_events();

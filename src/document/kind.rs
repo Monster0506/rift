@@ -88,6 +88,11 @@ impl BufferKind {
     }
 
     #[must_use]
+    pub(super) fn registers() -> Self {
+        Self::for_builtin(BufferKindId::REGISTERS)
+    }
+
+    #[must_use]
     pub(super) fn undo_file_view() -> Self {
         Self::for_builtin(BufferKindId::UNDO_FILE_VIEW)
     }

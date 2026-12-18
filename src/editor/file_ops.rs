@@ -70,6 +70,7 @@ impl<T: TerminalBackend> Editor<T> {
             ReloadDispatch::Directory => self.refresh_directory(buf),
             ReloadDispatch::UndoTree => self.refresh_undotree(buf),
             ReloadDispatch::Messages => self.refresh_messages_buffer(buf),
+            ReloadDispatch::Registers => self.refresh_registers_buffer(buf),
             ReloadDispatch::Clipboard => self.refresh_clipboard_buffer(buf),
             ReloadDispatch::Git => {
                 self.refresh_git_view(buf);

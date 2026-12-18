@@ -148,6 +148,10 @@ pub(crate) enum ParsedCommand {
     Clipboard {
         bangs: usize,
     },
+    Registers {
+        filter: Option<String>,
+        bangs: usize,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

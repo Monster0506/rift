@@ -33,6 +33,7 @@ impl BufferKindId {
     pub(crate) const IMAGE_VIEW: Self = Self(NonZeroU32::new(18).unwrap());
     pub(crate) const GIT_OUTPUT: Self = Self(NonZeroU32::new(19).unwrap());
     pub(crate) const FILE_PREVIEW: Self = Self(NonZeroU32::new(20).unwrap());
+    pub(crate) const REGISTERS: Self = Self(NonZeroU32::new(21).unwrap());
 
     const RESERVED_BUILTIN_END: u32 = 64;
 
@@ -293,6 +294,7 @@ pub(crate) enum ReloadDispatch {
     Directory,
     UndoTree,
     Messages,
+    Registers,
     Clipboard,
     Git,
     BufferList,
@@ -541,6 +543,12 @@ pub(super) struct BufferListState {
     pub(super) entries: Vec<DocumentId>,
 }
 pub(super) static BUFFER_LIST_STATE_KEY: StateKey<BufferListState> = StateKey::new("buffer_list");
+
+#[derive(Debug, Clone, Default)]
+pub(super) struct RegistersState {
+    pub(super) filter: Option<String>,
+}
+pub(super) static REGISTERS_STATE_KEY: StateKey<RegistersState> = StateKey::new("registers");
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct UndoFileViewState {
@@ -1296,6 +1304,23 @@ impl BufferKindRegistry {
             reload_dispatch: ReloadDispatch::BufferList,
             #[cfg(any(debug_assertions, test, feature = "plugins"))]
             state_key: BUFFER_LIST_STATE_KEY.id(),
+            #[cfg(feature = "plugins")]
+            owner: DescriptorOwner::BuiltIn,
+            tombstone: None,
+        })?;
+
+        self.register_builtin(KindDescriptor {
+            id: BufferKindId::REGISTERS,
+            name: "registers".into(),
+            policies: BufferPolicies::read_only_list(),
+            action_dispatch: ActionDispatch::Disabled,
+            save_dispatch: SaveDispatch::Reject,
+            display_name: DisplayNameStrategy::Label("[Registers]".into()),
+            help_lines: None,
+            on_close: CloseHandler::NOOP,
+            reload_dispatch: ReloadDispatch::Registers,
+            #[cfg(any(debug_assertions, test, feature = "plugins"))]
+            state_key: REGISTERS_STATE_KEY.id(),
             #[cfg(feature = "plugins")]
             owner: DescriptorOwner::BuiltIn,
             tombstone: None,

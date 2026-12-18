@@ -326,6 +326,14 @@ impl DocumentManager {
     }
 
     #[must_use]
+    pub(crate) fn find_registers_doc_id(&self) -> Option<DocumentId> {
+        self.documents
+            .iter()
+            .find(|(_, d)| d.is_registers())
+            .map(|(id, _)| *id)
+    }
+
+    #[must_use]
     pub(crate) fn find_messages_doc_id(&self) -> Option<DocumentId> {
         self.documents
             .iter()

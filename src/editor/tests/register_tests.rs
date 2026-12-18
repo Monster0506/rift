@@ -45,7 +45,7 @@ fn named(
     name: char,
 ) -> Option<(String, crate::wrap::RangeKind)> {
     let slot = u8::try_from(name).unwrap() - b'a';
-    editor.named_registers.get(slot).map(clip_text)
+    editor.registers.named.get(slot).map(clip_text)
 }
 
 fn ring_top(editor: &Editor<ReplayBackend<std::io::Sink>>) -> Option<String> {
@@ -139,6 +139,48 @@ fn the_dot_register_holds_the_text_typed_in_the_last_insert() {
 }
 
 #[test]
+fn the_registers_command_lists_every_register_in_use() {
+    let mut editor = new_editor("one\ttwo\nthree\n");
+    press(&mut editor, "\"ayyj\"byiwiX<Esc>/thr<Enter>:reg<Enter>");
+    assert!(editor.active_document().is_registers());
+    assert_eq!(
+        editor.active_document().buffer().to_string(),
+        "Type Name Content\n  \
+         c  \"0   three\n  \
+         l  \"1   one^Itwo^J\n  \
+         l  \"a   one^Itwo^J\n  \
+         c  \"b   three\n  \
+         c  \".   X\n  \
+         c  \":   reg\n  \
+         c  \"/   thr"
+    );
+}
+
+#[test]
+fn the_registers_command_filters_by_name_and_follows_changes() {
+    let mut editor = new_editor("one\ntwo\n");
+    let text_doc = editor.active_document_id();
+    press(&mut editor, "\"ayy:reg a:<Enter>");
+    let listing = editor.active_document_id();
+    assert_eq!(
+        editor.active_document().buffer().to_string(),
+        "Type Name Content\n  l  \"a   one^J\n  c  \":   reg a:"
+    );
+    editor.focus_document(text_doc).unwrap();
+    press(&mut editor, "j\"ayy");
+    let text = editor
+        .document_manager
+        .get_document(listing)
+        .unwrap()
+        .buffer()
+        .to_string();
+    assert_eq!(
+        text,
+        "Type Name Content\n  l  \"a   two^J\n  c  \":   reg a:"
+    );
+}
+
+#[test]
 fn putting_an_empty_register_changes_nothing() {
     for (keys, name) in [("\"bp", 'b'), ("\"_p", '_'), ("\"9p", '9'), ("\".p", '.')] {
         let mut editor = new_editor("one");
@@ -202,7 +244,7 @@ fn unnamed_and_zero_registers_yank_like_no_register() {
         let mut editor = new_editor("one\n");
         press(&mut editor, keys);
         assert_eq!(ring_top(&editor).as_deref(), Some("one\n"), "{keys}");
-        assert!((0..26).all(|slot| editor.named_registers.get(slot).is_none()));
+        assert!((0..26).all(|slot| editor.registers.named.get(slot).is_none()));
     }
 }
 

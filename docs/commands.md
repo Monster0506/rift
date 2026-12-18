@@ -28,6 +28,7 @@ A command can be typed by its full name, by an alias, or by any prefix that matc
 | `:undotree` | `ut` |  | Open undo tree visualization |
 | `:messages` | `mes` |  | Open messages log buffer |
 | `:clipboard` | `clip` |  | Open clipboard ring index buffer |
+| `:registers` | `reg` |  | List the registers, or only the named ones |
 | `:lsp` |  |  | LSP actions |
 | `:file` | `f` | directory | Open file explorer |
 | `:terminal` | `term` | file | Open terminal buffer |

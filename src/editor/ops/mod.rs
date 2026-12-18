@@ -9,6 +9,7 @@ mod lsp;
 pub(super) mod notify;
 mod options;
 pub(in crate::editor) mod quit;
+mod registers;
 pub(super) mod save;
 pub(super) mod search;
 pub(crate) mod windows;

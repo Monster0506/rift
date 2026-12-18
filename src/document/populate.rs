@@ -391,6 +391,32 @@ impl Document {
         self.history.mark_saved();
     }
 
+    pub(crate) fn populate_registers_buffer(
+        &mut self,
+        registers: &[crate::register::ListedRegister],
+    ) {
+        use crate::wrap::RangeKind;
+
+        let mut content = String::from("Type Name Content");
+        if registers.is_empty() {
+            content.push_str("\n(no registers in use)");
+        }
+        for register in registers {
+            let kind = match register.kind {
+                RangeKind::Charwise => 'c',
+                RangeKind::Linewise => 'l',
+                RangeKind::Blockwise => 'b',
+            };
+            let _ = write!(
+                content,
+                "\n  {kind}  \"{}   {}",
+                register.name, register.text
+            );
+        }
+        self.replace_content(&content, ContentKind::Render);
+        self.history.mark_saved();
+    }
+
     pub(crate) fn populate_buffer_list_buffer(
         &mut self,
         infos: &[crate::document::manager::BufferInfo],

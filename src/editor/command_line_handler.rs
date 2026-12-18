@@ -113,6 +113,7 @@ impl<T: TerminalBackend> Editor<T> {
             ParsedCommand::File { path, .. } => return self.open_explorer_from_command(path),
             ParsedCommand::UndoTree { .. } => self.open_undotree_split(),
             ParsedCommand::Messages { show_all, .. } => self.open_messages(show_all),
+            ParsedCommand::Registers { filter, .. } => self.open_registers(filter),
             ParsedCommand::Clipboard { .. } => self.open_clipboard(),
         }
         true

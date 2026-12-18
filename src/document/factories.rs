@@ -6,10 +6,11 @@ use crate::document::kind::BufferKind;
 use crate::document::runtime::{
     BufferListState, ClipboardState, DocumentHandle, FileState, GitBlameState,
     GitCommitMessageState, GitLogState, GitOutputState, GitRebaseTodoState, GitStatusState,
-    MessagesState, ScratchState, StateSlot, TerminalState, UndoTreeState, BUFFER_LIST_STATE_KEY,
-    CLIPBOARD_STATE_KEY, FILE_STATE_KEY, GIT_BLAME_STATE_KEY, GIT_COMMIT_MESSAGE_STATE_KEY,
-    GIT_LOG_STATE_KEY, GIT_OUTPUT_STATE_KEY, GIT_REBASE_TODO_STATE_KEY, GIT_STATUS_STATE_KEY,
-    MESSAGES_STATE_KEY, SCRATCH_STATE_KEY, TERMINAL_STATE_KEY, UNDO_TREE_STATE_KEY,
+    MessagesState, RegistersState, ScratchState, StateSlot, TerminalState, UndoTreeState,
+    BUFFER_LIST_STATE_KEY, CLIPBOARD_STATE_KEY, FILE_STATE_KEY, GIT_BLAME_STATE_KEY,
+    GIT_COMMIT_MESSAGE_STATE_KEY, GIT_LOG_STATE_KEY, GIT_OUTPUT_STATE_KEY,
+    GIT_REBASE_TODO_STATE_KEY, GIT_STATUS_STATE_KEY, MESSAGES_STATE_KEY, REGISTERS_STATE_KEY,
+    SCRATCH_STATE_KEY, TERMINAL_STATE_KEY, UNDO_TREE_STATE_KEY,
 };
 use crate::error::{ErrorType, RiftError};
 use crate::history::UndoTree;
@@ -387,6 +388,17 @@ impl Document {
         let mut doc = Self::panel_skeleton(id, buffer);
         doc.kind = BufferKind::messages();
         doc.state = StateSlot::new(MESSAGES_STATE_KEY, MessagesState { show_all });
+        Ok(doc)
+    }
+
+    pub(crate) fn new_registers(
+        id: super::DocumentId,
+        filter: Option<String>,
+    ) -> Result<Self, RiftError> {
+        let buffer = TextBuffer::new(1024)?;
+        let mut doc = Self::panel_skeleton(id, buffer);
+        doc.kind = BufferKind::registers();
+        doc.state = StateSlot::new(REGISTERS_STATE_KEY, RegistersState { filter });
         Ok(doc)
     }
 

@@ -67,6 +67,7 @@ impl<T: TerminalBackend> Editor<T> {
                 let capacity = self.state.settings.clipboard_ring_size();
                 if capacity != self.clipboard_ring.capacity() {
                     self.clipboard_ring.set_capacity(capacity);
+                    self.registers.changed = true;
                     self.refresh_clipboard_buffer_if_open();
                 }
             }

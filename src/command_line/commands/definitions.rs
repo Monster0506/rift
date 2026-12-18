@@ -539,6 +539,18 @@ fn parse_messages(
     ParsedCommand::Messages { show_all, bangs }
 }
 
+fn parse_registers(
+    _registry: &SettingsRegistry<UserSettings>,
+    args: &[&str],
+    bangs: usize,
+) -> ParsedCommand {
+    let filter = args.concat();
+    ParsedCommand::Registers {
+        filter: (!filter.is_empty()).then_some(filter),
+        bangs,
+    }
+}
+
 const fn parse_clipboard(
     _registry: &SettingsRegistry<UserSettings>,
     _args: &[&str],
@@ -1381,6 +1393,15 @@ pub(super) const COMMANDS: &[CommandDescriptor] = &[
         aliases: &["clip"],
         description: "Open clipboard ring index buffer",
         factory: Some(parse_clipboard),
+        subcommands: &[],
+        completion: N,
+        subcommand_prefix: "",
+    },
+    CommandDescriptor {
+        name: "registers",
+        aliases: &["reg"],
+        description: "List the registers, or only the named ones",
+        factory: Some(parse_registers),
         subcommands: &[],
         completion: N,
         subcommand_prefix: "",
