@@ -9,6 +9,7 @@ pub(crate) use crate::editor::ops::buffers::manager;
 pub(crate) mod ops;
 mod persistence;
 mod populate;
+mod registers;
 pub(crate) mod runtime;
 mod search;
 mod selection_render;

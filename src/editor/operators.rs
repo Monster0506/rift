@@ -367,9 +367,9 @@ impl<T: TerminalBackend> Editor<T> {
                     self.set_named_register(slot, Some(first.clone()));
                 }
                 for clip in rest.into_iter().rev() {
-                    self.yank(clip);
+                    self.yank_from_buffer(clip);
                 }
-                self.yank(first);
+                self.yank_from_buffer(first);
                 self.refresh_clipboard_buffer_if_open();
             }
             Some(OperatorClip::Panel(register)) => self.clipboard_panel_register = Some(register),

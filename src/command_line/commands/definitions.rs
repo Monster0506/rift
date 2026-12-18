@@ -1400,7 +1400,8 @@ pub(super) const COMMANDS: &[CommandDescriptor] = &[
     CommandDescriptor {
         name: "registers",
         aliases: &["reg"],
-        description: "List the registers, or only the named ones",
+        description:
+            "Edit named and numbered registers inline, optionally filtered by name. Use :w to save",
         factory: Some(parse_registers),
         subcommands: &[],
         completion: N,

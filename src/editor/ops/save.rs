@@ -586,6 +586,7 @@ impl<T: TerminalBackend> Editor<T> {
             SaveDispatch::Directory => self.apply_directory_diff(handle.doc_id(), force),
             SaveDispatch::Clipboard => self.apply_clipboard_diff(handle.doc_id()),
             SaveDispatch::ClipboardEntry => self.apply_clipboard_entry_save(handle.doc_id()),
+            SaveDispatch::Registers => self.save_registers(handle.doc_id()),
             SaveDispatch::GitCommitMessage => self.apply_git_commit_message(handle.doc_id()),
             SaveDispatch::GitRebaseTodo => self.apply_git_rebase_todo(handle.doc_id()),
             SaveDispatch::Disabled | SaveDispatch::Reject | SaveDispatch::File => {

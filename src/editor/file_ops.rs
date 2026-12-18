@@ -48,6 +48,17 @@ impl<T: TerminalBackend> Editor<T> {
         let Some(doc) = self.document_manager.get_document(buf) else {
             return Ok(());
         };
+        let check_unsaved = || {
+            if !force && (doc.is_dirty() || doc.has_pending_edits()) {
+                return Err(RiftError {
+                    severity: ErrorSeverity::Warning,
+                    kind: ErrorType::Execution,
+                    code: crate::constants::errors::UNSAVED_CHANGES.to_string(),
+                    message: crate::constants::errors::MSG_UNSAVED_CHANGES.to_string(),
+                });
+            }
+            Ok(())
+        };
         match doc.descriptor().reload_dispatch {
             ReloadDispatch::File => {
                 let Some(path) = doc.path() else {
@@ -57,20 +68,16 @@ impl<T: TerminalBackend> Editor<T> {
                         "No file name",
                     ));
                 };
-                if !force && (doc.is_dirty() || doc.has_pending_edits()) {
-                    return Err(RiftError {
-                        severity: ErrorSeverity::Warning,
-                        kind: ErrorType::Execution,
-                        code: crate::constants::errors::UNSAVED_CHANGES.to_string(),
-                        message: crate::constants::errors::MSG_UNSAVED_CHANGES.to_string(),
-                    });
-                }
+                check_unsaved()?;
                 self.start_file_load(buf, path.to_path_buf(), FileLoadMode::Reload);
             }
             ReloadDispatch::Directory => self.refresh_directory(buf),
             ReloadDispatch::UndoTree => self.refresh_undotree(buf),
             ReloadDispatch::Messages => self.refresh_messages_buffer(buf),
-            ReloadDispatch::Registers => self.refresh_registers_buffer(buf),
+            ReloadDispatch::Registers => {
+                check_unsaved()?;
+                self.refresh_registers_buffer(buf);
+            }
             ReloadDispatch::Clipboard => self.refresh_clipboard_buffer(buf),
             ReloadDispatch::Git => {
                 self.refresh_git_view(buf);

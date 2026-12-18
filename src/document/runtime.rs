@@ -269,6 +269,7 @@ pub(crate) enum SaveDispatch {
     Directory,
     Clipboard,
     ClipboardEntry,
+    Registers,
     GitCommitMessage,
     GitRebaseTodo,
     #[cfg(feature = "plugins")]
@@ -547,6 +548,11 @@ pub(super) static BUFFER_LIST_STATE_KEY: StateKey<BufferListState> = StateKey::n
 #[derive(Debug, Clone, Default)]
 pub(super) struct RegistersState {
     pub(super) filter: Option<String>,
+    pub(super) entries: Vec<(
+        crate::annotations::AnnotationId,
+        crate::register::ListedRegister,
+    )>,
+    pub(super) local_clip: Option<crate::clipboard::Clip>,
 }
 pub(super) static REGISTERS_STATE_KEY: StateKey<RegistersState> = StateKey::new("registers");
 
@@ -1312,9 +1318,12 @@ impl BufferKindRegistry {
         self.register_builtin(KindDescriptor {
             id: BufferKindId::REGISTERS,
             name: "registers".into(),
-            policies: BufferPolicies::read_only_list(),
+            policies: BufferPolicies {
+                ghost_cut: GhostCutPolicy::Deny,
+                ..BufferPolicies::writable_scratch_text()
+            },
             action_dispatch: ActionDispatch::Disabled,
-            save_dispatch: SaveDispatch::Reject,
+            save_dispatch: SaveDispatch::Registers,
             display_name: DisplayNameStrategy::Label("[Registers]".into()),
             help_lines: None,
             on_close: CloseHandler::NOOP,

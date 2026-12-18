@@ -506,6 +506,12 @@ impl<T: TerminalBackend> Editor<T> {
     fn take_put_source(&mut self) -> Option<PutSource> {
         use crate::register::Register;
         let Some(register) = self.input.register.take() else {
+            if let Some(clip) = self.active_document().register_local_clip() {
+                return Some(PutSource::Register {
+                    clip: clip.clone(),
+                    ring_index: None,
+                });
+            }
             return Some(PutSource::Default);
         };
         let clip = self.register_contents(register)?;

@@ -115,7 +115,6 @@ pub enum Anchor {
 
 impl Anchor {
     #[must_use]
-    #[cfg(any(feature = "plugins", test))]
     pub(crate) const fn point(offset: usize) -> Self {
         Self::Point(Marker::left(offset))
     }

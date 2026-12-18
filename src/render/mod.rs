@@ -1144,16 +1144,47 @@ fn render_line(
         current_visual_col = next_visual_col;
     }
 
-    let mut tail_col = rendered_col + config.gutter_width;
-    let line_end_visible = reached_line_end && current_visual_col >= left_col;
+    finish_render_line(
+        frame,
+        ctx,
+        config,
+        &inline_cols,
+        rendered_col + config.gutter_width,
+        reached_line_end && current_visual_col >= left_col,
+    );
+}
+
+fn finish_render_line(
+    frame: &mut crate::paint::PaintFrame,
+    ctx: &DrawContext,
+    config: &RenderLineConfig,
+    inline_cols: &[(Option<usize>, Option<usize>)],
+    mut content_end_col: usize,
+    line_end_visible: bool,
+) {
+    let inline = ctx.annotation_inline.unwrap_or(&[]);
+    if line_end_visible && !inline.is_empty() {
+        let end = ctx
+            .buf
+            .line_index
+            .get_end(config.line_num, ctx.buf.len())
+            .unwrap_or(ctx.buf.len());
+        content_end_col += draw_leading_inline(
+            frame,
+            config,
+            inline,
+            ctx.buf.char_to_byte(end),
+            content_end_col,
+        );
+    }
+    let mut tail_col = content_end_col;
     if let Some(adornments) = ctx.annotation_adornments.filter(|_| line_end_visible) {
         if let Some((_, text, color)) = adornments.iter().find(|(l, _, _)| *l == config.line_num) {
             tail_col = render_trailing_adornment(frame, config, tail_col, text, *color);
         }
     }
 
-    let content_end_col = rendered_col + config.gutter_width;
-    draw_inline_tails(frame, config, inline, &inline_cols, content_end_col);
+    draw_inline_tails(frame, config, inline, inline_cols, content_end_col);
     fill_blank_from(frame, config, tail_col);
 }
 

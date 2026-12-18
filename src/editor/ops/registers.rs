@@ -1,6 +1,10 @@
 use super::super::Editor;
 use crate::character::Character;
-use crate::register::ListedRegister;
+use crate::clipboard::Clip;
+use crate::document::runtime::SaveResult;
+use crate::document::DocumentId;
+use crate::notification::NotificationType;
+use crate::register::{ListedRegister, Register};
 use crate::term::TerminalBackend;
 use crate::wrap::RangeKind;
 
@@ -39,28 +43,51 @@ impl<T: TerminalBackend> Editor<T> {
 
     fn listed_registers(&self, filter: Option<&str>) -> Vec<ListedRegister> {
         let wanted = |name: char| filter.is_none_or(|names| names.contains(name));
-        let clips = ('0'..='9')
+        let ring = (0..10)
             .zip(self.clipboard_ring.entries())
-            .chain(self.registers.named.iter())
-            .filter(|(name, _)| wanted(*name))
-            .map(|(name, clip)| {
-                ListedRegister::new(name, clip.kind(), clip.text().iter().copied())
+            .filter_map(|(index, clip)| {
+                let register = Register::Numbered(index);
+                wanted(register.name()).then(|| ListedRegister {
+                    register,
+                    clip: Some(clip.clone()),
+                })
             });
+        let named = (0..26).filter_map(|slot| {
+            let register = Register::Named(slot);
+            let clip = self.registers.named.get(slot);
+            (wanted(register.name()) && (clip.is_some() || filter.is_some())).then(|| {
+                ListedRegister {
+                    register,
+                    clip: clip.cloned(),
+                }
+            })
+        });
         let text = self
             .text_registers()
             .filter(|(name, _)| wanted(*name))
-            .map(|(name, text)| {
-                ListedRegister::new(name, RangeKind::Charwise, text.chars().map(Character::from))
+            .map(|(name, text)| ListedRegister {
+                register: Register::from_char(name).unwrap(),
+                clip: Some(Clip::new(
+                    text.chars().map(Character::from).collect(),
+                    RangeKind::Charwise,
+                )),
             });
-        clips.chain(text).collect()
+        ring.chain(named).chain(text).collect()
     }
 
     pub(in crate::editor) fn open_registers(&mut self, filter: Option<String>) {
         if let Some(id) = self.document_manager.find_registers_doc_id() {
             if let Some(doc) = self.document_manager.get_document_mut(id) {
-                doc.set_registers_filter(filter);
+                if doc.is_dirty() || doc.has_pending_edits() {
+                    self.notify(
+                        NotificationType::Warning,
+                        "Save register edits with :w or discard them with :e!".to_string(),
+                    );
+                } else {
+                    doc.set_registers_filter(filter);
+                    self.refresh_registers_buffer(id);
+                }
             }
-            self.refresh_registers_buffer(id);
             if let Err(error) = self.focus_document(id) {
                 self.notify_error(error);
             }
@@ -75,11 +102,58 @@ impl<T: TerminalBackend> Editor<T> {
             }
         };
         let listed = self.listed_registers(doc.registers_filter().as_deref());
-        doc.populate_registers_buffer(&listed);
+        doc.populate_registers_buffer(listed);
         self.open_buffer(doc, crate::document::manager::Placement::Background);
         if let Err(error) = self.focus_document(id) {
             self.notify_error(error);
         }
+    }
+
+    pub(super) fn save_registers(&mut self, id: DocumentId) -> SaveResult {
+        let Some(doc) = self.document_manager.get_document_mut(id) else {
+            return SaveResult::Failed;
+        };
+        doc.checkpoint_edit_session();
+        let changes = match doc.register_changes(&self.registers.named, &self.clipboard_ring) {
+            Ok(changes) => changes,
+            Err(message) => {
+                self.notify(NotificationType::Error, message);
+                return SaveResult::Failed;
+            }
+        };
+        let mut ring_changed = false;
+        let mut cleared = false;
+        for change in changes {
+            cleared |= change.clip.is_none();
+            match change.register {
+                Register::Named(slot) => {
+                    if let Err(err) = self.registers.named.save_edit(slot, change.clip.clone()) {
+                        self.notify(
+                            NotificationType::Error,
+                            format!("Could not save register {}: {err}", change.register.name()),
+                        );
+                        return SaveResult::Failed;
+                    }
+                }
+                Register::Numbered(index) => {
+                    self.clipboard_ring
+                        .edit_entry(usize::from(index), change.clip.clone());
+                    ring_changed = true;
+                }
+                _ => unreachable!(),
+            }
+            self.registers.revision += 1;
+            doc.register_edit_saved(change);
+        }
+        doc.history.mark_saved();
+        self.registers.listed_revision = self.registers.revision;
+        if cleared {
+            self.refresh_registers_buffer(id);
+        }
+        if ring_changed {
+            self.refresh_clipboard_buffer_if_open();
+        }
+        SaveResult::Saved
     }
 
     pub(in crate::editor) fn refresh_registers_buffer(&mut self, id: crate::document::DocumentId) {
@@ -93,7 +167,7 @@ impl<T: TerminalBackend> Editor<T> {
         let listed = self.listed_registers(filter.as_deref());
         if let Some(doc) = self.document_manager.get_document_mut(id) {
             let cursor = doc.buffer().cursor();
-            doc.populate_registers_buffer(&listed);
+            doc.populate_registers_buffer(listed);
             let len = doc.buffer().len();
             let _ = doc.set_cursor(
                 cursor.min(len.saturating_sub(1)),
@@ -107,6 +181,13 @@ impl<T: TerminalBackend> Editor<T> {
         let Some(id) = self.document_manager.find_registers_doc_id() else {
             return;
         };
+        if self
+            .document_manager
+            .get_document(id)
+            .is_some_and(|doc| doc.is_dirty() || doc.has_pending_edits())
+        {
+            return;
+        }
         self.refresh_registers_buffer(id);
         if self
             .split_tree

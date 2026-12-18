@@ -108,6 +108,18 @@ impl ClipboardRing {
         self.revision
     }
 
+    pub(crate) fn edit_entry(&mut self, index: usize, clip: Option<Clip>) {
+        if let Some(clip) = clip {
+            self.entries[index] = clip;
+        } else {
+            self.entries.remove(index);
+        }
+        #[cfg(feature = "plugins")]
+        {
+            self.revision += 1;
+        }
+    }
+
     pub(crate) fn replace_entries(&mut self, ring: Self) {
         self.entries = ring.entries;
         #[cfg(feature = "plugins")]

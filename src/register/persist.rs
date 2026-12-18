@@ -76,11 +76,21 @@ impl NamedRegisters {
         }
     }
 
-    pub(crate) fn set(&mut self, slot: u8, clip: Option<Clip>) -> io::Result<()> {
-        self.slots[usize::from(slot)] = clip;
+    fn store(&self, slot: u8, clip: Option<&Clip>) -> io::Result<()> {
         if let Some(dir) = &self.directory {
-            save_clip(dir, Register::Named(slot).name(), self.get(slot))?;
+            save_clip(dir, Register::Named(slot).name(), clip)?;
         }
         Ok(())
+    }
+
+    pub(crate) fn save_edit(&mut self, slot: u8, clip: Option<Clip>) -> io::Result<()> {
+        self.store(slot, clip.as_ref())?;
+        self.slots[usize::from(slot)] = clip;
+        Ok(())
+    }
+
+    pub(crate) fn set(&mut self, slot: u8, clip: Option<Clip>) -> io::Result<()> {
+        self.slots[usize::from(slot)] = clip;
+        self.store(slot, self.get(slot))
     }
 }

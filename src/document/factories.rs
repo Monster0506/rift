@@ -398,7 +398,13 @@ impl Document {
         let buffer = TextBuffer::new(1024)?;
         let mut doc = Self::panel_skeleton(id, buffer);
         doc.kind = BufferKind::registers();
-        doc.state = StateSlot::new(REGISTERS_STATE_KEY, RegistersState { filter });
+        doc.state = StateSlot::new(
+            REGISTERS_STATE_KEY,
+            RegistersState {
+                filter,
+                ..RegistersState::default()
+            },
+        );
         Ok(doc)
     }
 

@@ -215,14 +215,7 @@ fn the_registers_command_lists_every_register_in_use() {
     assert!(editor.active_document().is_registers());
     assert_eq!(
         editor.active_document().buffer().to_string(),
-        "Type Name Content\n  \
-         c  \"0   three\n  \
-         l  \"1   one^Itwo^J\n  \
-         l  \"a   one^Itwo^J\n  \
-         c  \"b   three\n  \
-         c  \".   X\n  \
-         c  \":   reg\n  \
-         c  \"/   thr"
+        "three\none\ttwo\none\ttwo\nthree\nX\nreg\nthr"
     );
 }
 
@@ -232,10 +225,7 @@ fn the_registers_command_filters_by_name_and_follows_changes() {
     let text_doc = editor.active_document_id();
     press(&mut editor, "\"ayy:reg a:<Enter>");
     let listing = editor.active_document_id();
-    assert_eq!(
-        editor.active_document().buffer().to_string(),
-        "Type Name Content\n  l  \"a   one^J\n  c  \":   reg a:"
-    );
+    assert_eq!(editor.active_document().buffer().to_string(), "one\nreg a:");
     editor.focus_document(text_doc).unwrap();
     press(&mut editor, "j\"ayy");
     let text = editor
@@ -244,10 +234,150 @@ fn the_registers_command_filters_by_name_and_follows_changes() {
         .unwrap()
         .buffer()
         .to_string();
-    assert_eq!(
-        text,
-        "Type Name Content\n  l  \"a   two^J\n  c  \":   reg a:"
+    assert_eq!(text, "two\nreg a:");
+}
+
+#[test]
+fn inline_register_edits_follow_annotations_across_lines_and_restart() {
+    use crate::wrap::RangeKind::{Charwise, Linewise};
+    let dir = tempfile::tempdir().unwrap();
+    let mut editor = new_editor("one\ttwo\nthree\n");
+    editor.load_named_registers(dir.path().to_owned());
+    press(&mut editor, "\"ayyj\"byiw:reg ab<Enter>");
+    let listing = editor.active_document_id();
+    press(
+        &mut editor,
+        "Iλ<Esc>A!<Enter>more<Esc>jIbefore-<Esc>A-after<Esc>",
     );
+    assert_eq!(editor.active_document_id(), listing);
+    assert_eq!(
+        editor.active_document().buffer().to_string(),
+        "λone\ttwo!\nmore\nbefore-three-after"
+    );
+    assert!(editor.active_document().is_dirty());
+    assert_eq!(named(&editor, 'a').unwrap().0, "one\ttwo\n");
+    press(&mut editor, ":w<Enter>");
+    assert!(!editor.active_document().is_dirty());
+    assert_eq!(ring_top(&editor).as_deref(), Some("three"));
+    let mut reopened = new_editor("");
+    reopened.load_named_registers(dir.path().to_owned());
+    assert_eq!(
+        named(&reopened, 'a'),
+        Some(("λone\ttwo!\nmore\n".into(), Linewise))
+    );
+    assert_eq!(
+        named(&reopened, 'b'),
+        Some(("before-three-after".into(), Charwise))
+    );
+}
+
+#[test]
+fn inline_register_undo_and_redo_survive_a_write() {
+    let mut editor = new_editor("word");
+    press(
+        &mut editor,
+        "\"ayiw:reg a<Enter>Istart-<Esc>A-end<Esc>u:w<Enter>",
+    );
+    assert_eq!(named(&editor, 'a').unwrap().0, "start-word");
+    press(&mut editor, "<C-r>:w<Enter>");
+    assert_eq!(named(&editor, 'a').unwrap().0, "start-word-end");
+    press(&mut editor, "u:w<Enter>");
+    assert_eq!(named(&editor, 'a').unwrap().0, "start-word");
+}
+
+#[test]
+fn editing_the_ring_does_not_push_cuts_into_it_or_change_named_copies() {
+    let mut editor = new_editor("first\nsecond\nthird\n");
+    press(
+        &mut editor,
+        "yyj\"ayyjyy:reg 012<Enter>Inew-<Esc>j0xjA!<Esc>:w<Enter>",
+    );
+    assert_eq!(
+        editor
+            .clipboard_ring
+            .entries()
+            .iter()
+            .map(|c| clip_text(c).0)
+            .collect::<Vec<_>>(),
+        ["new-third\n", "econd\n", "first!\n"]
+    );
+    assert_eq!(named(&editor, 'a').unwrap().0, "second\n");
+    press(&mut editor, "ggddjA2<Esc>:w<Enter>");
+    assert_eq!(
+        editor
+            .clipboard_ring
+            .entries()
+            .iter()
+            .map(|c| clip_text(c).0)
+            .collect::<Vec<_>>(),
+        ["econd\n", "first!2\n"]
+    );
+}
+
+#[test]
+fn register_filter_creates_empty_named_slots_and_emptying_one_clears_it() {
+    let mut editor = new_editor("");
+    press(&mut editor, ":reg z<Enter>Afresh<Esc>:w<Enter>");
+    assert_eq!(named(&editor, 'z').unwrap().0, "fresh");
+    press(&mut editor, "dd:w<Enter>");
+    assert_eq!(named(&editor, 'z'), None);
+}
+
+#[test]
+fn a_dirty_register_buffer_survives_refresh_and_rejects_stale_writes() {
+    let mut editor = new_editor("one\ntwo\n");
+    let source = editor.active_document_id();
+    press(&mut editor, "\"ayy:reg a<Enter>A!<Esc>");
+    editor.focus_document(source).unwrap();
+    press(&mut editor, "j\"ayy:reg b<Enter>");
+    assert_eq!(editor.active_document().buffer().to_string(), "one!");
+    press(&mut editor, ":e<Enter>");
+    assert_eq!(editor.active_document().buffer().to_string(), "one!");
+    press(&mut editor, "<Esc>:w<Enter>");
+    assert_eq!(named(&editor, 'a').unwrap().0, "two\n");
+    assert_eq!(editor.active_document().buffer().to_string(), "one!");
+    assert!(editor.active_document().is_dirty());
+    assert!(
+        notifications(&editor)
+            .iter()
+            .any(|m| m.contains("Register a changed")),
+        "{:?}",
+        notifications(&editor)
+    );
+    press(&mut editor, "<Esc>:e!<Enter>");
+    assert_eq!(editor.active_document().buffer().to_string(), "two");
+    assert!(!editor.active_document().is_dirty());
+}
+
+#[test]
+fn register_write_validates_the_whole_buffer_before_applying_edits() {
+    let mut editor = new_editor("abc");
+    press(
+        &mut editor,
+        "\"ayiw:reg a:<Enter>A!<Esc>jIbad<Esc>:w<Enter>",
+    );
+    assert_eq!(named(&editor, 'a').unwrap().0, "abc");
+    assert!(editor.active_document().is_dirty());
+    assert!(notifications(&editor)
+        .iter()
+        .any(|m| m.contains("Register : is read-only")));
+}
+
+#[test]
+fn failed_register_write_preserves_the_edit_for_retry() {
+    let mut editor = new_editor("test");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("registers");
+    editor.load_named_registers(path.clone());
+    press(&mut editor, ":reg a<Enter>Ivalue<Esc>");
+    std::fs::write(&path, "blocked").unwrap();
+    press(&mut editor, ":w<Enter>");
+    assert!(editor.active_document().is_dirty());
+    assert!(named(&editor, 'a').is_none());
+    std::fs::remove_file(&path).unwrap();
+    press(&mut editor, ":w<Enter>");
+    assert_eq!(named(&editor, 'a').unwrap().0, "value");
+    assert!(!editor.active_document().is_dirty());
 }
 
 #[test]

@@ -65,35 +65,10 @@ pub(crate) fn typed_text(commands: &[crate::command::Command]) -> String {
     text
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ListedRegister {
-    pub(crate) name: char,
-    pub(crate) kind: crate::wrap::RangeKind,
-    pub(crate) text: String,
-}
-
-impl ListedRegister {
-    pub(crate) fn new(
-        name: char,
-        kind: crate::wrap::RangeKind,
-        text: impl IntoIterator<Item = crate::character::Character>,
-    ) -> Self {
-        use crate::character::Character;
-        let mut shown = String::new();
-        for ch in text {
-            match ch {
-                Character::Newline => shown.push_str("^J"),
-                Character::Tab => shown.push_str("^I"),
-                other => {
-                    let _ = other.render(&mut shown);
-                }
-            }
-        }
-        Self {
-            name,
-            kind,
-            text: shown,
-        }
-    }
+    pub(crate) register: Register,
+    pub(crate) clip: Option<crate::clipboard::Clip>,
 }
 
 #[derive(Default)]
@@ -111,6 +86,7 @@ pub(crate) struct NamedRegisters {
 }
 
 impl NamedRegisters {
+    #[cfg(any(feature = "plugins", test))]
     pub(crate) fn iter(&self) -> impl Iterator<Item = (char, &crate::clipboard::Clip)> {
         ('a'..='z')
             .zip(&self.slots)

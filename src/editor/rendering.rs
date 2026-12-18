@@ -825,7 +825,7 @@ impl<T: TerminalBackend> Editor<T> {
         let annotation_inline = annotations.inline_adornments(
             state.settings.syntax_colors(),
             Some(kind_registry),
-            start_byte..end_byte,
+            start_byte..end_byte.saturating_add(1),
         );
         let annotation_concealed =
             Self::concealed_outside_cursor_line(buffer, annotations, start_byte..end_byte);
@@ -1455,7 +1455,7 @@ impl<T: TerminalBackend> Editor<T> {
         let annotation_inline = annotations.inline_adornments(
             state.settings.syntax_colors(),
             Some(kind_registry),
-            start_byte..end_byte,
+            start_byte..end_byte.saturating_add(1),
         );
         let annotation_concealed =
             Self::concealed_outside_cursor_line(buffer, annotations, start_byte..end_byte);

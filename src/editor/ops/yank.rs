@@ -5,6 +5,14 @@ use crate::plugin::events::EventPayload;
 use crate::term::TerminalBackend;
 
 impl<T: TerminalBackend> Editor<T> {
+    pub(in crate::editor) fn yank_from_buffer(&mut self, clip: Clip) {
+        if self.active_doc_is(crate::document::Document::is_registers) {
+            self.active_document().set_register_local_clip(clip);
+        } else {
+            self.yank(clip);
+        }
+    }
+
     pub(crate) fn yank(&mut self, clip: Clip) {
         self.explorer_register = None;
         #[cfg(feature = "plugins")]

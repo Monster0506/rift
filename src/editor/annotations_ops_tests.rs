@@ -590,6 +590,26 @@ fn cursor_clears_leading_marker() {
 }
 
 #[test]
+fn leading_labels_are_visible_on_empty_lines_and_at_end_of_buffer() {
+    use crate::annotations::presentation::{Adornment, Placement, Presentation};
+    for (text, offset) in [("", 0), ("\nnext", 0), ("λ", 2)] {
+        let mut editor = editor_with_text(text);
+        editor.active_document().annotate(
+            Annotation::new(
+                Kind::new("ui.label"),
+                Anchor::point(offset),
+                AnnotationOwner::User,
+            )
+            .with_presentation(
+                Presentation::default().with_adornment(Adornment::new("label", Placement::Leading)),
+            ),
+        );
+        let output = screen(&mut editor);
+        assert_eq!(output.matches("label").count(), 1, "{output}");
+    }
+}
+
+#[test]
 fn leading_adornment_inserts_and_shifts_content() {
     use crate::annotations::kind::Kind;
     use crate::annotations::presentation::{Adornment, Placement, Presentation};

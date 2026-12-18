@@ -380,7 +380,7 @@ impl<T: TerminalBackend> Editor<T> {
             self.set_named_register(slot, Some(clip.clone()));
         }
         for clip in clips {
-            self.yank(clip);
+            self.yank_from_buffer(clip);
         }
         self.refresh_clipboard_buffer_if_open();
         handled
