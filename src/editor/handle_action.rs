@@ -59,7 +59,8 @@ impl<T: TerminalBackend> Editor<T> {
                 | EditorAction::EnterVisualBlock
                 | EditorAction::RegionBankOccurrenceNext
                 | EditorAction::RegionBankOccurrencePrev
-        ) || self.current_mode.is_visual();
+        ) || (self.current_mode.is_visual()
+            && !matches!(editor_action, EditorAction::DotRepeat));
         if is_region_building && !self.dot_repeat.is_replaying() {
             self.region_build_recording.push(action.clone());
         }

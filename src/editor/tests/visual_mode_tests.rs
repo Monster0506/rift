@@ -290,6 +290,19 @@ fn undo_in_visual_mode_leaves_no_selection_behind() {
 }
 
 #[test]
+fn dot_pressed_in_visual_mode_is_not_replayed_by_the_next_dot() {
+    assert_eq!(
+        run("a\nb\nc\nd", "V.d."),
+        ("c\nd".to_string(), Mode::Normal)
+    );
+    assert_eq!(
+        run("a\nb\nc\nd", "V.y."),
+        ("a\nb\nc\nd".to_string(), Mode::Normal)
+    );
+    assert_eq!(run("ab", "v.IX<Esc>."), ("XXab".to_string(), Mode::Normal));
+}
+
+#[test]
 fn visual_change_dot_repeats_selection_deletion_and_inserted_text() {
     assert_eq!(
         run("abc def", "vlcX<Esc>w."),
