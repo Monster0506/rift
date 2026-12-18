@@ -287,6 +287,12 @@ These bindings apply only in a buffer of the named kind, on top of the mode bind
 | `<Enter>` | `undotree:select` | Go to the undo state under the cursor |
 | `<Esc>` | `undotree:close` | Close the undo tree |
 
+### `registers`
+
+| Keys | Action | Description |
+| :-- | :--- | :--- |
+| `<Esc>` | `registers:close` | Close the registers buffer and return to the previous buffer |
+
 ### `clipboard`
 
 | Keys | Action | Description |

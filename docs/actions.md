@@ -327,6 +327,12 @@ These actions work only in a buffer of one kind. Map them with the `kind` option
 | :-- | :--- |
 | `messages:refresh` | Reload the message log |
 
+### `registers`
+
+| Action | Description |
+| :-- | :--- |
+| `registers:close` | Close the registers buffer and return to the previous buffer |
+
 ### `clipboard`
 
 | Action | Description |

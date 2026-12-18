@@ -172,6 +172,7 @@ impl WindowOption {
 
 pub(crate) struct Window {
     pub(crate) document_id: DocumentId,
+    pub(in crate::editor) previous_document_id: Option<DocumentId>,
     pub(crate) viewport: Viewport,
     pub(crate) options: WindowOptions,
     pub(super) saved_cursor: Option<usize>,
@@ -182,6 +183,7 @@ impl Window {
     pub(crate) fn new(document_id: DocumentId, rows: usize, cols: usize) -> Self {
         Self {
             document_id,
+            previous_document_id: None,
             viewport: Viewport::new(rows, cols),
             options: WindowOptions::default(),
             saved_cursor: None,

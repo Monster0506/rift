@@ -61,6 +61,7 @@ pub(crate) enum KindOp {
     UndoTreeNext,
     UndoTreePrev,
     MessagesRefresh,
+    RegistersClose,
     ClipboardSelect,
     ClipboardNew,
     ClipboardRefresh,
@@ -129,6 +130,9 @@ kind_actions! {
     }
     MESSAGES_ACTIONS "messages" {
         "messages:refresh" => MessagesRefresh "Editor::refresh_messages" "Reload the message log";
+    }
+    REGISTERS_ACTIONS "registers" {
+        "registers:close" => RegistersClose "Editor::do_buffer_delete" "Close the registers buffer and return to the previous buffer";
     }
     CLIPBOARD_ACTIONS "clipboard" {
         "clipboard:select" => ClipboardSelect "Editor::clipboard_select" "Edit the clipboard entry under the cursor";

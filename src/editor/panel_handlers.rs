@@ -22,6 +22,7 @@ impl<T: TerminalBackend> Editor<T> {
             KindOp::UndoTreeNext => self.handle_undotree_move(1),
             KindOp::UndoTreePrev => self.handle_undotree_move(-1),
             KindOp::MessagesRefresh => self.refresh_messages_buffer_if_open(),
+            KindOp::RegistersClose => self.do_buffer_delete(None, false),
             KindOp::ClipboardSelect => self.handle_clipboard_select(),
             KindOp::ClipboardNew => self.handle_clipboard_new(),
             KindOp::ClipboardRefresh => self.refresh_clipboard_buffer_if_open(),

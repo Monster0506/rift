@@ -1319,7 +1319,7 @@ impl BufferKindRegistry {
                 ghost_cut: GhostCutPolicy::Deny,
                 ..BufferPolicies::writable_scratch_text()
             },
-            action_dispatch: ActionDispatch::Disabled,
+            action_dispatch: ActionDispatch::Native(table::REGISTERS_ACTIONS),
             save_dispatch: SaveDispatch::Registers,
             display_name: DisplayNameStrategy::Label("[Registers]".into()),
             help_lines: None,

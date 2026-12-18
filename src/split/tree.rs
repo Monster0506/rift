@@ -723,6 +723,7 @@ impl SplitTree {
             .get_mut(&id)
             .filter(|w| w.document_id != doc_id)
         {
+            w.previous_document_id = Some(w.document_id);
             w.document_id = doc_id;
             w.saved_cursor = None;
             w.viewport.set_scroll_position(scroll);

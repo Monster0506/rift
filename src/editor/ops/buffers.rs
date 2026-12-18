@@ -2,7 +2,7 @@
 pub(crate) mod manager;
 
 use super::super::Editor;
-use crate::document::runtime::DocumentHandle;
+use crate::document::runtime::{BufferKindId, DocumentHandle};
 use crate::document::DocumentId;
 use crate::error::{ErrorType, RiftError};
 use crate::term::TerminalBackend;
@@ -250,7 +250,13 @@ impl<T: TerminalBackend> Editor<T> {
             self.remove_buffer(plan, kind_id, id, None);
             return Ok(());
         }
-        let replacement = self.closed_buffer_replacement(id, active, plan.replacement)?;
+        let planned = if active == id {
+            self.previous_view_buffer(kind_id, self.split_tree.focused_window_id())
+                .or(plan.replacement)
+        } else {
+            plan.replacement
+        };
+        let replacement = self.closed_buffer_replacement(id, active, planned)?;
         if active == id {
             let window = self.split_tree.focused_window_id();
             self.focus_document_with(replacement, |editor| {
@@ -285,6 +291,20 @@ impl<T: TerminalBackend> Editor<T> {
         {
             self.search_highlights_synced = None;
         }
+    }
+
+    fn previous_view_buffer(
+        &self,
+        closing: BufferKindId,
+        window: crate::split::window::WindowId,
+    ) -> Option<DocumentId> {
+        if closing != BufferKindId::REGISTERS {
+            return None;
+        }
+        let previous = self.split_tree.get_window(window)?.previous_document_id?;
+        self.document_manager.get_document(previous)?;
+        self.window_accepts_buffer(window, previous)
+            .then_some(previous)
     }
 
     fn closed_buffer_replacement(
@@ -331,7 +351,10 @@ impl<T: TerminalBackend> Editor<T> {
     ) {
         if let Some(replacement) = replacement {
             for window in self.split_tree.windows_for_document(id) {
-                self.show_in_window(window, replacement);
+                let target = self
+                    .previous_view_buffer(kind_id, window)
+                    .unwrap_or(replacement);
+                self.show_in_window(window, target);
             }
         }
         let Some(removed) = self.document_manager.commit_removal(plan) else {

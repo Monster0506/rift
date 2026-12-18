@@ -14,6 +14,7 @@ const TN: Contexts = &[KeyContext::TerminalNormal];
 const V: Contexts = &[KeyContext::Visual];
 const DIRECTORY: Contexts = &[KeyContext::Buffer(BufferKindId::DIRECTORY)];
 const UNDO_TREE: Contexts = &[KeyContext::Buffer(BufferKindId::UNDO_TREE)];
+const REGISTERS: Contexts = &[KeyContext::Buffer(BufferKindId::REGISTERS)];
 const CLIPBOARD: Contexts = &[KeyContext::Buffer(BufferKindId::CLIPBOARD)];
 const CLIPBOARD_ENTRY: Contexts = &[KeyContext::Buffer(BufferKindId::CLIPBOARD_ENTRY)];
 const LOCATION_LIST: Contexts = &[KeyContext::Buffer(BufferKindId::LOCATION_LIST)];
@@ -194,6 +195,7 @@ pub(crate) const DEFAULT_BINDINGS: &[(Contexts, &str, &str, &str)] = &[
     (UNDO_TREE, "k", "undotree:prev", "Move to the previous undo state"),
     (UNDO_TREE, "<Enter>", "undotree:select", "Go to the undo state under the cursor"),
     (UNDO_TREE, "<Esc>", "undotree:close", "Close the undo tree"),
+    (REGISTERS, "<Esc>", "registers:close", "Close the registers buffer and return to the previous buffer"),
     (CLIPBOARD, "n", "clipboard:new", "Start a new clipboard entry"),
     (CLIPBOARD, "r", "clipboard:refresh", "Reload the clipboard ring"),
     (CLIPBOARD, "<Enter>", "clipboard:select", "Edit the clipboard entry under the cursor"),

@@ -209,6 +209,69 @@ fn the_dot_register_holds_the_text_typed_in_the_last_insert() {
 }
 
 #[test]
+fn normal_escape_closes_registers_and_restores_the_opening_view_not_the_adjacent_tab() {
+    use crate::document::{manager::Placement, Document};
+    let mut editor = new_editor(&"long line\n".repeat(90));
+    let original = editor.active_document_id();
+    let other = Document::new(editor.document_manager.next_id()).unwrap();
+    editor.open_buffer(other, Placement::Background);
+    press(&mut editor, "60Gll");
+    editor.update_and_render().unwrap();
+    let cursor = editor.active_document().buffer().cursor();
+    let scroll = editor.focused_viewport().scroll_position();
+    press(&mut editor, ":reg<Enter>:reg a<Enter>");
+    let listing = editor.active_document_id();
+    press(&mut editor, "<Esc>");
+    assert_eq!(editor.active_document_id(), original);
+    assert_eq!(editor.active_document().buffer().cursor(), cursor);
+    assert_eq!(editor.focused_viewport().scroll_position(), scroll);
+    assert!(editor.document_manager.get_document(listing).is_none());
+    assert!(!editor.exit_requested());
+}
+
+#[test]
+fn register_escape_exits_insert_and_visual_before_dismissing_and_keeps_unsaved_changes() {
+    let mut editor = new_editor("source");
+    let original = editor.active_document_id();
+    press(&mut editor, ":reg a<Enter>Iedited<Esc>");
+    assert!(editor.active_document().is_registers());
+    assert_eq!(editor.current_mode, crate::mode::Mode::Normal);
+    press(&mut editor, "<Esc>");
+    assert!(editor.active_document().is_dirty());
+    assert_eq!(editor.active_document().buffer().to_string(), "edited");
+    assert!(named(&editor, 'a').is_none());
+    press(&mut editor, ":w<Enter>v<Esc>");
+    assert!(editor.active_document().is_registers());
+    press(&mut editor, "<Esc>");
+    assert_eq!(editor.active_document_id(), original);
+    assert_eq!(named(&editor, 'a').unwrap().0, "edited");
+}
+
+#[test]
+fn register_escape_restores_each_split_without_closing_a_window() {
+    use crate::document::{manager::Placement, Document};
+    let mut editor = new_editor("left");
+    let left = editor.split_tree.focused_window_id();
+    let first = editor.active_document_id();
+    let other = Document::new(editor.document_manager.next_id()).unwrap();
+    let second = editor.open_buffer(other, Placement::Background);
+    let right = editor
+        .split_window(crate::split::tree::SplitDirection::Vertical, second)
+        .unwrap();
+    press(&mut editor, ":reg<Enter>");
+    editor.focus_window(left);
+    press(&mut editor, ":reg<Enter><Esc>");
+    assert_eq!(editor.split_tree.focused_window_id(), left);
+    assert_eq!(editor.split_tree.window_count(), 2);
+    assert_eq!(editor.active_document_id(), first);
+    assert_eq!(
+        editor.split_tree.get_window(right).unwrap().document_id,
+        second
+    );
+    assert!(editor.document_manager.find_registers_doc_id().is_none());
+}
+
+#[test]
 fn the_registers_command_lists_every_register_in_use() {
     let mut editor = new_editor("one\ttwo\nthree\n");
     press(&mut editor, "\"ayyj\"byiwiX<Esc>/thr<Enter>:reg<Enter>");
