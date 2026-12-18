@@ -112,6 +112,7 @@ Some ids appear twice, once without arguments and once with them (`history:undo_
 | `editor:delete` | `motion`: motion | Delete over a motion |
 | `editor:change_line_end` |  | Change to the end of the line |
 | `editor:delete_line_end` |  | Delete to the end of the line |
+| `editor:yank_line_end` |  | Yank to the end of the line |
 | `editor:insert` | `ch`: char | Insert a character |
 | `editor:quit_key` |  | Quit as the q key does |
 | `editor:find_char` |  | Find the next typed character on the line |

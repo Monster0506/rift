@@ -47,6 +47,7 @@ pub(crate) const DEFAULT_BINDINGS: &[(Contexts, &str, &str, &str)] = &[
     (N, "P", "clipboard:put_before", "Paste from the clipboard ring before the cursor"),
     (N, "R", "mode:replace", "Enter Replace mode"),
     (N, "V", "mode:visual_line", "Enter linewise Visual mode"),
+    (N, "Y", "editor:yank_line_end", "Yank to the end of the line"),
     (N, "[a", "annotation:prev", "Move to the previous interactive annotation"),
     (N, "[d", "lsp:diagnostic:prev", "Jump to the previous diagnostic"),
     (N, "]a", "annotation:next", "Move to the next interactive annotation"),

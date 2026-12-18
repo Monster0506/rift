@@ -372,8 +372,11 @@ impl<T: TerminalBackend> Editor<T> {
 
     fn handle_history_action(&mut self, action: &Action, editor_action: &EditorAction) -> bool {
         match editor_action {
-            EditorAction::ChangeToLineEnd | EditorAction::DeleteToLineEnd => {
-                self.action_to_line_end(editor_action)
+            EditorAction::ChangeToLineEnd => self.action_to_line_end(OperatorType::Change),
+            EditorAction::DeleteToLineEnd => self.delete_using_targets(Some(Motion::EndOfLine)),
+            EditorAction::YankToLineEnd => {
+                self.run_selection_operator(OperatorType::Yank, None)
+                    || self.action_to_line_end(OperatorType::Yank)
             }
             EditorAction::HistoryUp => self.action_history_up(),
             EditorAction::HistoryDown => self.action_history_down(),
@@ -979,18 +982,8 @@ impl<T: TerminalBackend> Editor<T> {
         self.handle_operator_action(action, &EditorAction::Operator(op))
     }
 
-    fn action_to_line_end(&mut self, editor_action: &EditorAction) -> bool {
-        if matches!(editor_action, EditorAction::ChangeToLineEnd) {
-            let count = self.input.count.max(1);
-            self.execute_resolved_operator(
-                OperatorType::Change,
-                Some(Motion::EndOfLine),
-                count,
-                false,
-            )
-        } else {
-            self.delete_using_targets(Some(Motion::EndOfLine))
-        }
+    fn action_to_line_end(&mut self, op: OperatorType) -> bool {
+        self.execute_resolved_operator(op, Some(Motion::EndOfLine), self.input.count.max(1), false)
     }
 
     fn action_history_up(&mut self) -> bool {

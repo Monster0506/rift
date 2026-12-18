@@ -35,6 +35,7 @@ Bindings listed under both Normal and Operator-pending also work as motions afte
 | `P` | `clipboard:put_before` | Paste from the clipboard ring before the cursor |
 | `R` | `mode:replace` | Enter Replace mode |
 | `V` | `mode:visual_line` | Enter linewise Visual mode |
+| `Y` | `editor:yank_line_end` | Yank to the end of the line |
 | `[a` | `annotation:prev` | Move to the previous interactive annotation |
 | `[d` | `lsp:diagnostic:prev` | Jump to the previous diagnostic |
 | `]a` | `annotation:next` | Move to the next interactive annotation |

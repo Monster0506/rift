@@ -511,6 +511,25 @@ fn putting_an_empty_register_changes_nothing() {
 }
 
 #[test]
+fn capital_y_yanks_to_line_end_without_moving_or_editing() {
+    for keys in ["Y", "y$"] {
+        let mut editor = new_editor("one two\nthree\n");
+        press(&mut editor, &format!("w\"a{keys}"));
+        assert_eq!(
+            named(&editor, 'a'),
+            Some(("two".into(), crate::wrap::RangeKind::Charwise))
+        );
+        assert_eq!(ring_top(&editor).as_deref(), Some("two"));
+        assert_eq!(editor.active_document().buffer().cursor(), 4);
+        assert_eq!(
+            editor.active_document().buffer().to_string(),
+            "one two\nthree\n"
+        );
+        assert_eq!(editor.current_mode, crate::mode::Mode::Normal);
+    }
+}
+
+#[test]
 fn change_to_line_end_yanks_what_it_removes() {
     let mut editor = new_editor("one two\nthree");
     press(&mut editor, "wCX<Esc>");

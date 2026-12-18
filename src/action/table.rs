@@ -582,6 +582,7 @@ action_table! {
     "editor:delete" (motion: Motion) => [Delete(motion)] "Document::edit" "Delete over a motion";
     "editor:change_line_end" => [ChangeToLineEnd] "Document::edit" "Change to the end of the line";
     "editor:delete_line_end" => [DeleteToLineEnd] "Document::edit" "Delete to the end of the line";
+    "editor:yank_line_end" => [YankToLineEnd] "Editor::operator" "Yank to the end of the line";
     "editor:insert" (ch: char) => [InsertChar(ch)] "Document::edit" "Insert a character";
     "editor:quit_key" => [QuitKey] "Editor::quit" "Quit as the q key does";
     "editor:find_char" => [FindCharPending { forward: true, till: false }] "Editor::await_char" "Find the next typed character on the line";

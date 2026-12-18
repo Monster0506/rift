@@ -124,6 +124,7 @@ pub enum EditorAction {
     Operator(OperatorType),
     ChangeToLineEnd,
     DeleteToLineEnd,
+    YankToLineEnd,
     Submit,
     /// Navigate to previous (older) history entry
     HistoryUp,
@@ -304,7 +305,7 @@ target_contracts! {
         Self::EnterInsertMode, Self::EnterInsertModeAfter, Self::EnterInsertModeAtLineStart,
         Self::EnterInsertModeAtLineEnd, Self::OpenLineBelow, Self::OpenLineAbove,
         Self::Delete(_), Self::DeleteLine, Self::Operator(_), Self::ChangeToLineEnd,
-        Self::DeleteToLineEnd, Self::Put { .. }, Self::PutSystemClipboard { .. },
+        Self::DeleteToLineEnd, Self::YankToLineEnd, Self::Put { .. }, Self::PutSystemClipboard { .. },
         Self::ReplaceCharPending, Self::ReplaceSelection(_), Self::SurroundStart,
         Self::VisualLineOp(_), Self::AddSurroundToSet { .. },
     ],
