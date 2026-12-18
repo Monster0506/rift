@@ -548,10 +548,7 @@ pub(super) static BUFFER_LIST_STATE_KEY: StateKey<BufferListState> = StateKey::n
 #[derive(Debug, Clone, Default)]
 pub(super) struct RegistersState {
     pub(super) filter: Option<String>,
-    pub(super) entries: Vec<(
-        crate::annotations::AnnotationId,
-        crate::register::ListedRegister,
-    )>,
+    pub(super) entries: Vec<super::registers::RegisterRow>,
     pub(super) local_clip: Option<crate::clipboard::Clip>,
 }
 pub(super) static REGISTERS_STATE_KEY: StateKey<RegistersState> = StateKey::new("registers");

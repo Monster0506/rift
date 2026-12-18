@@ -315,6 +315,85 @@ fn editing_the_ring_does_not_push_cuts_into_it_or_change_named_copies() {
 }
 
 #[test]
+fn open_below_and_above_allocate_free_registers_around_whole_values() {
+    let mut editor = new_editor("one\ntwo\n");
+    press(
+        &mut editor,
+        "\"a2yy:reg<Enter>jjoβ<Enter>second<Esc>Othird<Esc>",
+    );
+    assert_eq!(
+        editor.active_document().buffer().to_string(),
+        "one\ntwo\none\ntwo\nthird\nβ\nsecond\nreg"
+    );
+    assert!(named(&editor, 'b').is_none());
+    press(&mut editor, ":w<Enter>");
+    assert_eq!(named(&editor, 'a').unwrap().0, "one\ntwo\n");
+    assert_eq!(named(&editor, 'b').unwrap().0, "β\nsecond");
+    assert_eq!(named(&editor, 'c').unwrap().0, "third");
+    assert_eq!(named(&editor, 'd'), None);
+    assert_eq!(ring_top(&editor).as_deref(), Some("one\ntwo\n"));
+}
+
+#[test]
+fn opening_at_both_ends_keeps_the_command_register_separate() {
+    let mut editor = new_editor("");
+    press(&mut editor, ":reg<Enter>Ofirst<Esc>joafter<Esc>");
+    assert_eq!(
+        editor.active_document().buffer().to_string(),
+        "first\nreg\nafter"
+    );
+    press(&mut editor, ":w<Enter>");
+    assert_eq!(named(&editor, 'a').unwrap().0, "first");
+    assert_eq!(named(&editor, 'b').unwrap().0, "after");
+}
+
+#[test]
+fn enter_in_an_existing_register_inserts_a_literal_newline() {
+    let mut editor = new_editor("value");
+    press(&mut editor, "\"ayiw:reg<Enter>jA<Enter>next<Esc>:w<Enter>");
+    assert_eq!(named(&editor, 'a').unwrap().0, "value\nnext");
+    assert_eq!(named(&editor, 'b'), None);
+}
+
+#[test]
+fn undoing_a_new_register_releases_its_name_and_redo_restores_its_label() {
+    let mut editor = new_editor("");
+    press(&mut editor, ":reg<Enter>oone<Esc>otwo<Esc>u<C-r>:w<Enter>");
+    assert_eq!(named(&editor, 'a').unwrap().0, "one");
+    assert_eq!(named(&editor, 'b').unwrap().0, "two");
+    press(&mut editor, "oother<Esc>uOreplaced<Esc>:w<Enter>");
+    assert_eq!(named(&editor, 'c').unwrap().0, "replaced");
+    assert_eq!(named(&editor, 'd'), None);
+    press(&mut editor, "u:w<Enter>");
+    assert_eq!(named(&editor, 'c'), None);
+    assert_eq!(named(&editor, 'b').unwrap().0, "two");
+}
+
+#[test]
+fn full_registers_refuse_new_rows_without_inserting_repeat_text() {
+    let mut editor = new_editor("seed");
+    for name in 'a'..='y' {
+        press(&mut editor, &format!("\"{name}yiw"));
+    }
+    press(&mut editor, ":reg<Enter>oend<Esc>:w<Enter>");
+    assert_eq!(named(&editor, 'z').unwrap().0, "end");
+    let before = editor.active_document().buffer().to_string();
+    for key in ["o", "O", "."] {
+        press(&mut editor, key);
+        assert_eq!(editor.current_mode, crate::mode::Mode::Normal);
+        assert_eq!(
+            editor.active_document().buffer().to_string(),
+            before,
+            "{key}"
+        );
+        assert!(!editor.active_document().is_dirty());
+    }
+    assert!(notifications(&editor)
+        .iter()
+        .any(|m| m == "All named registers are in use"));
+}
+
+#[test]
 fn create_a_second_register_beside_an_existing_one() {
     let mut editor = new_editor("first\n");
     press(&mut editor, "\"ayy:reg ab<Enter>jIsecond<Esc>:w<Enter>");

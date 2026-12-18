@@ -444,6 +444,9 @@ impl<T: TerminalBackend> Editor<T> {
                 for _ in 0..count {
                     if region_actions.is_empty() {
                         self.handle_mode_management(entry);
+                        if !matches!(self.current_mode, Mode::Insert | Mode::Replace) {
+                            break;
+                        }
                     } else {
                         for action in &region_actions {
                             self.handle_action(action);

@@ -15,38 +15,50 @@ impl<T: TerminalBackend> Editor<T> {
         self.handle_command_line_edit(command);
     }
 
+    fn begin_insert(&mut self, entry: InsertEntry) -> Result<(), crate::error::RiftError> {
+        let doc = self
+            .document_manager
+            .get_document_mut(self.active_document_id())
+            .unwrap();
+        if matches!(entry, InsertEntry::NewLineAbove | InsertEntry::NewLineBelow)
+            && doc.is_unfiltered_registers()
+        {
+            return doc
+                .open_register_row(&self.registers.named, entry == InsertEntry::NewLineAbove);
+        }
+        let mut doc = doc.write()?;
+        let motion = match entry {
+            InsertEntry::AtCursor => None,
+            InsertEntry::AfterCursor => Some(crate::action::Motion::Right),
+            InsertEntry::LineStart | InsertEntry::NewLineAbove => {
+                Some(crate::action::Motion::StartOfLine)
+            }
+            InsertEntry::LineEnd | InsertEntry::NewLineBelow => {
+                Some(crate::action::Motion::EndOfLine)
+            }
+        };
+        doc.start_edit_session(EditSession::Insert);
+        if let Some(motion) = motion {
+            doc.move_cursor(motion);
+        }
+        if matches!(entry, InsertEntry::NewLineAbove | InsertEntry::NewLineBelow) {
+            let _ = doc.edit(
+                crate::document::ops::Edit::type_text('\n'),
+                crate::document::ops::EditSource::User,
+            );
+            if entry == InsertEntry::NewLineAbove {
+                doc.move_cursor(crate::action::Motion::Up);
+            }
+        }
+        Ok(())
+    }
+
     fn handle_mode_switch(&mut self, command: Command) {
         match command {
             Command::BeginInsert(entry) => {
-                let mut doc = match self.active_document().write() {
-                    Ok(doc) => doc,
-                    Err(error) => {
-                        self.notify_error(error.into());
-                        return;
-                    }
-                };
-                let motion = match entry {
-                    InsertEntry::AtCursor => None,
-                    InsertEntry::AfterCursor => Some(crate::action::Motion::Right),
-                    InsertEntry::LineStart | InsertEntry::NewLineAbove => {
-                        Some(crate::action::Motion::StartOfLine)
-                    }
-                    InsertEntry::LineEnd | InsertEntry::NewLineBelow => {
-                        Some(crate::action::Motion::EndOfLine)
-                    }
-                };
-                doc.start_edit_session(EditSession::Insert);
-                if let Some(motion) = motion {
-                    doc.move_cursor(motion);
-                }
-                if matches!(entry, InsertEntry::NewLineAbove | InsertEntry::NewLineBelow) {
-                    let _ = doc.edit(
-                        crate::document::ops::Edit::type_text('\n'),
-                        crate::document::ops::EditSource::User,
-                    );
-                    if entry == InsertEntry::NewLineAbove {
-                        doc.move_cursor(crate::action::Motion::Up);
-                    }
+                if let Err(error) = self.begin_insert(entry) {
+                    self.notify_error(error);
+                    return;
                 }
                 if !self.dot_repeat.is_replaying() {
                     self.dot_repeat.start_insert_recording(command);

@@ -1,16 +1,33 @@
-use super::ops::ContentKind;
+use super::ops::{ContentKind, CursorCause, Edit, EditSession, EditSource};
 use super::runtime::REGISTERS_STATE_KEY;
 use super::Document;
 use crate::annotations::kind::Kind;
 use crate::annotations::presentation::{Adornment, FaceRef, Placement, Presentation};
-use crate::annotations::{Anchor, Annotation, AnnotationOwner, Stickiness};
+use crate::annotations::{Anchor, Annotation, AnnotationId, AnnotationOwner, Stickiness};
 use crate::character::Character;
 use crate::clipboard::{Clip, ClipboardRing};
 use crate::document::buffer::api::BufferView;
+use crate::error::{ErrorType, RiftError};
 use crate::register::{ListedRegister, NamedRegisters, Register};
 use crate::wrap::RangeKind;
 
 const ENTRY: &str = "register.entry";
+
+#[derive(Debug, Clone)]
+pub(super) struct RegisterRow {
+    id: AnnotationId,
+    saved: ListedRegister,
+    added: bool,
+}
+
+impl RegisterRow {
+    fn start(&self, doc: &Document) -> Option<usize> {
+        let Anchor::Point(marker) = doc.annotations.get(self.id)?.anchor else {
+            return None;
+        };
+        Some(doc.buffer.byte_to_char(marker.offset))
+    }
+}
 
 impl ListedRegister {
     fn kind(&self) -> RangeKind {
@@ -25,6 +42,29 @@ impl ListedRegister {
         } else {
             text
         }
+    }
+
+    fn change(
+        &self,
+        clip: Option<Clip>,
+        named: &NamedRegisters,
+        ring: &ClipboardRing,
+    ) -> Result<Self, String> {
+        let name = self.register.name();
+        let current = match self.register {
+            Register::Named(slot) => named.get(slot),
+            Register::Numbered(index) => ring.get(usize::from(index)),
+            _ => return Err(format!("Register {name} is read-only")),
+        };
+        if current != self.clip.as_ref() {
+            return Err(format!(
+                "Register {name} changed since opening :reg; reload with :e!"
+            ));
+        }
+        Ok(Self {
+            register: self.register,
+            clip,
+        })
     }
 
     fn label(&self, byte: usize) -> Annotation {
@@ -64,11 +104,91 @@ impl Document {
             .into_iter()
             .map(|(start, entry)| {
                 let id = self.annotate(entry.label(self.buffer.char_to_byte(start)));
-                (id, entry)
+                RegisterRow {
+                    id,
+                    saved: entry,
+                    added: false,
+                }
             })
             .collect();
         self.state.try_get_mut(REGISTERS_STATE_KEY).unwrap().entries = entries;
         self.history.mark_saved();
+    }
+
+    pub(crate) fn is_unfiltered_registers(&self) -> bool {
+        self.state
+            .try_get(REGISTERS_STATE_KEY)
+            .is_some_and(|state| state.filter.is_none())
+    }
+
+    pub(crate) fn open_register_row(
+        &mut self,
+        named: &NamedRegisters,
+        above: bool,
+    ) -> Result<(), RiftError> {
+        let state = self.state.try_get_mut(REGISTERS_STATE_KEY).unwrap();
+        state.entries.retain(|row| {
+            !row.added || row.saved.clip.is_some() || self.annotations.get(row.id).is_some()
+        });
+        let state = self.state.try_get(REGISTERS_STATE_KEY).unwrap();
+        let mut occupied = [false; 26];
+        let mut current = None;
+        let mut following = None;
+        for (index, row) in state.entries.iter().enumerate() {
+            if let Register::Named(slot) = row.saved.register {
+                occupied[usize::from(slot)] = true;
+            }
+            let Some(start) = row.start(self) else {
+                continue;
+            };
+            if start <= self.buffer.cursor() {
+                current = Some((index, start, row.id));
+            } else if following.is_none() {
+                following = Some((index, start, row.id));
+            }
+        }
+        let slot = (0..26)
+            .find(|&slot| !occupied[usize::from(slot)] && named.get(slot).is_none())
+            .ok_or_else(|| {
+                RiftError::warning(
+                    ErrorType::Execution,
+                    "REGISTERS_FULL",
+                    "All named registers are in use",
+                )
+            })?;
+        let before = if above { current } else { following };
+        let (index, at) = before.map_or(
+            (state.entries.len(), self.buffer.len()),
+            |(index, start, _)| (index, start),
+        );
+        self.write()?.start_edit_session(EditSession::Insert);
+        self.edit(Edit::insert(at, '\n'), EditSource::User)?;
+        let start = if let Some((_, _, id)) = before {
+            let shifted = self.buffer.char_to_byte(at + 1);
+            self.annotations
+                .update(id, |a| a.anchor = Anchor::point(shifted));
+            at
+        } else {
+            at + 1
+        };
+        let saved = ListedRegister {
+            register: Register::Named(slot),
+            clip: None,
+        };
+        let id = self.annotate(saved.label(self.buffer.char_to_byte(start)));
+        self.state
+            .try_get_mut(REGISTERS_STATE_KEY)
+            .unwrap()
+            .entries
+            .insert(
+                index,
+                RegisterRow {
+                    id,
+                    saved,
+                    added: true,
+                },
+            );
+        self.set_cursor(start, CursorCause::Programmatic)
     }
 
     pub(crate) fn register_changes(
@@ -79,11 +199,17 @@ impl Document {
         let state = self.state.try_get(REGISTERS_STATE_KEY).unwrap();
         let mut changes = Vec::new();
         let mut next = None;
-        for (id, entry) in state.entries.iter().rev() {
-            let Some(Anchor::Point(marker)) = self.annotations.get(*id).map(|a| a.anchor) else {
-                return Err("Missing register label; undo the edit or reload with :e!".into());
+        for row in state.entries.iter().rev() {
+            let entry = &row.saved;
+            let Some(start) = row.start(self) else {
+                if !row.added {
+                    return Err("Missing register label; undo the edit or reload with :e!".into());
+                }
+                if entry.clip.is_some() {
+                    changes.push(entry.change(None, named, ring)?);
+                }
+                continue;
             };
-            let start = self.buffer.byte_to_char(marker.offset);
             let end = match next {
                 None => self.buffer.len(),
                 Some(pos) if pos == start => start,
@@ -99,17 +225,6 @@ impl Document {
             let body = entry.body();
             if end - start != body.len() || !self.buffer.chars(start..end).eq(body.iter().copied())
             {
-                let name = entry.register.name();
-                let current = match entry.register {
-                    Register::Named(slot) => named.get(slot),
-                    Register::Numbered(index) => ring.get(usize::from(index)),
-                    _ => return Err(format!("Register {name} is read-only")),
-                };
-                if current != entry.clip.as_ref() {
-                    return Err(format!(
-                        "Register {name} changed since opening :reg; reload with :e!"
-                    ));
-                }
                 let clip = (start != end).then(|| {
                     let mut text: Vec<_> = self.buffer.chars(start..end).collect();
                     if entry.kind() == RangeKind::Linewise {
@@ -117,10 +232,7 @@ impl Document {
                     }
                     Clip::new(text, entry.kind())
                 });
-                changes.push(ListedRegister {
-                    register: entry.register,
-                    clip,
-                });
+                changes.push(entry.change(clip, named, ring)?);
             }
         }
         if next.unwrap_or(self.buffer.len()) != 0 {
@@ -131,12 +243,12 @@ impl Document {
 
     pub(crate) fn register_edit_saved(&mut self, change: ListedRegister) {
         let state = self.state.try_get_mut(REGISTERS_STATE_KEY).unwrap();
-        let (_, entry) = state
+        let row = state
             .entries
             .iter_mut()
-            .find(|(_, e)| e.register == change.register)
+            .find(|row| row.saved.register == change.register)
             .unwrap();
-        *entry = change;
+        row.saved = change;
     }
 
     pub(crate) fn register_local_clip(&self) -> Option<&Clip> {
