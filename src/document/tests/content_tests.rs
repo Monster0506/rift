@@ -48,6 +48,27 @@ fn replacing_content_forgets_history_written_against_the_old_text() {
 }
 
 #[test]
+fn rewriting_content_shorter_leaves_no_selection_past_the_end() {
+    use crate::selection::Region;
+    use crate::wrap::RangeKind;
+
+    let mut doc = Document::new(crate::document::DocumentId::new(1)).unwrap();
+    doc.replace_content("line one\nline two\n", ContentKind::Render);
+    doc.bank_region(Region::new(0, 3, RangeKind::Charwise));
+    doc.bank_region(Region::new(14, 14, RangeKind::Linewise));
+    doc.set_selection(Some(16));
+
+    doc.replace_content("line one\n", ContentKind::Render);
+
+    let len = doc.buffer().len();
+    assert_eq!(
+        doc.selections().sorted(),
+        vec![Region::new(0, 3, RangeKind::Charwise)]
+    );
+    assert_eq!(doc.visual_anchor(), Some(len));
+}
+
+#[test]
 fn a_read_only_edit_is_distinguishable_from_a_boundary_no_op() {
     let mut doc = Document::new(crate::document::DocumentId::new(1)).unwrap();
     assert!(!doc.edit(Edit::DeleteBackward, EditSource::User).unwrap());

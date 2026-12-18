@@ -392,6 +392,14 @@ impl Document {
             self.syntax = None;
             self.clear_selection();
             self.set_annotations(crate::annotations::kind::well_known::TEXT_COLOR, []);
+        } else {
+            let len = self.buffer.len();
+            if self.selection_set.retain_within(len) {
+                self.record_selection_change();
+            }
+            if self.visual_anchor.is_some_and(|anchor| anchor > len) {
+                self.set_selection(Some(len));
+            }
         }
         self.record_text_change();
         self.reparse_syntax();

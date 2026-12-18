@@ -219,6 +219,14 @@ impl SelectionSet {
         self.active = None;
     }
 
+    pub(crate) fn retain_within(&mut self, len: usize) -> bool {
+        let fits = |r: &Region| r.anchor <= len && r.cursor <= len;
+        let before = self.regions.len();
+        self.regions.retain(fits);
+        let dropped_active = self.active.take_if(|r| !fits(r)).is_some();
+        dropped_active || self.regions.len() != before
+    }
+
     /// Merge overlapping regions; touching regions stay separate. A linewise
     /// region absorbs overlapping regions of other kinds. Charwise and
     /// blockwise regions never merge with each other.
