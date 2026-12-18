@@ -587,8 +587,8 @@ impl<T: TerminalBackend> Editor<T> {
         for entry in entries.into_iter().rev() {
             ring.push(entry);
         }
-        self.clipboard_ring = ring;
-        self.registers.changed = true;
+        self.clipboard_ring.replace_entries(ring);
+        self.registers.revision += 1;
         if let Some(doc) = self.document_manager.get_document_mut(doc_id) {
             doc.populate_clipboard_buffer(self.clipboard_ring.entries());
             let line = cursor_line.min(doc.buffer().get_total_lines().saturating_sub(1));

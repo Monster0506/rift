@@ -1,0 +1,116 @@
+use super::LuaSharedState;
+use crate::plugin::PluginMutation;
+use crate::register::Register;
+use mlua::prelude::*;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+type Shared = Rc<RefCell<LuaSharedState>>;
+
+fn error(message: impl Into<String>) -> LuaError {
+    LuaError::RuntimeError(message.into())
+}
+
+fn parse_name(api: &str, name: &str) -> LuaResult<Register> {
+    let mut chars = name.chars();
+    match (chars.next(), chars.next()) {
+        (Some(ch), None) => Register::from_char(ch)
+            .ok_or_else(|| error(format!("{api}: no register named {name:?}"))),
+        _ => Err(error(format!(
+            "{api}: register names are one character, got {name:?}"
+        ))),
+    }
+}
+
+fn entries(state: &LuaSharedState) -> impl Iterator<Item = (char, &str, &'static str)> {
+    ('0'..='9')
+        .zip(&state.clipboard_ring)
+        .map(|(name, (text, kind))| (name, text.as_str(), *kind))
+        .chain(
+            state
+                .registers
+                .iter()
+                .map(|(name, text, kind)| (*name, text.as_str(), *kind)),
+        )
+}
+
+fn entry(lua: &Lua, name: Option<char>, text: &str, kind: &str) -> LuaResult<LuaTable> {
+    let table = lua.create_table()?;
+    if let Some(name) = name {
+        table.set("name", name.to_string())?;
+    }
+    table.set("text", text)?;
+    table.set("kind", kind)?;
+    Ok(table)
+}
+
+pub(super) fn register(lua: &Lua, api: &LuaTable, shared: &Shared) -> LuaResult<()> {
+    let reg = lua.create_table()?;
+    let sh = Rc::clone(shared);
+    reg.set(
+        "get",
+        lua.create_function(move |lua, name: String| {
+            let wanted = match parse_name("rift.reg.get", &name)? {
+                Register::Unnamed => '0',
+                register => register.name(),
+            };
+            let state = sh.borrow();
+            let found = entries(&state).find(|(name, _, _)| *name == wanted);
+            found
+                .map(|(_, text, kind)| entry(lua, None, text, kind))
+                .transpose()
+        })?,
+    )?;
+    let sh = Rc::clone(shared);
+    reg.set(
+        "list",
+        lua.create_function(move |lua, ()| {
+            let state = sh.borrow();
+            let rows = lua.create_table()?;
+            for (name, text, kind) in entries(&state) {
+                rows.push(entry(lua, Some(name), text, kind)?)?;
+            }
+            Ok(rows)
+        })?,
+    )?;
+    let sh = Rc::clone(shared);
+    reg.set(
+        "set",
+        lua.create_function(
+            move |_, (name, text, kind): (String, String, Option<String>)| {
+                let register = parse_name("rift.reg.set", &name)?;
+                let Register::Named(slot) = register else {
+                    return Err(error(format!(
+                        "rift.reg.set: register {} is read-only",
+                        register.name()
+                    )));
+                };
+                let text = match crate::clipboard::normalize_newlines(&text) {
+                    std::borrow::Cow::Borrowed(_) => text,
+                    std::borrow::Cow::Owned(normalized) => normalized,
+                };
+                let kind =
+                    super::clipboard_api::parse_kind("rift.reg.set", kind.as_deref(), &text)?;
+                let mut state = sh.borrow_mut();
+                let name = register.name();
+                state.registers.retain(|(listed, _, _)| *listed != name);
+                if !text.is_empty() {
+                    let kind = match kind {
+                        crate::wrap::RangeKind::Charwise => "char",
+                        crate::wrap::RangeKind::Linewise => "line",
+                        crate::wrap::RangeKind::Blockwise => "block",
+                    };
+                    let index = state
+                        .registers
+                        .partition_point(|(key, _, _)| key.is_ascii_lowercase() && *key < name);
+                    state.registers.insert(index, (name, text.clone(), kind));
+                }
+                state
+                    .mutations
+                    .push(PluginMutation::SetRegister { slot, text, kind });
+                Ok(())
+            },
+        )?,
+    )?;
+    api.set("reg", reg)
+}

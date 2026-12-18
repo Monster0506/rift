@@ -18,13 +18,13 @@ fn entry_table(lua: &Lua, text: &str, kind: &str) -> LuaResult<LuaTable> {
     Ok(entry)
 }
 
-fn parse_kind(kind: Option<&str>, text: &str) -> LuaResult<RangeKind> {
+pub(super) fn parse_kind(api: &str, kind: Option<&str>, text: &str) -> LuaResult<RangeKind> {
     match kind {
         Some("char") => Ok(RangeKind::Charwise),
         Some("line") => Ok(RangeKind::Linewise),
         Some("block") => Ok(RangeKind::Blockwise),
         Some(other) => Err(error(format!(
-            "rift.clipboard.yank: unknown kind \"{other}\"; expected char, line or block"
+            "{api}: unknown kind \"{other}\"; expected char, line or block"
         ))),
         None if text.ends_with('\n') => Ok(RangeKind::Linewise),
         None => Ok(RangeKind::Charwise),
@@ -100,7 +100,7 @@ fn register_ring(lua: &Lua, shared: &Shared) -> LuaResult<LuaTable> {
     clipboard.set(
         "yank",
         lua.create_function(move |_, (text, kind): (String, Option<String>)| {
-            let kind = parse_kind(kind.as_deref(), &text)?;
+            let kind = parse_kind("rift.clipboard.yank", kind.as_deref(), &text)?;
             if !text.is_empty() {
                 sh.borrow_mut()
                     .mutations

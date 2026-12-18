@@ -365,7 +365,7 @@ impl<T: TerminalBackend> Editor<T> {
             Some(OperatorClip::Ring { first, rest }) => {
                 if let ClipDestination::Named(slot) = destination {
                     self.registers.named.set(slot, first.clone());
-                    self.registers.changed = true;
+                    self.registers.revision += 1;
                 }
                 for clip in rest.into_iter().rev() {
                     self.yank(clip);

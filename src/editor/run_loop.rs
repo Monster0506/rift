@@ -190,7 +190,8 @@ impl<T: TerminalBackend> Editor<T> {
             self.last_notification_generation = self.state.notifications.generation;
             self.refresh_messages_buffer_if_open();
         }
-        if std::mem::take(&mut self.registers.changed) {
+        if self.registers.listed_revision != self.registers.revision {
+            self.registers.listed_revision = self.registers.revision;
             self.refresh_registers_buffer_if_open();
         }
         #[cfg(feature = "plugins")]

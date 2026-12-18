@@ -108,6 +108,14 @@ impl ClipboardRing {
         self.revision
     }
 
+    pub(crate) fn replace_entries(&mut self, ring: Self) {
+        self.entries = ring.entries;
+        #[cfg(feature = "plugins")]
+        {
+            self.revision += 1;
+        }
+    }
+
     pub(crate) fn push(&mut self, clip: Clip) {
         if clip.text.is_empty() {
             return;

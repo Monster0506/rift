@@ -8,7 +8,8 @@ use crate::notification::NotificationType;
 use crate::plugin::events::SaveRequestId;
 pub(crate) use crate::plugin::lua_state::{
     AnnotationView, BufAnnotations, BufEntry, BufMeta, BufUpdate, HistoryAvailability,
-    LspClientInfo, LspDiagnosticsSnapshot, RingEntry, StateUpdate, SyncKeys, WinEntry,
+    LspClientInfo, LspDiagnosticsSnapshot, RegisterEntry, RingEntry, StateUpdate, SyncKeys,
+    WinEntry,
 };
 use crate::plugin::lua_value::{lua_int, value_into_lua};
 use crate::plugin::PluginMutation;
@@ -276,6 +277,7 @@ struct LuaSharedState {
     status: status_api::StatusItems,
     search_pattern: Option<String>,
     clipboard_ring: Vec<RingEntry>,
+    registers: Vec<RegisterEntry>,
     #[cfg(feature = "terminal_emulation")]
     terminals: std::collections::HashMap<u64, crate::term::terminal::TerminalLive>,
     system_clipboard: crate::clipboard::SystemClipboardCache,
@@ -625,6 +627,7 @@ impl LuaSharedState {
             status: status_api::StatusItems::default(),
             search_pattern: None,
             clipboard_ring: Vec::new(),
+            registers: Vec::new(),
             #[cfg(feature = "terminal_emulation")]
             terminals: std::collections::HashMap::new(),
             system_clipboard: crate::clipboard::SystemClipboardCache::new(),
@@ -942,6 +945,7 @@ impl LuaHost {
         anim_api::register(lua, api, shared)?;
         search_api::register(lua, api, shared)?;
         clipboard_api::register(lua, api, shared)?;
+        register_api::register(lua, api, shared)?;
         ui_api::register(lua, api, shared)
     }
 
@@ -1296,6 +1300,12 @@ impl LuaHost {
             &mut synced.clipboard_ring,
             update.clipboard_ring,
             keys.clipboard_ring,
+        );
+        replace(
+            &mut s.registers,
+            &mut synced.registers,
+            update.registers,
+            keys.registers,
         );
         let live: Vec<u64> = s.win_list.iter().map(|win| win.id).collect();
         s.plugin_options.retain_windows(&live);
@@ -2108,6 +2118,8 @@ mod services_tests;
 
 #[path = "lua_clipboard.rs"]
 mod clipboard_api;
+#[path = "lua_register.rs"]
+mod register_api;
 
 #[cfg(all(test, feature = "lsp"))]
 #[path = "lua_lsp_tests.rs"]

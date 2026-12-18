@@ -487,6 +487,11 @@ function Term:lines(first, last, opts) end
 ---@field text string
 ---@field kind RangeKind
 
+---@class RegisterEntry
+---@field name string
+---@field text string
+---@field kind RangeKind
+
 ---@class NotifyOpts
 ---@field title? string
 ---@field timeout_ms? integer how long the notification stays; replaces the default lifetime
@@ -1143,6 +1148,16 @@ function rift.clipboard.system.get() end
 function rift.clipboard.system.refresh(callback) end
 ---@param text string
 function rift.clipboard.system.set(text) end
+
+---@param name string
+---@return ClipboardEntry?
+function rift.reg.get(name) end
+---@param name string
+---@param text string
+---@param kind? RangeKind
+function rift.reg.set(name, text, kind) end
+---@return RegisterEntry[]
+function rift.reg.list() end
 
 ---@return string?
 function rift.search.pattern() end

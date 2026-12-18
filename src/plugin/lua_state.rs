@@ -90,6 +90,8 @@ pub(crate) struct WinEntry {
 
 pub(crate) type RingEntry = (String, &'static str);
 
+pub(crate) type RegisterEntry = (char, String, &'static str);
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct SyncKeys {
     pub(crate) user_settings: Option<u64>,
@@ -99,6 +101,7 @@ pub(crate) struct SyncKeys {
     pub(crate) lsp_clients: Option<u64>,
     pub(crate) buffer_vars: Option<u64>,
     pub(crate) clipboard_ring: Option<u64>,
+    pub(crate) registers: Option<u64>,
     #[cfg(feature = "terminal_emulation")]
     pub(crate) terminals: Option<u64>,
 }
@@ -147,6 +150,7 @@ pub(crate) struct StateUpdate<'a> {
     >,
     pub(crate) user_settings: Option<crate::state::UserSettings>,
     pub(crate) clipboard_ring: Option<Vec<RingEntry>>,
+    pub(crate) registers: Option<Vec<RegisterEntry>>,
     #[cfg(feature = "terminal_emulation")]
     pub(crate) terminals: Option<Vec<(u64, crate::term::terminal::TerminalLive)>>,
     #[cfg(feature = "treesitter")]

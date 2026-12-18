@@ -5,47 +5,32 @@ use crate::term::TerminalBackend;
 use crate::wrap::RangeKind;
 
 impl<T: TerminalBackend> Editor<T> {
-    fn listed_registers(&self, filter: Option<&str>) -> Vec<ListedRegister> {
-        let wanted = |name: char| filter.is_none_or(|names| names.contains(name));
-        let mut listed = Vec::new();
-        for (index, clip) in (b'0'..=b'9').zip(self.clipboard_ring.entries()) {
-            let name = char::from(index);
-            if wanted(name) {
-                listed.push(ListedRegister::new(
-                    name,
-                    clip.kind(),
-                    clip.text().iter().copied(),
-                ));
-            }
-        }
-        for (slot, name) in (b'a'..=b'z').enumerate() {
-            let name = char::from(name);
-            let Some(clip) = self.registers.named.get(u8::try_from(slot).unwrap_or(0)) else {
-                continue;
-            };
-            if wanted(name) {
-                listed.push(ListedRegister::new(
-                    name,
-                    clip.kind(),
-                    clip.text().iter().copied(),
-                ));
-            }
-        }
-        let text_registers = [
+    pub(in crate::editor) fn text_registers(&self) -> impl Iterator<Item = (char, &str)> {
+        [
             ('.', Some(self.registers.last_inserted.as_str())),
             (':', self.state.command_history.last()),
             ('/', self.state.last_search_query.as_deref()),
-        ];
-        for (name, text) in text_registers {
-            if let Some(text) = text.filter(|text| !text.is_empty() && wanted(name)) {
-                listed.push(ListedRegister::new(
-                    name,
-                    RangeKind::Charwise,
-                    text.chars().map(Character::from),
-                ));
-            }
-        }
-        listed
+        ]
+        .into_iter()
+        .filter_map(|(name, text)| Some((name, text.filter(|s| !s.is_empty())?)))
+    }
+
+    fn listed_registers(&self, filter: Option<&str>) -> Vec<ListedRegister> {
+        let wanted = |name: char| filter.is_none_or(|names| names.contains(name));
+        let clips = ('0'..='9')
+            .zip(self.clipboard_ring.entries())
+            .chain(self.registers.named.iter())
+            .filter(|(name, _)| wanted(*name))
+            .map(|(name, clip)| {
+                ListedRegister::new(name, clip.kind(), clip.text().iter().copied())
+            });
+        let text = self
+            .text_registers()
+            .filter(|(name, _)| wanted(*name))
+            .map(|(name, text)| {
+                ListedRegister::new(name, RangeKind::Charwise, text.chars().map(Character::from))
+            });
+        clips.chain(text).collect()
     }
 
     pub(in crate::editor) fn open_registers(&mut self, filter: Option<String>) {

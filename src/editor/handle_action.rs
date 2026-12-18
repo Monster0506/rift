@@ -810,7 +810,7 @@ impl<T: TerminalBackend> Editor<T> {
             if !self.dot_repeat.is_replaying() {
                 if let Some(text) = self.dot_repeat.typed_text() {
                     self.registers.last_inserted = text;
-                    self.registers.changed = true;
+                    self.registers.revision += 1;
                 }
                 self.dot_repeat.finish_insert_recording();
             }

@@ -226,6 +226,11 @@ pub(crate) enum PluginMutation {
         kind: crate::wrap::RangeKind,
     },
     SetSystemClipboard(String),
+    SetRegister {
+        slot: u8,
+        text: String,
+        kind: crate::wrap::RangeKind,
+    },
     SetLocationList {
         buf: DocumentId,
         entries: Vec<crate::document::LocationEntry>,

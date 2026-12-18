@@ -30,6 +30,14 @@ impl From<LuaBufView<'_>> for BufEntry {
     }
 }
 
+const fn lua_kind(kind: crate::wrap::RangeKind) -> &'static str {
+    match kind {
+        crate::wrap::RangeKind::Charwise => "char",
+        crate::wrap::RangeKind::Linewise => "line",
+        crate::wrap::RangeKind::Blockwise => "block",
+    }
+}
+
 fn fingerprint<I: Hash>(items: impl IntoIterator<Item = I>) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for item in items {
@@ -221,6 +229,7 @@ impl<T: TerminalBackend> Editor<T> {
             (keys.user_settings != synced.user_settings).then(|| self.state.settings.clone());
         let clipboard_ring =
             (keys.clipboard_ring != synced.clipboard_ring).then(|| self.lua_clipboard_ring());
+        let registers = (keys.registers != synced.registers).then(|| self.lua_registers());
         #[cfg(feature = "terminal_emulation")]
         let terminals = (keys.terminals != synced.terminals).then(|| self.lua_terminals());
         #[cfg(feature = "treesitter")]
@@ -247,6 +256,7 @@ impl<T: TerminalBackend> Editor<T> {
                 buffer_vars,
                 user_settings,
                 clipboard_ring,
+                registers,
                 #[cfg(feature = "terminal_emulation")]
                 terminals,
                 #[cfg(feature = "treesitter")]
@@ -258,14 +268,19 @@ impl<T: TerminalBackend> Editor<T> {
         self.clipboard_ring
             .entries()
             .iter()
-            .map(|clip| {
-                let kind = match clip.kind() {
-                    crate::wrap::RangeKind::Charwise => "char",
-                    crate::wrap::RangeKind::Linewise => "line",
-                    crate::wrap::RangeKind::Blockwise => "block",
-                };
-                (clip.to_text(), kind)
-            })
+            .map(|clip| (clip.to_text(), lua_kind(clip.kind())))
+            .collect()
+    }
+
+    fn lua_registers(&self) -> Vec<crate::plugin::lua_host::RegisterEntry> {
+        self.registers
+            .named
+            .iter()
+            .map(|(name, clip)| (name, clip.to_text(), lua_kind(clip.kind())))
+            .chain(
+                self.text_registers()
+                    .map(|(name, text)| (name, text.to_owned(), "char")),
+            )
             .collect()
     }
 
@@ -305,6 +320,7 @@ impl<T: TerminalBackend> Editor<T> {
         SyncKeys {
             user_settings: Some(self.state.settings.revision()),
             clipboard_ring: Some(self.clipboard_ring.revision()),
+            registers: Some(self.registers.revision),
             #[cfg(feature = "terminal_emulation")]
             terminals: Some(fingerprint(
                 self.document_manager
@@ -653,6 +669,7 @@ impl<T: TerminalBackend> Editor<T> {
             | PluginMutation::SetSearchPattern(_)
             | PluginMutation::Yank { .. }
             | PluginMutation::SetSystemClipboard(_)
+            | PluginMutation::SetRegister { .. }
             | PluginMutation::RequestRedraw => self.apply_ui_mutation(mutation),
             PluginMutation::UiPrompt { .. }
             | PluginMutation::UiCaptureKey { .. }
@@ -817,6 +834,20 @@ impl<T: TerminalBackend> Editor<T> {
                     .map(crate::character::Character::from)
                     .collect();
                 self.yank(crate::clipboard::Clip::new(chars, kind));
+            }
+            PluginMutation::SetRegister { slot, text, kind } => {
+                if text.is_empty() {
+                    self.registers.named.clear(slot);
+                } else {
+                    let chars = text
+                        .chars()
+                        .map(crate::character::Character::from)
+                        .collect();
+                    self.registers
+                        .named
+                        .set(slot, crate::clipboard::Clip::new(chars, kind));
+                }
+                self.registers.revision += 1;
             }
             PluginMutation::SetSystemClipboard(text) => {
                 if !crate::clipboard::write_system_clipboard_text(&text) {

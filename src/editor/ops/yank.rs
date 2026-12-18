@@ -21,7 +21,7 @@ impl<T: TerminalBackend> Editor<T> {
             }
         });
         self.clipboard_ring.push(clip);
-        self.registers.changed = true;
+        self.registers.revision += 1;
         #[cfg(feature = "plugins")]
         if let Some(event) = event {
             self.raise(event);

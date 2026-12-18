@@ -259,8 +259,8 @@ impl<T: TerminalBackend> Editor<T> {
                 crate::document::ops::CursorCause::Programmatic,
             );
         }
-        self.clipboard_ring = ring;
-        self.registers.changed = true;
+        self.clipboard_ring.replace_entries(ring);
+        self.registers.revision += 1;
         if let Some(doc) = self.document_manager.get_document_mut(doc_id) {
             doc.convert_to_clipboard_entry(saved_index);
             doc.history.mark_saved();

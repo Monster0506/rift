@@ -77,7 +77,7 @@ impl<T: TerminalBackend> Editor<T> {
             return;
         }
         self.state.last_search_query = pattern.map(str::to_string);
-        self.registers.changed = true;
+        self.registers.revision += 1;
         #[cfg(feature = "plugins")]
         self.raise(EventPayload::SearchChanged {
             buf: self.active_document_id(),

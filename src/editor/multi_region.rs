@@ -378,7 +378,7 @@ impl<T: TerminalBackend> Editor<T> {
             (destination, clips.last())
         {
             self.registers.named.set(slot, clip.clone());
-            self.registers.changed = true;
+            self.registers.revision += 1;
         }
         for clip in clips {
             self.yank(clip);

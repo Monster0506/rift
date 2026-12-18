@@ -81,7 +81,9 @@ impl ListedRegister {
             match ch {
                 Character::Newline => shown.push_str("^J"),
                 Character::Tab => shown.push_str("^I"),
-                other => shown.push_str(&other.to_string()),
+                other => {
+                    let _ = other.render(&mut shown);
+                }
             }
         }
         Self {
@@ -96,7 +98,8 @@ impl ListedRegister {
 pub(crate) struct RegisterState {
     pub(crate) named: NamedRegisters,
     pub(crate) last_inserted: String,
-    pub(crate) changed: bool,
+    pub(crate) revision: u64,
+    pub(crate) listed_revision: u64,
 }
 
 pub(crate) struct NamedRegisters {
@@ -112,12 +115,23 @@ impl Default for NamedRegisters {
 }
 
 impl NamedRegisters {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (char, &crate::clipboard::Clip)> {
+        ('a'..='z')
+            .zip(&self.slots)
+            .filter_map(|(name, slot)| Some((name, slot.as_ref()?)))
+    }
+
     pub(crate) fn get(&self, slot: u8) -> Option<&crate::clipboard::Clip> {
         self.slots[usize::from(slot)].as_ref()
     }
 
     pub(crate) fn set(&mut self, slot: u8, clip: crate::clipboard::Clip) {
         self.slots[usize::from(slot)] = Some(clip);
+    }
+
+    #[cfg(feature = "plugins")]
+    pub(crate) fn clear(&mut self, slot: u8) {
+        self.slots[usize::from(slot)] = None;
     }
 }
 

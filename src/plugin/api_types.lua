@@ -484,6 +484,11 @@ function Term:lines(first, last, opts) end
 ---@field text string
 ---@field kind RangeKind
 
+---@class RegisterEntry
+---@field name string
+---@field text string
+---@field kind RangeKind
+
 ---@class NotifyOpts
 ---@field title? string
 ---@field timeout_ms? integer how long the notification stays; replaces the default lifetime

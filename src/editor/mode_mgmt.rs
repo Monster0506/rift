@@ -208,7 +208,7 @@ impl<T: TerminalBackend> Editor<T> {
                     }
                 }
                 self.state.command_history.add(command_line.clone());
-                self.registers.changed = true;
+                self.registers.revision += 1;
                 self.execute_command_line(&command_line);
             }
             _ => {}
