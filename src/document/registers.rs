@@ -51,9 +51,14 @@ impl ListedRegister {
         ring: &ClipboardRing,
     ) -> Result<Self, String> {
         let name = self.register.name();
+        let system;
         let current = match self.register {
             Register::Named(slot) => named.get(slot),
             Register::Numbered(index) => ring.get(usize::from(index)),
+            Register::System => {
+                system = crate::clipboard::read_system_clip()?;
+                system.as_ref()
+            }
             _ => return Err(format!("Register {name} is read-only")),
         };
         if current != self.clip.as_ref() {
@@ -75,7 +80,7 @@ impl ListedRegister {
         };
         let name = self.register.name();
         let access = match self.register {
-            Register::Named(_) | Register::Numbered(_) => ' ',
+            Register::Named(_) | Register::Numbered(_) | Register::System => ' ',
             _ => 'r',
         };
         let prefix = format!("\"{name} {kind} {access}  ");

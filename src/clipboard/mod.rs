@@ -67,14 +67,14 @@ impl Clip {
         self.span
     }
 
-    #[cfg(feature = "plugins")]
     #[must_use]
     pub(crate) fn to_text(&self) -> String {
-        let mut bytes = Vec::new();
+        let mut bytes = Vec::with_capacity(self.text.len());
         for ch in &self.text {
             ch.encode_utf8(&mut bytes);
         }
-        String::from_utf8_lossy(&bytes).into_owned()
+        String::from_utf8(bytes)
+            .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned())
     }
 }
 
@@ -227,9 +227,11 @@ const SYSTEM_CLIPBOARD_REFRESH_INTERVAL: std::time::Duration =
 #[cfg(feature = "system_clipboard")]
 const CLIPBOARD_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(200);
 
+type ClipboardRead = Result<Option<String>, &'static str>;
+
 #[cfg(feature = "system_clipboard")]
 enum Request {
-    Read(std::sync::mpsc::Sender<Option<String>>),
+    Read(std::sync::mpsc::Sender<ClipboardRead>),
     Write(String, std::sync::mpsc::Sender<bool>),
 }
 
@@ -247,7 +249,12 @@ impl ClipboardWorker {
             for request in rx {
                 match request {
                     Request::Read(reply) => {
-                        let text = clipboard.as_mut().and_then(|cb| cb.get_text().ok());
+                        let text = match clipboard.as_mut().map(arboard::Clipboard::get_text) {
+                            Some(Ok(text)) => Ok(Some(text)),
+                            Some(Err(arboard::Error::ContentNotAvailable)) => Ok(None),
+                            Some(Err(_)) => Err("Could not read the system clipboard"),
+                            None => Err("System clipboard is unavailable"),
+                        };
                         let _ = reply.send(text);
                     }
                     Request::Write(text, reply) => {
@@ -262,12 +269,14 @@ impl ClipboardWorker {
         Self { requests }
     }
 
-    fn read(&self) -> Option<String> {
+    fn read(&self) -> ClipboardRead {
         let (reply_tx, reply_rx) = std::sync::mpsc::channel();
-        if self.requests.send(Request::Read(reply_tx)).is_err() {
-            return None;
-        }
-        reply_rx.recv_timeout(CLIPBOARD_READ_TIMEOUT).ok().flatten()
+        self.requests
+            .send(Request::Read(reply_tx))
+            .map_err(|_| "System clipboard is unavailable")?;
+        reply_rx
+            .recv_timeout(CLIPBOARD_READ_TIMEOUT)
+            .map_err(|_| "System clipboard did not respond")?
     }
 
     fn write(&self, text: String) -> bool {
@@ -285,26 +294,59 @@ impl ClipboardWorker {
 static WORKER: std::sync::LazyLock<ClipboardWorker> =
     std::sync::LazyLock::new(ClipboardWorker::new);
 
+#[cfg(all(test, feature = "system_clipboard"))]
+thread_local! {
+    static TEST_CLIPBOARD: std::cell::RefCell<Option<ClipboardRead>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(all(test, feature = "system_clipboard"))]
+pub(crate) fn set_test_clipboard(text: ClipboardRead) {
+    TEST_CLIPBOARD.set(Some(text));
+}
+
 #[cfg(feature = "system_clipboard")]
-pub(crate) fn read_system_clipboard_text() -> Option<String> {
+pub(crate) fn read_system_clipboard_text() -> ClipboardRead {
+    #[cfg(test)]
+    if let Some(text) = TEST_CLIPBOARD.with_borrow(Clone::clone) {
+        return text;
+    }
     WORKER.read()
 }
 
-#[cfg(all(feature = "system_clipboard", feature = "plugins"))]
-pub(crate) fn write_system_clipboard_text(text: &str) -> bool {
-    WORKER.write(text.to_string())
+#[cfg(feature = "system_clipboard")]
+pub(crate) fn write_system_clipboard_text(text: String) -> bool {
+    #[cfg(test)]
+    if TEST_CLIPBOARD.with_borrow(Option::is_some) {
+        return TEST_CLIPBOARD.with_borrow_mut(|slot| {
+            let Some(Ok(value)) = slot else { return false };
+            *value = Some(text);
+            true
+        });
+    }
+    WORKER.write(text)
 }
 
-#[cfg(all(not(feature = "system_clipboard"), feature = "plugins"))]
-#[must_use]
-pub(crate) const fn write_system_clipboard_text(_text: &str) -> bool {
+#[cfg(not(feature = "system_clipboard"))]
+pub(crate) fn write_system_clipboard_text(_text: String) -> bool {
     false
 }
 
 #[cfg(not(feature = "system_clipboard"))]
-#[must_use]
-pub(crate) const fn read_system_clipboard_text() -> Option<String> {
-    None
+pub(crate) const fn read_system_clipboard_text() -> ClipboardRead {
+    Err("System clipboard is unavailable in this build")
+}
+
+pub(crate) fn read_system_clip() -> Result<Option<Clip>, &'static str> {
+    Ok(read_system_clipboard_text()?
+        .filter(|text| !text.is_empty())
+        .map(|text| {
+            Clip::from_plain(
+                normalize_newlines(&text)
+                    .chars()
+                    .map(Character::from)
+                    .collect(),
+            )
+        }))
 }
 
 #[derive(Default)]
@@ -322,7 +364,7 @@ impl SystemClipboardCache {
 
     #[cfg(feature = "plugins")]
     pub(crate) fn refresh(&mut self) {
-        self.text = read_system_clipboard_text();
+        self.text = read_system_clipboard_text().ok().flatten();
         self.read_count += 1;
         self.last_refreshed = Some(crate::time::Instant::now());
     }
@@ -340,7 +382,7 @@ impl SystemClipboardCache {
         if !stale {
             return;
         }
-        self.text = read_system_clipboard_text();
+        self.text = read_system_clipboard_text().ok().flatten();
         self.read_count += 1;
         self.last_refreshed = Some(crate::time::Instant::now());
     }

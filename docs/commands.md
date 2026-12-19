@@ -28,7 +28,7 @@ A command can be typed by its full name, by an alias, or by any prefix that matc
 | `:undotree` | `ut` |  | Open undo tree visualization |
 | `:messages` | `mes` |  | Open messages log buffer |
 | `:clipboard` | `clip` |  | Open clipboard ring index buffer |
-| `:registers` | `reg` |  | Edit registers inline. Without a filter, o and O create a named register below or above. Enter adds a line to the value. Use :w to save |
+| `:registers` | `reg` |  | Edit registers inline. Use :reg + for the system clipboard. Without a filter, o and O create a named register below or above. Enter adds a line to the value. Use :w to save |
 | `:lsp` |  |  | LSP actions |
 | `:file` | `f` | directory | Open file explorer |
 | `:terminal` | `term` | file | Open terminal buffer |

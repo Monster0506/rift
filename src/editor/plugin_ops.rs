@@ -845,14 +845,7 @@ impl<T: TerminalBackend> Editor<T> {
                 });
                 self.set_named_register(slot, clip);
             }
-            PluginMutation::SetSystemClipboard(text) => {
-                if !crate::clipboard::write_system_clipboard_text(&text) {
-                    self.notify(
-                        crate::notification::NotificationType::Error,
-                        "system clipboard write failed".to_string(),
-                    );
-                }
-            }
+            PluginMutation::SetSystemClipboard(text) => self.set_system_clipboard(text),
             PluginMutation::RequestRedraw => self.request_full_redraw(),
             _ => self.report_misrouted(),
         }

@@ -2,6 +2,8 @@ use super::*;
 use crate::replay::backend::ReplayBackend;
 
 fn new_editor(text: &str) -> Editor<ReplayBackend<std::io::Sink>> {
+    #[cfg(feature = "system_clipboard")]
+    crate::clipboard::set_test_clipboard(Ok(None));
     let backend = ReplayBackend::new(std::io::sink(), 24, 80);
     let mut editor = Editor::new(backend).unwrap();
     let doc = editor.active_document();
@@ -115,6 +117,162 @@ fn a_named_yank_fills_the_register_and_the_ring() {
     }
 }
 
+#[cfg(feature = "system_clipboard")]
+#[test]
+fn system_register_copies_operators_to_the_clipboard_and_ring_only_when_explicit() {
+    for (keys, expected) in [
+        ("\"+yy", "one two\n"),
+        ("\"+yiw", "one"),
+        ("d\"+w", "one "),
+        ("\"+x", "o"),
+        ("\"+cwX<Esc>", "one"),
+        ("vl\"+y", "on"),
+        ("vl\"+d", "on"),
+        ("vl\"+cX<Esc>", "on"),
+    ] {
+        let mut editor = new_editor("one two\nnext\n");
+        press(&mut editor, keys);
+        assert_eq!(ring_top(&editor).as_deref(), Some(expected), "{keys}");
+        press(&mut editor, "Gyydd");
+        assert_eq!(
+            crate::clipboard::read_system_clipboard_text()
+                .unwrap()
+                .as_deref(),
+            Some(expected),
+            "{keys}"
+        );
+    }
+}
+
+#[cfg(feature = "system_clipboard")]
+#[test]
+fn system_register_and_shortcuts_paste_fresh_text_and_infer_linewise() {
+    for (keys, expected) in [
+        ("\"+p", "x\none\ntwo\n"),
+        ("gp", "x\none\ntwo\n"),
+        ("\"+P", "one\ntwo\nx\n"),
+        ("gP", "one\ntwo\nx\n"),
+    ] {
+        let mut editor = new_editor("x\n");
+        press(&mut editor, "yy");
+        crate::clipboard::set_test_clipboard(Ok(Some("one\r\ntwo\r\n".into())));
+        press(&mut editor, keys);
+        assert_eq!(
+            editor.active_document().buffer().to_string(),
+            expected,
+            "{keys}"
+        );
+        assert_eq!(ring_top(&editor).as_deref(), Some("x\n"));
+        crate::clipboard::set_test_clipboard(Ok(Some("λ".into())));
+        press(&mut editor, "gg0v\"+p");
+        assert!(editor
+            .active_document()
+            .buffer()
+            .to_string()
+            .starts_with('λ'));
+        assert_eq!(ring_top(&editor).as_deref(), Some("x\n"));
+    }
+}
+
+#[cfg(feature = "system_clipboard")]
+#[test]
+fn system_register_inserts_multiline_text_and_flattens_prompts() {
+    let mut editor = new_editor("x");
+    crate::clipboard::set_test_clipboard(Ok(Some("a\r\nb".into())));
+    press(&mut editor, "A<C-r>+<Esc>");
+    assert_eq!(editor.active_document().buffer().to_string(), "xa\nb");
+    for prompt in [":", "/"] {
+        press(&mut editor, &format!("{prompt}<C-r>+"));
+        assert_eq!(editor.state.command_line, "ab");
+        press(&mut editor, "<Esc>");
+    }
+}
+
+#[cfg(feature = "system_clipboard")]
+#[test]
+fn system_register_edit_checks_the_external_value_before_saving_any_row() {
+    let mut editor = new_editor("first");
+    crate::clipboard::set_test_clipboard(Ok(Some("old\r\n".into())));
+    press(&mut editor, "\"ayiw:reg a+<Enter>");
+    assert_eq!(editor.active_document().buffer().to_string(), "first\nold");
+    press(&mut editor, "ggA!<Esc>jAedited<Esc>");
+    crate::clipboard::set_test_clipboard(Ok(Some("external\n".into())));
+    press(&mut editor, ":w<Enter>");
+    assert!(editor.active_document().is_dirty());
+    assert_eq!(named(&editor, 'a').unwrap().0, "first");
+    assert_eq!(
+        crate::clipboard::read_system_clipboard_text()
+            .unwrap()
+            .unwrap(),
+        "external\n"
+    );
+    assert!(notifications(&editor)
+        .iter()
+        .any(|s| s.contains("Register + changed")));
+    press(&mut editor, ":e!<Enter>GA!<Enter>more<Esc>:w<Enter>");
+    assert!(!editor.active_document().is_dirty());
+    assert_eq!(
+        crate::clipboard::read_system_clipboard_text()
+            .unwrap()
+            .unwrap(),
+        "external!\nmore\n"
+    );
+    assert_eq!(ring_top(&editor).as_deref(), Some("first"));
+}
+
+#[cfg(feature = "system_clipboard")]
+#[test]
+fn empty_system_register_is_editable_and_never_creates_a_register_file() {
+    let mut editor = new_editor("x");
+    let dir = tempfile::tempdir().unwrap();
+    editor.load_named_registers(dir.path().to_owned());
+    press(
+        &mut editor,
+        "\"+p:reg +<Enter>Ivalue<Esc>:w<Enter><Esc>\"+p",
+    );
+    assert_eq!(editor.active_document().buffer().to_string(), "xvalue");
+    press(&mut editor, ":reg<Enter>");
+    assert!(editor
+        .active_document()
+        .buffer()
+        .to_string()
+        .ends_with("\nvalue"));
+    press(&mut editor, ":reg +<Enter>dd:w<Enter>");
+    assert_eq!(crate::clipboard::read_system_clip().unwrap(), None);
+    assert!(dir.path().read_dir().unwrap().next().is_none());
+}
+
+#[cfg(feature = "system_clipboard")]
+#[test]
+fn unavailable_system_clipboard_reports_failure_and_keeps_cuts_recoverable() {
+    let mut editor = new_editor("one two");
+    crate::clipboard::set_test_clipboard(Err("System clipboard is unavailable"));
+    press(&mut editor, "\"+p");
+    assert_eq!(editor.active_document().buffer().to_string(), "one two");
+    assert!(notifications(&editor)
+        .iter()
+        .any(|s| s.contains("unavailable")));
+    press(&mut editor, "\"+dw");
+    assert_eq!(ring_top(&editor).as_deref(), Some("one "));
+    assert!(notifications(&editor)
+        .iter()
+        .any(|s| s.contains("clipboard write failed")));
+    press(&mut editor, "P");
+    assert_eq!(editor.active_document().buffer().to_string(), "one two");
+}
+
+#[cfg(not(feature = "system_clipboard"))]
+#[test]
+fn system_register_cannot_cut_without_clipboard_support() {
+    let mut editor = new_editor("one two");
+    press(&mut editor, "\"+dw\"+p");
+    assert_eq!(editor.active_document().buffer().to_string(), "one two");
+    assert_eq!(ring_top(&editor), None);
+    assert!(notifications(&editor)
+        .iter()
+        .any(|s| s.contains("unavailable in this build")));
+}
+
 #[test]
 fn putting_from_a_named_register_ignores_later_yanks() {
     assert_eq!(text_after("one\ntwo\n", "\"ayyjyy\"ap"), "one\ntwo\none\n");
@@ -157,7 +315,7 @@ fn a_register_selected_after_an_operator_keeps_counts_and_cancels_on_bad_input()
     let mut editor = new_editor("a\nb\nc\nd\ne\n");
     press(&mut editor, "2y\"a2y");
     assert_eq!(named(&editor, 'a').unwrap().0, "a\nb\nc\nd\n");
-    for keys in ["d\"+w", "d\"Aw", "d\"<Esc>w"] {
+    for keys in ["d\"*w", "d\"Aw", "d\"<Esc>w"] {
         assert_eq!(text_after("one two", keys), "one two", "{keys}");
     }
 }

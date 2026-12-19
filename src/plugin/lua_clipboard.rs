@@ -31,6 +31,19 @@ pub(super) fn parse_kind(api: &str, kind: Option<&str>, text: &str) -> LuaResult
     }
 }
 
+pub(super) fn set_system(state: &mut LuaSharedState, text: String) -> LuaResult<()> {
+    if !cfg!(feature = "system_clipboard") {
+        return Err(error(
+            "rift.clipboard.system.set: the system clipboard is not available in this build",
+        ));
+    }
+    state.system_clipboard.store(text.clone());
+    state
+        .mutations
+        .push(PluginMutation::SetSystemClipboard(text));
+    Ok(())
+}
+
 fn register_system(lua: &Lua, shared: &Shared) -> LuaResult<LuaTable> {
     let system = lua.create_table()?;
     let sh = Rc::clone(shared);
@@ -65,19 +78,7 @@ fn register_system(lua: &Lua, shared: &Shared) -> LuaResult<LuaTable> {
     let sh = Rc::clone(shared);
     system.set(
         "set",
-        lua.create_function(move |_, text: String| {
-            if !cfg!(feature = "system_clipboard") {
-                return Err(error(
-                    "rift.clipboard.system.set: the system clipboard is not available in this build",
-                ));
-            }
-            let mut state = sh.borrow_mut();
-            state.system_clipboard.store(text.clone());
-            state
-                .mutations
-                .push(PluginMutation::SetSystemClipboard(text));
-            Ok(())
-        })?,
+        lua.create_function(move |_, text: String| set_system(&mut sh.borrow_mut(), text))?,
     )?;
     Ok(system)
 }

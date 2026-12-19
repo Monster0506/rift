@@ -31,6 +31,14 @@ impl<T: TerminalBackend> Editor<T> {
         self.registers.revision += 1;
     }
 
+    pub(in crate::editor) fn set_system_clipboard(&mut self, text: String) {
+        if crate::clipboard::write_system_clipboard_text(text) {
+            self.registers.revision += 1;
+        } else {
+            self.notify(NotificationType::Error, "System clipboard write failed");
+        }
+    }
+
     pub(in crate::editor) fn text_registers(&self) -> impl Iterator<Item = (char, &str)> {
         [
             ('.', Some(self.registers.last_inserted.as_str())),
@@ -41,8 +49,24 @@ impl<T: TerminalBackend> Editor<T> {
         .filter_map(|(name, text)| Some((name, text.filter(|s| !s.is_empty())?)))
     }
 
-    fn listed_registers(&self, filter: Option<&str>) -> Vec<ListedRegister> {
+    fn listed_registers(&mut self, filter: Option<&str>) -> Vec<ListedRegister> {
         let wanted = |name: char| filter.is_none_or(|names| names.contains(name));
+        let system = if wanted('+') {
+            match crate::clipboard::read_system_clip() {
+                Ok(clip) if clip.is_some() || filter.is_some() => Some(ListedRegister {
+                    register: Register::System,
+                    clip,
+                }),
+                Err(message) if filter.is_some() => {
+                    self.notify(NotificationType::Error, message);
+                    None
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        self.registers.listed_revision = self.registers.revision;
         let ring = (0..10)
             .zip(self.clipboard_ring.entries())
             .filter_map(|(index, clip)| {
@@ -72,7 +96,7 @@ impl<T: TerminalBackend> Editor<T> {
                     RangeKind::Charwise,
                 )),
             });
-        ring.chain(named).chain(text).collect()
+        ring.chain(named).chain(text).chain(system).collect()
     }
 
     pub(in crate::editor) fn open_registers(&mut self, filter: Option<String>) {
@@ -122,9 +146,9 @@ impl<T: TerminalBackend> Editor<T> {
             }
         };
         let mut ring_changed = false;
-        let mut cleared = false;
+        let mut refresh = false;
         for change in changes {
-            cleared |= change.clip.is_none();
+            refresh |= change.clip.is_none();
             match change.register {
                 Register::Named(slot) => {
                     if let Err(err) = self.registers.named.save_edit(slot, change.clip.clone()) {
@@ -140,6 +164,17 @@ impl<T: TerminalBackend> Editor<T> {
                         .edit_entry(usize::from(index), change.clip.clone());
                     ring_changed = true;
                 }
+                Register::System => {
+                    let text = change.clip.as_ref().map_or_else(String::new, Clip::to_text);
+                    if !crate::clipboard::write_system_clipboard_text(text) {
+                        self.notify(NotificationType::Error, "System clipboard write failed");
+                        return SaveResult::Failed;
+                    }
+                    refresh |= change.clip.as_ref().is_some_and(|clip| {
+                        clip.kind() == RangeKind::Charwise
+                            && clip.text().last() == Some(&Character::Newline)
+                    });
+                }
                 _ => unreachable!(),
             }
             self.registers.revision += 1;
@@ -147,7 +182,7 @@ impl<T: TerminalBackend> Editor<T> {
         }
         doc.history.mark_saved();
         self.registers.listed_revision = self.registers.revision;
-        if cleared {
+        if refresh {
             self.refresh_registers_buffer(id);
         }
         if ring_changed {

@@ -1149,10 +1149,10 @@ function rift.clipboard.system.refresh(callback) end
 ---@param text string
 function rift.clipboard.system.set(text) end
 
----@param name string
+---@param name string Use + to read the system clipboard. A trailing newline makes it linewise.
 ---@return ClipboardEntry?
 function rift.reg.get(name) end
----@param name string
+---@param name string a-z for named registers or + for the system clipboard
 ---@param text string
 ---@param kind? RangeKind
 function rift.reg.set(name, text, kind) end

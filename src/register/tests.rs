@@ -55,7 +55,7 @@ fn a_damaged_register_does_not_hide_the_others() {
 
 #[test]
 fn every_supported_register_name_round_trips() {
-    for ch in "\"abcdefghijklmnopqrstuvwxyz0123456789_.:/".chars() {
+    for ch in "\"abcdefghijklmnopqrstuvwxyz0123456789_.:/+".chars() {
         let register = Register::from_char(ch).unwrap();
         assert_eq!(register.name(), ch);
     }
@@ -63,7 +63,7 @@ fn every_supported_register_name_round_trips() {
 
 #[test]
 fn registers_for_features_that_do_not_exist_yet_are_rejected() {
-    for ch in "ABZ+*-=#%@ ".chars() {
+    for ch in "ABZ*-=#%@ ".chars() {
         assert_eq!(Register::from_char(ch), None, "{ch:?}");
     }
 }

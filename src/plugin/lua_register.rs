@@ -44,6 +44,31 @@ fn entry(lua: &Lua, name: Option<char>, text: &str, kind: &str) -> LuaResult<Lua
     Ok(table)
 }
 
+fn system_entry(
+    lua: &Lua,
+    state: &mut LuaSharedState,
+    name: Option<char>,
+) -> LuaResult<Option<LuaTable>> {
+    if !state
+        .mutations
+        .items
+        .iter()
+        .any(|(_, mutation)| matches!(mutation, PluginMutation::SetSystemClipboard(_)))
+    {
+        state.system_clipboard.refresh();
+    }
+    let Some(text) = state
+        .system_clipboard
+        .text()
+        .filter(|text| !text.is_empty())
+    else {
+        return Ok(None);
+    };
+    let text = crate::clipboard::normalize_newlines(text);
+    let kind = if text.ends_with('\n') { "line" } else { "char" };
+    entry(lua, name, &text, kind).map(Some)
+}
+
 pub(super) fn register(lua: &Lua, api: &LuaTable, shared: &Shared) -> LuaResult<()> {
     let reg = lua.create_table()?;
     let sh = Rc::clone(shared);
@@ -52,6 +77,7 @@ pub(super) fn register(lua: &Lua, api: &LuaTable, shared: &Shared) -> LuaResult<
         lua.create_function(move |lua, name: String| {
             let wanted = match parse_name("rift.reg.get", &name)? {
                 Register::Unnamed => '0',
+                Register::System => return system_entry(lua, &mut sh.borrow_mut(), None),
                 register => register.name(),
             };
             let state = sh.borrow();
@@ -65,10 +91,13 @@ pub(super) fn register(lua: &Lua, api: &LuaTable, shared: &Shared) -> LuaResult<
     reg.set(
         "list",
         lua.create_function(move |lua, ()| {
-            let state = sh.borrow();
+            let mut state = sh.borrow_mut();
             let rows = lua.create_table()?;
             for (name, text, kind) in entries(&state) {
                 rows.push(entry(lua, Some(name), text, kind)?)?;
+            }
+            if let Some(system) = system_entry(lua, &mut state, Some('+'))? {
+                rows.push(system)?;
             }
             Ok(rows)
         })?,
@@ -79,19 +108,31 @@ pub(super) fn register(lua: &Lua, api: &LuaTable, shared: &Shared) -> LuaResult<
         lua.create_function(
             move |_, (name, text, kind): (String, String, Option<String>)| {
                 let register = parse_name("rift.reg.set", &name)?;
-                let Register::Named(slot) = register else {
-                    return Err(error(format!(
-                        "rift.reg.set: register {} is read-only",
-                        register.name()
-                    )));
-                };
-                let text = match crate::clipboard::normalize_newlines(&text) {
+                let mut text = match crate::clipboard::normalize_newlines(&text) {
                     std::borrow::Cow::Borrowed(_) => text,
                     std::borrow::Cow::Owned(normalized) => normalized,
                 };
                 let kind =
                     super::clipboard_api::parse_kind("rift.reg.set", kind.as_deref(), &text)?;
                 let mut state = sh.borrow_mut();
+                let slot = match register {
+                    Register::Named(slot) => slot,
+                    Register::System => {
+                        if kind == crate::wrap::RangeKind::Linewise
+                            && !text.is_empty()
+                            && !text.ends_with('\n')
+                        {
+                            text.push('\n');
+                        }
+                        return super::clipboard_api::set_system(&mut state, text);
+                    }
+                    _ => {
+                        return Err(error(format!(
+                            "rift.reg.set: register {} is read-only",
+                            register.name()
+                        )))
+                    }
+                };
                 let name = register.name();
                 state.registers.retain(|(listed, _, _)| *listed != name);
                 if !text.is_empty() {

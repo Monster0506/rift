@@ -3,6 +3,8 @@ use super::*;
 use crate::test_utils::MockTerminal;
 
 fn lua_editor(text: &str) -> Editor<MockTerminal> {
+    #[cfg(feature = "system_clipboard")]
+    crate::clipboard::set_test_clipboard(Ok(None));
     let mut editor = create_editor();
     load_text(&mut editor, text);
     editor.plugin_host.mark_lua_used();
@@ -42,6 +44,46 @@ fn reg_reads_named_numbered_and_unnamed_registers() {
          assert(rift.reg.get('1').text == 'alpha')
          assert(table.concat(names) == '01a', table.concat(names))",
     );
+}
+
+#[cfg(feature = "system_clipboard")]
+#[test]
+fn system_register_in_lua_tracks_local_writes_and_external_changes_without_touching_the_ring() {
+    let mut editor = lua_editor("x\n");
+    lua_ok(
+        &editor,
+        "rift.reg.set('+', 'one', 'line')
+        assert(rift.reg.get('+').text == 'one\\n')
+        assert(rift.clipboard.system.get() == 'one\\n')
+        local rows = rift.reg.list()
+        assert(rows[1].name == '+' and rows[1].kind == 'line')",
+    );
+    editor.apply_plugin_mutations();
+    for key in keys("\"+p") {
+        editor.handle_key_press(key);
+    }
+    assert_eq!(editor.active_document().buffer().to_string(), "x\none\n");
+    assert!(editor.clipboard_ring.most_recent().is_none());
+    crate::clipboard::set_test_clipboard(Ok(Some("a\r\nb".into())));
+    lua_ok(
+        &editor,
+        "local clip = rift.reg.get('+')
+        assert(clip.text == 'a\\nb' and clip.kind == 'char')
+        rift.clipboard.system.set('two')
+        assert(rift.reg.get('+').text == 'two')
+        rift.reg.set('+', '')
+        assert(rift.reg.get('+') == nil)",
+    );
+    editor.apply_plugin_mutations();
+    assert!(crate::clipboard::read_system_clip().unwrap().is_none());
+}
+
+#[cfg(not(feature = "system_clipboard"))]
+#[test]
+fn lua_system_register_reports_missing_clipboard_support() {
+    let editor = lua_editor("x");
+    lua_ok(&editor, "assert(rift.reg.get('+') == nil)");
+    assert!(lua_err(&editor, "rift.reg.set('+', 'x')").contains("not available"));
 }
 
 #[test]

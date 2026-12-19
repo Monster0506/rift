@@ -420,13 +420,18 @@ impl<T: TerminalBackend> Editor<T> {
     fn handle_paste_action(&mut self, action: &Action, editor_action: &EditorAction) -> bool {
         match editor_action {
             EditorAction::Put { before } => self.handle_put(action, *before),
+            EditorAction::PutSystemClipboard { before } => {
+                self.input.register = Some(crate::register::Register::System);
+                self.handle_put(action, *before)
+            }
             EditorAction::CyclePaste { forward } => self.action_cycle_paste(*forward),
-            _ => self.handle_misc_action(action, editor_action),
+            _ => self.handle_misc_action(editor_action),
         }
     }
 
     fn handle_put(&mut self, action: &Action, before: bool) -> bool {
-        if self.active_doc_is(crate::document::Document::is_clipboard_index) {
+        let system = self.input.register == Some(crate::register::Register::System);
+        if !system && self.active_doc_is(crate::document::Document::is_clipboard_index) {
             let Some(register) = self.clipboard_panel_register.clone() else {
                 return false;
             };
@@ -447,9 +452,11 @@ impl<T: TerminalBackend> Editor<T> {
             return self.put_into_active(&register.clip, PutAt::Cursor { before });
         }
 
-        if let Some(changed) = self.put_explorer_register(before) {
-            self.finish_typed_put(changed);
-            return changed;
+        if !system {
+            if let Some(changed) = self.put_explorer_register(before) {
+                self.finish_typed_put(changed);
+                return changed;
+            }
         }
         let Some(source) = self.take_put_source() else {
             return false;
@@ -473,7 +480,7 @@ impl<T: TerminalBackend> Editor<T> {
             PutSource::Register { clip, ring_index } => (clip, ring_index),
         };
         if let Some(kind) = self.current_mode.visual_range_kind() {
-            return self.put_over_selection(&clip, kind, !before);
+            return self.put_over_selection(&clip, kind, !before && !system);
         }
         let restore_here = ghost_doc.is_some_and(|doc| doc.id == active && doc.ghost_at_cursor());
 
@@ -546,6 +553,13 @@ impl<T: TerminalBackend> Editor<T> {
             Register::LastCommand => self.state.command_history.last().map(text_clip),
             Register::LastSearch => self.state.last_search_query.as_deref().map(text_clip),
             Register::LastInsert => Some(text_clip(&self.registers.last_inserted)),
+            Register::System => match crate::clipboard::read_system_clip() {
+                Ok(clip) => clip,
+                Err(message) => {
+                    self.notify(crate::notification::NotificationType::Error, message);
+                    return None;
+                }
+            },
             Register::BlackHole => None,
         };
         let clip = clip.filter(|clip| !clip.text().is_empty());
@@ -566,12 +580,8 @@ impl<T: TerminalBackend> Editor<T> {
         }
     }
 
-    fn handle_misc_action(&mut self, action: &Action, editor_action: &EditorAction) -> bool {
+    fn handle_misc_action(&mut self, editor_action: &EditorAction) -> bool {
         match editor_action {
-            EditorAction::PutSystemClipboard { before } => {
-                self.action_put_system_clipboard(*before, action)
-            }
-
             EditorAction::ExitTerminalMode => {
                 self.set_mode(Mode::Normal);
                 true
@@ -1077,31 +1087,6 @@ impl<T: TerminalBackend> Editor<T> {
             });
         }
         result
-    }
-
-    fn action_put_system_clipboard(&mut self, before: bool, action: &Action) -> bool {
-        let text = crate::clipboard::read_system_clipboard_text();
-        if let Some(text) = text {
-            let text = crate::clipboard::normalize_newlines(&text);
-            let text: Vec<crate::character::Character> = text
-                .chars()
-                .map(crate::character::Character::from)
-                .collect();
-            let clip = Clip::from_plain(text);
-            if let Some(kind) = self.current_mode.visual_range_kind() {
-                return self.put_over_selection(&clip, kind, false);
-            }
-            match self.try_run_set_aware_put(before, &clip) {
-                Ok(true) => {
-                    self.finish_region_build(Some(action.clone()));
-                    true
-                }
-                Ok(false) => self.put_into_active(&clip, PutAt::Cursor { before }),
-                Err(_) => false,
-            }
-        } else {
-            false
-        }
     }
 
     fn action_find_char_pending(&mut self, forward: bool, till: bool) -> bool {

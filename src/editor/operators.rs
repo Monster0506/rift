@@ -38,6 +38,7 @@ enum OperatorClip {
 pub(super) enum ClipDestination {
     Ring,
     Named(u8),
+    System,
     Discard,
 }
 
@@ -196,6 +197,16 @@ impl<T: TerminalBackend> Editor<T> {
         match self.input.register.take() {
             None | Some(Register::Unnamed | Register::Numbered(0)) => Some(ClipDestination::Ring),
             Some(Register::Named(slot)) => Some(ClipDestination::Named(slot)),
+            Some(Register::System) if cfg!(feature = "system_clipboard") => {
+                Some(ClipDestination::System)
+            }
+            Some(Register::System) => {
+                self.notify(
+                    crate::notification::NotificationType::Error,
+                    "System clipboard is unavailable in this build",
+                );
+                None
+            }
             Some(Register::BlackHole) => Some(ClipDestination::Discard),
             Some(register) => {
                 self.notify(
@@ -355,6 +366,14 @@ impl<T: TerminalBackend> Editor<T> {
         self.set_explorer_register(outcome.entries);
     }
 
+    pub(super) fn copy_to_register(&mut self, destination: ClipDestination, clip: &Clip) {
+        match destination {
+            ClipDestination::Named(slot) => self.set_named_register(slot, Some(clip.clone())),
+            ClipDestination::System => self.set_system_clipboard(clip.to_text()),
+            ClipDestination::Ring | ClipDestination::Discard => {}
+        }
+    }
+
     fn publish_operator_clip(
         &mut self,
         capture: Option<OperatorClip>,
@@ -363,9 +382,7 @@ impl<T: TerminalBackend> Editor<T> {
         match capture {
             Some(OperatorClip::Ring { .. }) if destination == ClipDestination::Discard => {}
             Some(OperatorClip::Ring { first, rest }) => {
-                if let ClipDestination::Named(slot) = destination {
-                    self.set_named_register(slot, Some(first.clone()));
-                }
+                self.copy_to_register(destination, &first);
                 for clip in rest.into_iter().rev() {
                     self.yank_from_buffer(clip);
                 }
