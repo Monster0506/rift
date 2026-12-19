@@ -137,7 +137,17 @@ fn test_undo_redo_restores_annotation_marker_positions() {
 }
 
 #[test]
+fn joined_user_transaction_restores_annotations_around_an_ungrouped_insert() {
+    assert_joined_transaction_restores_annotations(EditSource::User);
+}
+
+#[cfg(feature = "plugins")]
+#[test]
 fn joined_plugin_transaction_restores_annotations_around_an_ungrouped_insert() {
+    assert_joined_transaction_restores_annotations(EditSource::Plugin);
+}
+
+fn assert_joined_transaction_restores_annotations(source: EditSource) {
     use crate::annotations::kind::Kind;
     use crate::annotations::{Anchor, Annotation, AnnotationOwner};
 
@@ -155,8 +165,8 @@ fn joined_plugin_transaction_restores_annotations_around_an_ungrouped_insert() {
 
     doc.edit(Edit::insert(0, "XY"), EditSource::User).unwrap();
     doc.join_next_edit();
-    doc.edit_group("Plugin edit", |writer| {
-        writer.edit(Edit::replace(1..2, "ZZ"), EditSource::Plugin)
+    doc.edit_group("Replace text", |writer| {
+        writer.edit(Edit::replace(1..2, "ZZ"), source)
     })
     .unwrap()
     .unwrap();

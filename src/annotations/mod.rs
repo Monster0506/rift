@@ -460,7 +460,7 @@ impl AnnotationStore {
         self.invalidate_index();
     }
 
-    #[cfg(feature = "plugins")]
+    #[cfg(any(feature = "plugins", test))]
     pub(crate) fn remove_where(&mut self, matches: impl Fn(&Annotation) -> bool) -> usize {
         let before = self.annotations.len();
         self.annotations.retain(|a| !matches(a));

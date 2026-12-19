@@ -1014,9 +1014,12 @@ fn test_revision_bumps_on_add_remove_update() {
         "update must bump revision even for non-index fields"
     );
 
-    store.remove_where(|a| a.id == id);
+    assert_eq!(store.remove_where(|a| a.id == id), 1);
+    assert!(store.get(id).is_none());
     let rev3 = store.revision();
     assert_ne!(rev3, rev2, "remove must bump revision");
+    assert_eq!(store.remove_where(|a| a.id == id), 0);
+    assert_eq!(store.revision(), rev3);
 }
 
 #[test]

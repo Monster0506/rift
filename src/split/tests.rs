@@ -36,10 +36,10 @@ mod motion {
         }
     }
 
-    fn widths(root: &SplitNode) -> Vec<(u64, usize)> {
+    fn widths(root: &SplitNode) -> Vec<(WindowId, usize)> {
         node_layouts(root, 24, 101)
             .into_iter()
-            .map(|l| (l.window_id.get(), l.cols))
+            .map(|l| (l.window_id, l.cols))
             .collect()
     }
 
@@ -79,7 +79,8 @@ mod motion {
         let shown_widths = widths(&shown);
         let final_widths = widths(&after);
         assert_eq!(shown_widths.len(), 3);
-        let grown = |w: &[(u64, usize)]| w.iter().find(|(id, _)| *id == 3).unwrap().1;
+        let grown =
+            |w: &[(WindowId, usize)]| w.iter().find(|(id, _)| *id == WindowId::new(3)).unwrap().1;
         assert!(grown(&shown_widths) < grown(&final_widths));
         assert_eq!(
             shown_widths.last(),
@@ -98,7 +99,7 @@ mod motion {
         let after = vsplit(0.5, leaf(1), leaf(2));
         let shown = motion.frame_root(&after, &frame(now), &settings()).unwrap();
         assert!(
-            widths(&shown).iter().any(|(id, _)| *id == 3),
+            widths(&shown).iter().any(|(id, _)| *id == WindowId::new(3)),
             "the closing area still shows"
         );
         assert!(motion
