@@ -78,6 +78,23 @@ fn system_register_in_lua_tracks_local_writes_and_external_changes_without_touch
     assert!(crate::clipboard::read_system_clip().unwrap().is_none());
 }
 
+#[cfg(feature = "system_clipboard")]
+#[test]
+fn system_register_reads_the_last_queued_write_even_after_refreshing_the_os_clipboard() {
+    let mut editor = lua_editor("x");
+    crate::clipboard::set_test_clipboard(Ok(Some("external".into())));
+    lua_ok(
+        &editor,
+        "rift.reg.set('+', 'first')
+        rift.clipboard.system.set('last')
+        assert(rift.clipboard.system.refresh() == 'external')
+        assert(rift.reg.get('+').text == 'last')
+        assert(rift.reg.list()[1].text == 'last')",
+    );
+    editor.apply_plugin_mutations();
+    lua_ok(&editor, "assert(rift.reg.get('+').text == 'last')");
+}
+
 #[cfg(not(feature = "system_clipboard"))]
 #[test]
 fn lua_system_register_reports_missing_clipboard_support() {

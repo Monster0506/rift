@@ -297,11 +297,17 @@ static WORKER: std::sync::LazyLock<ClipboardWorker> =
 #[cfg(all(test, feature = "system_clipboard"))]
 thread_local! {
     static TEST_CLIPBOARD: std::cell::RefCell<Option<ClipboardRead>> = const { std::cell::RefCell::new(None) };
+    static FAIL_NEXT_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(all(test, feature = "system_clipboard"))]
 pub(crate) fn set_test_clipboard(text: ClipboardRead) {
     TEST_CLIPBOARD.set(Some(text));
+}
+
+#[cfg(all(test, feature = "system_clipboard"))]
+pub(crate) fn fail_next_clipboard_write() {
+    FAIL_NEXT_WRITE.set(true);
 }
 
 #[cfg(feature = "system_clipboard")]
@@ -317,6 +323,9 @@ pub(crate) fn read_system_clipboard_text() -> ClipboardRead {
 pub(crate) fn write_system_clipboard_text(text: String) -> bool {
     #[cfg(test)]
     if TEST_CLIPBOARD.with_borrow(Option::is_some) {
+        if FAIL_NEXT_WRITE.replace(false) {
+            return false;
+        }
         return TEST_CLIPBOARD.with_borrow_mut(|slot| {
             let Some(Ok(value)) = slot else { return false };
             *value = Some(text);

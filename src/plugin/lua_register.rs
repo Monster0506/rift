@@ -49,19 +49,20 @@ fn system_entry(
     state: &mut LuaSharedState,
     name: Option<char>,
 ) -> LuaResult<Option<LuaTable>> {
-    if !state
+    let pending = state
         .mutations
         .items
         .iter()
-        .any(|(_, mutation)| matches!(mutation, PluginMutation::SetSystemClipboard(_)))
-    {
+        .rev()
+        .find_map(|(_, mutation)| match mutation {
+            PluginMutation::SetSystemClipboard(text) => Some(text.as_str()),
+            _ => None,
+        });
+    let text = pending.or_else(|| {
         state.system_clipboard.refresh();
-    }
-    let Some(text) = state
-        .system_clipboard
-        .text()
-        .filter(|text| !text.is_empty())
-    else {
+        state.system_clipboard.text()
+    });
+    let Some(text) = text.filter(|text| !text.is_empty()) else {
         return Ok(None);
     };
     let text = crate::clipboard::normalize_newlines(text);

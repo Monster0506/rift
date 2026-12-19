@@ -261,6 +261,134 @@ fn unavailable_system_clipboard_reports_failure_and_keeps_cuts_recoverable() {
     assert_eq!(editor.active_document().buffer().to_string(), "one two");
 }
 
+#[cfg(feature = "system_clipboard")]
+#[test]
+fn system_register_write_failure_preserves_unsaved_rows_for_retry() {
+    let mut editor = new_editor("first");
+    crate::clipboard::set_test_clipboard(Ok(Some("second".into())));
+    press(&mut editor, "\"ayiw:reg a+<Enter>ggA1<Esc>jA2<Esc>");
+    crate::clipboard::fail_next_clipboard_write();
+    press(&mut editor, ":w<Enter>");
+    assert!(editor.active_document().is_dirty());
+    assert_eq!(
+        editor.active_document().buffer().to_string(),
+        "first1\nsecond2"
+    );
+    assert_eq!(named(&editor, 'a').unwrap().0, "first");
+    assert_eq!(
+        crate::clipboard::read_system_clipboard_text()
+            .unwrap()
+            .as_deref(),
+        Some("second")
+    );
+    assert!(notifications(&editor)
+        .iter()
+        .any(|s| s.contains("clipboard write failed")));
+    press(&mut editor, ":w<Enter>");
+    assert!(!editor.active_document().is_dirty());
+    assert_eq!(named(&editor, 'a').unwrap().0, "first1");
+    assert_eq!(
+        crate::clipboard::read_system_clipboard_text()
+            .unwrap()
+            .as_deref(),
+        Some("second2")
+    );
+}
+
+#[test]
+fn unavailable_system_register_does_not_open_an_unwritable_view_or_replace_the_filter() {
+    let mut editor = new_editor("abc");
+    #[cfg(feature = "system_clipboard")]
+    crate::clipboard::set_test_clipboard(Err("System clipboard is unavailable"));
+    let original = editor.active_document_id();
+    press(&mut editor, ":reg +<Enter>");
+    assert_eq!(editor.active_document_id(), original);
+    assert!(editor.document_manager.find_registers_doc_id().is_none());
+    assert!(notifications(&editor)
+        .iter()
+        .any(|s| s.contains("unavailable")));
+    press(&mut editor, "\"ayiw:reg a<Enter>:reg +<Enter>");
+    assert_eq!(
+        editor.active_document().registers_filter().as_deref(),
+        Some("a")
+    );
+    assert_eq!(editor.active_document().buffer().to_string(), "abc");
+}
+
+#[cfg(feature = "system_clipboard")]
+#[test]
+fn failed_system_register_reload_does_not_discard_pending_edits() {
+    let mut editor = new_editor("source");
+    crate::clipboard::set_test_clipboard(Ok(Some("old".into())));
+    press(&mut editor, ":reg +<Enter>A!<Esc>");
+    crate::clipboard::set_test_clipboard(Err("System clipboard did not respond"));
+    press(&mut editor, ":e!<Enter>");
+    assert!(editor.active_document().is_dirty());
+    assert_eq!(editor.active_document().buffer().to_string(), "old!");
+    crate::clipboard::set_test_clipboard(Ok(Some("new".into())));
+    press(&mut editor, ":e!<Enter>");
+    assert!(!editor.active_document().is_dirty());
+    assert_eq!(editor.active_document().buffer().to_string(), "new");
+}
+
+#[cfg(feature = "system_clipboard")]
+#[test]
+fn system_register_captures_the_newest_ring_entry_for_multiple_selections() {
+    for command in ["y", "d", "cX<Esc>"] {
+        let mut editor = new_editor("abc xyz");
+        press(&mut editor, &format!("ve<Esc>wve\"+{command}"));
+        assert_eq!(ring_top(&editor).as_deref(), Some("abc"), "{command}");
+        assert_eq!(clip_text(editor.clipboard_ring.get(1).unwrap()).0, "xyz");
+        assert_eq!(
+            crate::clipboard::read_system_clipboard_text()
+                .unwrap()
+                .as_deref(),
+            Some("abc")
+        );
+    }
+}
+
+#[cfg(feature = "system_clipboard")]
+#[test]
+fn system_register_replaces_banked_ranges_as_one_undo_step_without_swapping_the_ring() {
+    for paste in ["\"+p", "\"+P", "gp", "gP"] {
+        let mut editor = new_editor("source abc xyz");
+        crate::clipboard::set_test_clipboard(Ok(Some("X".into())));
+        press(&mut editor, &format!("yiwwve<Esc>wve{paste}"));
+        assert_eq!(
+            editor.active_document().buffer().to_string(),
+            "source X X",
+            "{paste}"
+        );
+        assert_eq!(ring_top(&editor).as_deref(), Some("source"));
+        press(&mut editor, "u");
+        assert_eq!(
+            editor.active_document().buffer().to_string(),
+            "source abc xyz"
+        );
+    }
+}
+
+#[cfg(feature = "system_clipboard")]
+#[test]
+fn system_register_paste_commits_a_ghost_without_restoring_it_or_starting_ring_cycling() {
+    for paste in ["\"+p", "gp"] {
+        let mut editor = new_editor("one\ntwo\nthree\n");
+        editor.execute_command_line("set ghostcut");
+        crate::clipboard::set_test_clipboard(Ok(Some("external\n".into())));
+        press(&mut editor, "Gyyggdd");
+        assert_eq!(editor.active_document().ghost_count(), 1);
+        press(&mut editor, &format!("{paste}<C-n>"));
+        assert_eq!(
+            editor.active_document().buffer().to_string(),
+            "two\nexternal\nthree\n",
+            "{paste}"
+        );
+        assert_eq!(editor.active_document().ghost_count(), 0);
+        assert_eq!(ring_top(&editor).as_deref(), Some("one\n"));
+    }
+}
+
 #[cfg(not(feature = "system_clipboard"))]
 #[test]
 fn system_register_cannot_cut_without_clipboard_support() {

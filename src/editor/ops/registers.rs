@@ -49,7 +49,7 @@ impl<T: TerminalBackend> Editor<T> {
         .filter_map(|(name, text)| Some((name, text.filter(|s| !s.is_empty())?)))
     }
 
-    fn listed_registers(&mut self, filter: Option<&str>) -> Vec<ListedRegister> {
+    fn listed_registers(&mut self, filter: Option<&str>) -> Option<Vec<ListedRegister>> {
         let wanted = |name: char| filter.is_none_or(|names| names.contains(name));
         let system = if wanted('+') {
             match crate::clipboard::read_system_clip() {
@@ -59,7 +59,7 @@ impl<T: TerminalBackend> Editor<T> {
                 }),
                 Err(message) if filter.is_some() => {
                     self.notify(NotificationType::Error, message);
-                    None
+                    return None;
                 }
                 _ => None,
             }
@@ -96,38 +96,40 @@ impl<T: TerminalBackend> Editor<T> {
                     RangeKind::Charwise,
                 )),
             });
-        ring.chain(named).chain(text).chain(system).collect()
+        Some(ring.chain(named).chain(text).chain(system).collect())
     }
 
     pub(in crate::editor) fn open_registers(&mut self, filter: Option<String>) {
-        if let Some(id) = self.document_manager.find_registers_doc_id() {
-            if let Some(doc) = self.document_manager.get_document_mut(id) {
-                if doc.is_dirty() || doc.has_pending_edits() {
-                    self.notify(
-                        NotificationType::Warning,
-                        "Save register edits with :w or discard them with :e!".to_string(),
-                    );
-                } else {
-                    doc.set_registers_filter(filter);
-                    self.refresh_registers_buffer(id);
-                }
-            }
-            if let Err(error) = self.focus_document(id) {
-                self.notify_error(error);
-            }
-            return;
-        }
-        let id = self.document_manager.next_id();
-        let mut doc = match crate::document::Document::new_registers(id, filter) {
-            Ok(doc) => doc,
-            Err(error) => {
-                self.notify_error(error);
+        let id = if let Some(id) = self.document_manager.find_registers_doc_id() {
+            if self
+                .document_manager
+                .get_document(id)
+                .is_some_and(|doc| doc.is_dirty() || doc.has_pending_edits())
+            {
+                self.notify(
+                    NotificationType::Warning,
+                    "Save register edits with :w or discard them with :e!".to_string(),
+                );
+            } else if !self.load_registers_buffer(id, filter) {
                 return;
             }
+            id
+        } else {
+            let Some(listed) = self.listed_registers(filter.as_deref()) else {
+                return;
+            };
+            let id = self.document_manager.next_id();
+            let mut doc = match crate::document::Document::new_registers(id, filter) {
+                Ok(doc) => doc,
+                Err(error) => {
+                    self.notify_error(error);
+                    return;
+                }
+            };
+            doc.populate_registers_buffer(listed);
+            self.open_buffer(doc, crate::document::manager::Placement::Background);
+            id
         };
-        let listed = self.listed_registers(doc.registers_filter().as_deref());
-        doc.populate_registers_buffer(listed);
-        self.open_buffer(doc, crate::document::manager::Placement::Background);
         if let Err(error) = self.focus_document(id) {
             self.notify_error(error);
         }
@@ -199,8 +201,15 @@ impl<T: TerminalBackend> Editor<T> {
         else {
             return;
         };
-        let listed = self.listed_registers(filter.as_deref());
+        self.load_registers_buffer(id, filter);
+    }
+
+    fn load_registers_buffer(&mut self, id: DocumentId, filter: Option<String>) -> bool {
+        let Some(listed) = self.listed_registers(filter.as_deref()) else {
+            return false;
+        };
         if let Some(doc) = self.document_manager.get_document_mut(id) {
+            doc.set_registers_filter(filter);
             let cursor = doc.buffer().cursor();
             doc.populate_registers_buffer(listed);
             let len = doc.buffer().len();
@@ -210,6 +219,7 @@ impl<T: TerminalBackend> Editor<T> {
             );
         }
         self.clamp_normal_cursor();
+        true
     }
 
     pub(in crate::editor) fn refresh_registers_buffer_if_open(&mut self) {
