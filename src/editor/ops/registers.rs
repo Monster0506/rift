@@ -50,7 +50,9 @@ impl<T: TerminalBackend> Editor<T> {
     }
 
     fn listed_registers(&mut self, filter: Option<&str>) -> Option<Vec<ListedRegister>> {
-        let wanted = |name: char| filter.is_none_or(|names| names.contains(name));
+        let wanted = |name: char| {
+            filter.is_none_or(|names| names.contains(name) || (name == '0' && names.contains('"')))
+        };
         let system = if wanted('+') {
             match crate::clipboard::read_system_clip() {
                 Ok(clip) if clip.is_some() || filter.is_some() => Some(ListedRegister {

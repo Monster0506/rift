@@ -587,6 +587,17 @@ fn the_registers_command_filters_by_name_and_follows_changes() {
 }
 
 #[test]
+fn unnamed_register_filter_edits_zero_and_lists_it_only_once() {
+    let mut editor = new_editor("one\ntwo\n");
+    press(&mut editor, "yyjyy:reg \"<Enter>");
+    assert_eq!(editor.active_document().buffer().to_string(), "two");
+    press(&mut editor, "A!<Esc>:w<Enter>");
+    assert_eq!(ring_top(&editor).as_deref(), Some("two!\n"));
+    press(&mut editor, ":registers \"0 1<Enter>");
+    assert_eq!(editor.active_document().buffer().to_string(), "two!\none");
+}
+
+#[test]
 fn inline_register_edits_follow_annotations_across_lines_and_restart() {
     use crate::wrap::RangeKind::{Charwise, Linewise};
     let dir = tempfile::tempdir().unwrap();
