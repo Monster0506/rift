@@ -122,7 +122,7 @@ Some ids appear twice, once without arguments and once with them (`history:undo_
 | `editor:replace_char` |  | Replace characters with the next typed character |
 | `editor:select_register` |  | Select a register or, in Normal mode, jump to the first nonblank character on a marked line (A-Z) |
 | `editor:set_mark` |  | Set a global mark (a-z or A-Z, stored as uppercase) or type ' again to return to the previous mark jump |
-| `editor:jump_to_mark_exact` |  | Jump to the exact position of a global mark (A-Z) |
+| `editor:jump_to_mark_exact` |  | Jump to the exact position of a global mark (a-z or A-Z) |
 | `editor:insert_register` |  | Insert the contents of the next typed register |
 | `editor:surround` |  | Start a surround (sd, sc, sg) |
 | `editor:surround_line` |  | Surround the whole line in a pending sg |

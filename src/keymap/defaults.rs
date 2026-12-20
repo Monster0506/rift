@@ -35,7 +35,7 @@ pub(crate) const DEFAULT_BINDINGS: &[(Contexts, &str, &str, &str)] = &[
     (N, "-", "explorer:open", "Open the file explorer"),
     (NO, "\"", "editor:select_register", "Select a register or, in Normal mode, jump to the first nonblank character on a marked line (A-Z)"),
     (N, "'", "editor:set_mark", "Set a global mark (a-z or A-Z, stored as uppercase) or type ' again to return to the previous mark jump"),
-    (N, "`", "editor:jump_to_mark_exact", "Jump to the exact position of a global mark (A-Z)"),
+    (N, "`", "editor:jump_to_mark_exact", "Jump to the exact position of a global mark (a-z or A-Z)"),
     (N, ".", "editor:dot_repeat", "Repeat the last change"),
     (N, "/", "mode:search", "Enter Search mode"),
     (N, ":", "mode:command", "Enter Command mode"),

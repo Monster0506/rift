@@ -148,12 +148,11 @@ impl<T: TerminalBackend> Editor<T> {
         match grammar {
             PendingGrammar::ReplaceChar => self.handle_replace_char_grammar(key),
             PendingGrammar::Register => self.select_register(key),
-            PendingGrammar::Mark { jump } => match key.text() {
+            PendingGrammar::Mark { jump } => match key.text().map(|name| name.to_ascii_uppercase())
+            {
                 Some('\'') if !jump => self.jump_to_previous_mark(),
                 Some(name @ 'A'..='Z') if jump => self.jump_to_mark(name, true),
-                Some(name) if !jump && name.is_ascii_alphabetic() => {
-                    self.set_mark(name.to_ascii_uppercase());
-                }
+                Some(name @ 'A'..='Z') => self.set_mark(name),
                 Some(_) => self.notify(
                     crate::notification::NotificationType::Error,
                     "Mark names must be A-Z",

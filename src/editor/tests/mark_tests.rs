@@ -25,8 +25,10 @@ fn mark_keys_distinguish_indentation_from_the_exact_unicode_column_and_toggle_ba
     assert_eq!(cursor(&mut editor), (0, 1));
     press(&mut editor, "''");
     assert_eq!(cursor(&mut editor), (1, 3));
-    press(&mut editor, "G`A");
-    assert_eq!(cursor(&mut editor), (1, 6));
+    for keys in ["G`A", "gg`a"] {
+        press(&mut editor, keys);
+        assert_eq!(cursor(&mut editor), (1, 6), "{keys}");
+    }
     assert!(!editor.active_document().is_dirty());
 }
 

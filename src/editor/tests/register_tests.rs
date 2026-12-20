@@ -975,7 +975,7 @@ fn an_unknown_register_is_reported_and_the_next_command_runs_normally() {
 
 #[test]
 fn unset_mark_jumps_consume_the_count_and_register() {
-    for keys in ["\"Ax", "3\"a2\"Ax", "3\"a2`Ax"] {
+    for keys in ["\"Ax", "3\"a2\"Ax", "3\"a2`Ax", "3`ax"] {
         let mut editor = new_editor("abcdef");
         press(&mut editor, keys);
         assert_eq!(
@@ -1004,7 +1004,7 @@ fn lowercase_mark_input_replaces_the_uppercase_mark_without_touching_text_regist
 
 #[test]
 fn invalid_mark_names_do_not_become_commands_or_counts() {
-    for keys in ["3`ax", "'2x", "`2x", "'Éx", "`'x"] {
+    for keys in ["'2x", "`2x", "'Éx", "`'x"] {
         let mut editor = new_editor("abcdef");
         press(&mut editor, keys);
         assert_eq!(
