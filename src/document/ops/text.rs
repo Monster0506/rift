@@ -581,6 +581,9 @@ impl Document {
         splice(&mut self.buffer, start, end, &text);
         let new_end = start + text.len();
         let new_end_byte = self.buffer.char_to_byte(new_end);
+        for (_, marker) in &mut self.marks {
+            marker.on_edit(start_byte, old_end_byte, new_end_byte);
+        }
         #[cfg(feature = "plugins")]
         if let Some(old_text) = old_text_bytes {
             let mut new_text = Vec::new();

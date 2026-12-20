@@ -226,6 +226,7 @@ pub(crate) struct Document {
         std::collections::HashMap<String, crate::annotations::value::Value>,
     >,
     pub(crate) annotations: AnnotationStore,
+    pub(crate) marks: Vec<(char, crate::annotations::marker::Marker)>,
     selection_set: crate::selection::SelectionSet,
     visual_anchor: Option<usize>,
     #[cfg(any(feature = "plugins", feature = "lsp"))]

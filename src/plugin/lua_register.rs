@@ -14,6 +14,7 @@ fn error(message: impl Into<String>) -> LuaError {
 fn parse_name(api: &str, name: &str) -> LuaResult<Register> {
     let mut chars = name.chars();
     match (chars.next(), chars.next()) {
+        (Some(ch @ 'A'..='Z'), None) => Ok(Register::Mark(ch)),
         (Some(ch), None) => Register::from_char(ch)
             .ok_or_else(|| error(format!("{api}: no register named {name:?}"))),
         _ => Err(error(format!(
@@ -109,6 +110,16 @@ pub(super) fn register(lua: &Lua, api: &LuaTable, shared: &Shared) -> LuaResult<
         lua.create_function(
             move |_, (name, text, kind): (String, String, Option<String>)| {
                 let register = parse_name("rift.reg.set", &name)?;
+                let slot = match register {
+                    Register::Named(slot) => Some(slot),
+                    Register::System => None,
+                    _ => {
+                        return Err(error(format!(
+                            "rift.reg.set: register {} is read-only",
+                            register.name()
+                        )))
+                    }
+                };
                 let mut text = match crate::clipboard::normalize_newlines(&text) {
                     std::borrow::Cow::Borrowed(_) => text,
                     std::borrow::Cow::Owned(normalized) => normalized,
@@ -116,23 +127,14 @@ pub(super) fn register(lua: &Lua, api: &LuaTable, shared: &Shared) -> LuaResult<
                 let kind =
                     super::clipboard_api::parse_kind("rift.reg.set", kind.as_deref(), &text)?;
                 let mut state = sh.borrow_mut();
-                let slot = match register {
-                    Register::Named(slot) => slot,
-                    Register::System => {
-                        if kind == crate::wrap::RangeKind::Linewise
-                            && !text.is_empty()
-                            && !text.ends_with('\n')
-                        {
-                            text.push('\n');
-                        }
-                        return super::clipboard_api::set_system(&mut state, text);
+                let Some(slot) = slot else {
+                    if kind == crate::wrap::RangeKind::Linewise
+                        && !text.is_empty()
+                        && !text.ends_with('\n')
+                    {
+                        text.push('\n');
                     }
-                    _ => {
-                        return Err(error(format!(
-                            "rift.reg.set: register {} is read-only",
-                            register.name()
-                        )))
-                    }
+                    return super::clipboard_api::set_system(&mut state, text);
                 };
                 let name = register.name();
                 state.registers.retain(|(listed, _, _)| *listed != name);

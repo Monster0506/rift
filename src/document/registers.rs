@@ -73,10 +73,11 @@ impl ListedRegister {
     }
 
     fn label(&self, byte: usize) -> Annotation {
-        let kind = match self.kind() {
-            RangeKind::Charwise => 'c',
-            RangeKind::Linewise => 'l',
-            RangeKind::Blockwise => 'b',
+        let kind = match (self.register, self.kind()) {
+            (Register::Mark(_), _) => 'p',
+            (_, RangeKind::Charwise) => 'c',
+            (_, RangeKind::Linewise) => 'l',
+            (_, RangeKind::Blockwise) => 'b',
         };
         let name = self.register.name();
         let access = match self.register {

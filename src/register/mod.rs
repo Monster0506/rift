@@ -1,9 +1,10 @@
-mod persist;
+pub(crate) mod persist;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Register {
     Unnamed,
     Named(u8),
+    Mark(char),
     Numbered(u8),
     System,
     BlackHole,
@@ -31,6 +32,7 @@ impl Register {
         match self {
             Self::Unnamed => '"',
             Self::Named(index) => (b'a' + index) as char,
+            Self::Mark(name) => name,
             Self::Numbered(index) => (b'0' + index) as char,
             Self::System => '+',
             Self::BlackHole => '_',

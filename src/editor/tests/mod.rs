@@ -18,6 +18,7 @@ mod explorer_edit_tests;
 mod explorer_preview_tests;
 mod ghost_cut_tests;
 mod key_input_tests;
+mod mark_tests;
 mod motion_tests;
 mod normal_cursor_tests;
 mod operator_tests;

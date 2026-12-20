@@ -962,15 +962,83 @@ fn counts_before_and_after_a_register_multiply() {
 #[test]
 fn an_unknown_register_is_reported_and_the_next_command_runs_normally() {
     let mut editor = new_editor("abc");
-    press(&mut editor, "\"Ax");
+    press(&mut editor, "\"*x");
     assert_eq!(editor.active_document().buffer().to_string(), "bc");
     assert!(
         notifications(&editor)
             .iter()
-            .any(|m| m == "No register named A"),
+            .any(|m| m == "No register named *"),
         "{:?}",
         notifications(&editor)
     );
+}
+
+#[test]
+fn unset_mark_jumps_consume_the_count_and_register() {
+    for keys in ["\"Ax", "3\"a2\"Ax", "3\"a2`Ax"] {
+        let mut editor = new_editor("abcdef");
+        press(&mut editor, keys);
+        assert_eq!(
+            editor.active_document().buffer().to_string(),
+            "bcdef",
+            "{keys}"
+        );
+        assert_eq!(named(&editor, 'a'), None, "{keys}");
+        assert!(
+            notifications(&editor)
+                .iter()
+                .any(|m| m == "Mark A is not set"),
+            "{keys}"
+        );
+    }
+}
+
+#[test]
+fn invalid_mark_names_do_not_become_commands_or_counts() {
+    for keys in ["3'ax", "3`ax", "'2x", "`2x", "'Éx", "`'x"] {
+        let mut editor = new_editor("abcdef");
+        press(&mut editor, keys);
+        assert_eq!(
+            editor.active_document().buffer().to_string(),
+            "bcdef",
+            "{keys}"
+        );
+        assert!(
+            notifications(&editor)
+                .iter()
+                .any(|m| m == "Mark names must be A-Z"),
+            "{keys}"
+        );
+    }
+}
+
+#[test]
+fn escape_cancels_mark_input_and_discards_register_and_count() {
+    for keys in ["3\"a2'<Esc>x", "3\"a2`<Esc>x"] {
+        let mut editor = new_editor("abcdef");
+        press(&mut editor, keys);
+        assert_eq!(
+            editor.active_document().buffer().to_string(),
+            "bcdef",
+            "{keys}"
+        );
+        assert_eq!(named(&editor, 'a'), None, "{keys}");
+        assert!(notifications(&editor).is_empty(), "{keys}");
+    }
+}
+
+#[test]
+fn uppercase_register_names_outside_normal_mode_do_not_jump() {
+    for keys in ["i<C-r>A<Esc>", "v\"A<Esc>", "d\"A"] {
+        let mut editor = new_editor("abc");
+        press(&mut editor, keys);
+        assert!(
+            notifications(&editor)
+                .iter()
+                .any(|m| m == "No register named A"),
+            "{keys}"
+        );
+    }
 }
 
 #[test]

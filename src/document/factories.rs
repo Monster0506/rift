@@ -121,6 +121,7 @@ impl Document {
             state: StateSlot::new(FILE_STATE_KEY, FileState),
             vars: crate::tracked::Tracked::default(),
             annotations: AnnotationStore::new(),
+            marks: Vec::new(),
             selection_set: crate::selection::SelectionSet::default(),
             visual_anchor: None,
             #[cfg(any(feature = "plugins", feature = "lsp"))]

@@ -499,6 +499,7 @@ impl<T: TerminalBackend> Editor<T> {
                 result.saved_seq,
                 result.content_hash,
             );
+            self.save_file_marks(result.document_id);
         }
         self.notify(
             NotificationType::Success,

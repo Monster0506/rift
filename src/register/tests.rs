@@ -62,7 +62,7 @@ fn every_supported_register_name_round_trips() {
 }
 
 #[test]
-fn registers_for_features_that_do_not_exist_yet_are_rejected() {
+fn text_registers_reject_marks_and_unsupported_characters() {
     for ch in "ABZ*-=#%@ ".chars() {
         assert_eq!(Register::from_char(ch), None, "{ch:?}");
     }

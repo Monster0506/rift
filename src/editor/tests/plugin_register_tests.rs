@@ -46,6 +46,44 @@ fn reg_reads_named_numbered_and_unnamed_registers() {
     );
 }
 
+#[test]
+fn reg_lists_read_only_mark_positions_after_named_registers() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("marks.txt");
+    std::fs::write(&path, "one\ntwo\n").unwrap();
+    let mut editor = lua_editor("");
+    open_and_load(&mut editor, &path);
+    lua_ok(
+        &editor,
+        "assert(rift.reg.get('A') == nil and #rift.reg.list() == 0)",
+    );
+    for key in keys("jll'A") {
+        editor.handle_key_press(key);
+    }
+    editor.update_lua_state();
+    lua_ok(
+        &editor,
+        "local mark = rift.reg.get('A')
+         assert(mark.kind == 'position' and mark.text:match('marks%.txt:2:3$'), mark.text)
+         rift.reg.set('z', 'last')
+         rift.reg.set('a', 'first')
+         local rows = rift.reg.list()
+         assert(rows[1].name == 'a' and rows[2].name == 'z')
+         assert(rows[3].name == 'A' and rows[3].kind == 'position' and rows[3].text == mark.text)",
+    );
+    editor.apply_plugin_mutations();
+    editor.update_lua_state();
+    assert!(
+        lua_err(&editor, "rift.reg.set('A', '', 'position')").contains("register A is read-only")
+    );
+    lua_ok(
+        &editor,
+        "local rows = rift.reg.list()
+         assert(rows[1].name == 'a' and rows[2].name == 'z' and rows[3].name == 'A')
+         assert(rift.reg.get('A').text:match('marks%.txt:2:3$'))",
+    );
+}
+
 #[cfg(feature = "system_clipboard")]
 #[test]
 fn system_register_in_lua_tracks_local_writes_and_external_changes_without_touching_the_ring() {
@@ -154,7 +192,11 @@ fn reg_set_refuses_read_only_and_unknown_registers() {
         ),
         (
             "rift.reg.set('A', 'x')",
-            "rift.reg.set: no register named \"A\"",
+            "rift.reg.set: register A is read-only",
+        ),
+        (
+            "rift.reg.set('*', 'x')",
+            "rift.reg.set: no register named \"*\"",
         ),
         (
             "rift.reg.set('ab', 'x')",

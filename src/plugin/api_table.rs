@@ -64,7 +64,7 @@ pub(crate) const FUNCTIONS: &[ApiFn] = &[
     ApiFn { name: "clipboard.system.get", lua: false, doc: &["---@return string?"], params: "" },
     ApiFn { name: "clipboard.system.refresh", lua: false, doc: &["---@param callback? fun(err: string?, text: string?)", "---@return string?"], params: "callback" },
     ApiFn { name: "clipboard.system.set", lua: false, doc: &["---@param text string"], params: "text" },
-    ApiFn { name: "reg.get", lua: false, doc: &["---@param name string Use + to read the system clipboard. A trailing newline makes it linewise.", "---@return ClipboardEntry?"], params: "name" },
+    ApiFn { name: "reg.get", lua: false, doc: &["---@param name string A-Z read marks as path:line:column. Use + to read the system clipboard. A trailing newline makes it linewise.", "---@return RegisterValue?"], params: "name" },
     ApiFn { name: "reg.set", lua: false, doc: &["---@param name string a-z for named registers or + for the system clipboard", "---@param text string", "---@param kind? RangeKind"], params: "name, text, kind" },
     ApiFn { name: "reg.list", lua: false, doc: &["---@return RegisterEntry[]"], params: "" },
     ApiFn { name: "search.pattern", lua: false, doc: &["---@return string?"], params: "" },

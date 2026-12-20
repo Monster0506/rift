@@ -130,6 +130,7 @@ impl<T: TerminalBackend> Editor<T> {
             plugin_floats: crate::floating_window::plugin_float::FloatStack::default(),
             clipboard_ring: crate::clipboard::ClipboardRing::new(),
             registers: crate::register::RegisterState::default(),
+            marks: super::marks::Marks::default(),
             system_clipboard_cache: crate::clipboard::SystemClipboardCache::new(),
             clipboard_panel_register: None,
             explorer_register: None,
@@ -174,7 +175,11 @@ impl<T: TerminalBackend> Editor<T> {
         crate::keymap::defaults::register_defaults(&mut self.keymap);
         self.insert_buffer(startup_doc, crate::document::manager::Placement::Background);
         #[cfg(not(test))]
-        self.load_named_registers(crate::paths::rift_dir().join("registers"));
+        {
+            let dir = crate::paths::rift_dir();
+            self.load_named_registers(dir.join("registers"));
+            self.load_marks(dir.join("marks"));
+        }
         #[cfg(feature = "plugins")]
         self.load_plugins();
         if restore_undo {

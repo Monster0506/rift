@@ -177,6 +177,8 @@ pub enum EditorAction {
     ReplaceCharPending,
     SelectRegister,
     InsertRegisterPending,
+    SetMarkPending,
+    JumpToMarkExactPending,
     /// Replace the selected characters with a resolved Visual `r` argument.
     ReplaceSelection(char),
     /// Enter Replace mode (R: each char overwrites instead of inserting)
@@ -345,6 +347,9 @@ target_contracts! {
     ],
     TargetContract::UnavailableInVisual("Replace mode needs one caret; use r to replace the selection") => [
         Self::EnterReplaceMode,
+    ],
+    TargetContract::UnavailableInVisual("Marks require Normal mode") => [
+        Self::SetMarkPending, Self::JumpToMarkExactPending,
     ],
     TargetContract::UnavailableInVisual("This action needs a pending surround motion") => [
         Self::SurroundGiveLine,

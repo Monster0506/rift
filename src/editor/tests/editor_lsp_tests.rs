@@ -61,7 +61,13 @@ fn failed_split_load_clears_its_pending_jump() {
         ),
     );
     let handle = editor.active_document().handle();
-    assert!(editor.defer_file_load_goto(handle, 2, 0));
+    assert!(editor.defer_file_load_goto(
+        handle,
+        crate::editor::jobs::FileGoto::Lsp {
+            line: 2,
+            col_units: 0
+        }
+    ));
 
     loop {
         let message = editor

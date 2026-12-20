@@ -417,7 +417,7 @@ impl<T: TerminalBackend> Editor<T> {
         else {
             return;
         };
-        if !self.defer_file_load_goto(handle, line, col_units) {
+        if !self.defer_file_load_goto(handle, super::jobs::FileGoto::Lsp { line, col_units }) {
             self.place_lsp_goto(handle, line, col_units);
         }
     }

@@ -66,7 +66,7 @@ impl<T: TerminalBackend> Editor<T> {
         } else {
             None
         };
-        self.registers.listed_revision = self.registers.revision;
+        self.registers.listed_revision = self.registers_revision();
         let ring = (0..10)
             .zip(self.clipboard_ring.entries())
             .filter_map(|(index, clip)| {
@@ -86,17 +86,28 @@ impl<T: TerminalBackend> Editor<T> {
                 }
             })
         });
+        let read_only = |register, text: &str| ListedRegister {
+            register,
+            clip: Some(Clip::new(
+                text.chars().map(Character::from).collect(),
+                RangeKind::Charwise,
+            )),
+        };
+        let marks = self
+            .mark_entries()
+            .filter(|(name, _)| wanted(*name))
+            .map(|(name, text)| read_only(Register::Mark(name), &text));
         let text = self
             .text_registers()
             .filter(|(name, _)| wanted(*name))
-            .map(|(name, text)| ListedRegister {
-                register: Register::from_char(name).unwrap(),
-                clip: Some(Clip::new(
-                    text.chars().map(Character::from).collect(),
-                    RangeKind::Charwise,
-                )),
-            });
-        Some(ring.chain(named).chain(text).chain(system).collect())
+            .map(|(name, text)| read_only(Register::from_char(name).unwrap(), text));
+        Some(
+            ring.chain(named)
+                .chain(marks)
+                .chain(text)
+                .chain(system)
+                .collect(),
+        )
     }
 
     pub(in crate::editor) fn open_registers(&mut self, filter: Option<String>) {
@@ -183,7 +194,7 @@ impl<T: TerminalBackend> Editor<T> {
             doc.register_edit_saved(change);
         }
         doc.history.mark_saved();
-        self.registers.listed_revision = self.registers.revision;
+        self.registers.listed_revision = self.registers_revision();
         if refresh {
             self.refresh_registers_buffer(id);
         }

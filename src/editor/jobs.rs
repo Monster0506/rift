@@ -20,11 +20,22 @@ fn syntax_for(
     crate::syntax::build_syntax(lang, highlights, loader)
 }
 
+pub(super) enum FileGoto {
+    #[cfg(feature = "lsp")]
+    Lsp {
+        line: usize,
+        col_units: u32,
+    },
+    Mark {
+        line: usize,
+        column: Option<usize>,
+    },
+}
+
 pub(super) struct FileLoad {
     pub(super) token: AsyncToken,
     revision: u64,
-    #[cfg(feature = "lsp")]
-    goto: Option<(usize, u32)>,
+    goto: Option<FileGoto>,
 }
 
 impl FileLoad {
@@ -32,7 +43,6 @@ impl FileLoad {
         Self {
             token,
             revision,
-            #[cfg(feature = "lsp")]
             goto: None,
         }
     }
@@ -216,12 +226,10 @@ impl<T: TerminalBackend> Editor<T> {
         }
     }
 
-    #[cfg(feature = "lsp")]
     pub(super) fn defer_file_load_goto(
         &mut self,
         handle: crate::document::runtime::DocumentHandle,
-        line: usize,
-        col_units: u32,
+        goto: FileGoto,
     ) -> bool {
         let Some((_, load)) = self.file_load_jobs.iter_mut().find(|(id, load)| {
             load.token.handle == handle
@@ -234,7 +242,7 @@ impl<T: TerminalBackend> Editor<T> {
         }) else {
             return false;
         };
-        load.goto = Some((line, col_units));
+        load.goto = Some(goto);
         true
     }
 
@@ -832,9 +840,15 @@ impl<T: TerminalBackend> JobTarget for Editor<T> {
         } else {
             self.announce_buffer(res.document_id);
         }
-        #[cfg(feature = "lsp")]
-        if let Some((line, col_units)) = load.goto {
-            self.place_lsp_goto(load.token.handle, line, col_units);
+        match load.goto {
+            #[cfg(feature = "lsp")]
+            Some(FileGoto::Lsp { line, col_units }) => {
+                self.place_lsp_goto(load.token.handle, line, col_units);
+            }
+            Some(FileGoto::Mark { line, column }) => {
+                self.place_mark_jump(load.token.handle, line, column);
+            }
+            None => {}
         }
     }
 

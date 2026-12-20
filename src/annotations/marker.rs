@@ -36,9 +36,7 @@ impl Marker {
         Self::new(offset, Gravity::Right)
     }
 
-    /// Update for an edit that replaced bytes [start, `old_end`) with new_end-start
-    /// bytes. Modeled as delete-then-insert for correctness across replacements.
-    pub(super) fn on_edit(&mut self, start: usize, old_end: usize, new_end: usize) {
+    pub(crate) fn on_edit(&mut self, start: usize, old_end: usize, new_end: usize) {
         debug_assert!(start <= old_end, "edit range must be ordered");
         let old_len = old_end - start;
         let new_len = new_end.saturating_sub(start);

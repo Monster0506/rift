@@ -75,6 +75,7 @@ impl<T: TerminalBackend> Editor<T> {
             return;
         };
         if kind == crate::document::runtime::BufferKindId::FILE {
+            self.attach_file_marks(id);
             #[cfg(feature = "treesitter")]
             self.attach_syntax_for_document(id);
             #[cfg(feature = "lsp")]
@@ -270,6 +271,7 @@ impl<T: TerminalBackend> Editor<T> {
     }
 
     fn forget_closed_document(&mut self, id: DocumentId, handle: DocumentHandle) {
+        self.detach_marks(id);
         #[cfg(feature = "lsp")]
         self.lsp_notify_close(id);
         #[cfg(feature = "plugins")]

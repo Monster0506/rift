@@ -190,8 +190,9 @@ impl<T: TerminalBackend> Editor<T> {
             self.last_notification_generation = self.state.notifications.generation;
             self.refresh_messages_buffer_if_open();
         }
-        if self.registers.listed_revision != self.registers.revision {
-            self.registers.listed_revision = self.registers.revision;
+        let registers_revision = self.registers_revision();
+        if self.registers.listed_revision != registers_revision {
+            self.registers.listed_revision = registers_revision;
             self.refresh_registers_buffer_if_open();
         }
         #[cfg(feature = "plugins")]

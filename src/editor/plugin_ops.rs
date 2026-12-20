@@ -278,6 +278,10 @@ impl<T: TerminalBackend> Editor<T> {
             .iter()
             .map(|(name, clip)| (name, clip.to_text(), lua_kind(clip.kind())))
             .chain(
+                self.mark_entries()
+                    .map(|(name, text)| (name, text, "position")),
+            )
+            .chain(
                 self.text_registers()
                     .map(|(name, text)| (name, text.to_owned(), "char")),
             )
@@ -320,7 +324,7 @@ impl<T: TerminalBackend> Editor<T> {
         SyncKeys {
             user_settings: Some(self.state.settings.revision()),
             clipboard_ring: Some(self.clipboard_ring.revision()),
-            registers: Some(self.registers.revision),
+            registers: Some(self.registers_revision()),
             #[cfg(feature = "terminal_emulation")]
             terminals: Some(fingerprint(
                 self.document_manager

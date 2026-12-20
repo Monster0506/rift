@@ -484,10 +484,12 @@ function Term:lines(first, last, opts) end
 ---@field text string
 ---@field kind RangeKind
 
----@class RegisterEntry
----@field name string
+---@class RegisterValue
 ---@field text string
----@field kind RangeKind
+---@field kind RangeKind|"position"
+
+---@class RegisterEntry: RegisterValue
+---@field name string
 
 ---@class NotifyOpts
 ---@field title? string

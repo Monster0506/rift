@@ -32,6 +32,9 @@ pub(super) enum PendingGrammar {
     ReplaceChar,
     Register,
     InsertRegister,
+    Mark {
+        jump: bool,
+    },
     FindChar {
         forward: bool,
         till: bool,
@@ -78,6 +81,14 @@ impl<T: TerminalBackend> Editor<T> {
         true
     }
 
+    pub(super) fn read_mark_name(&mut self, jump: bool) -> bool {
+        if self.current_mode != Mode::Normal {
+            return false;
+        }
+        self.input.grammar = Some(PendingGrammar::Mark { jump });
+        true
+    }
+
     pub(super) fn read_register_to_insert(&mut self) -> bool {
         self.input.grammar = Some(PendingGrammar::InsertRegister);
         true
@@ -112,6 +123,11 @@ impl<T: TerminalBackend> Editor<T> {
 
     fn select_register(&mut self, key: Key) {
         if let Some(name) = key.text() {
+            if self.current_mode == Mode::Normal && name.is_ascii_uppercase() {
+                self.input.count_before_register = 0;
+                self.jump_to_mark(name, false);
+                return;
+            }
             if let Some(register) = crate::register::Register::from_char(name) {
                 self.input.register = Some(register);
                 self.input.register_fresh = true;
@@ -132,6 +148,16 @@ impl<T: TerminalBackend> Editor<T> {
         match grammar {
             PendingGrammar::ReplaceChar => self.handle_replace_char_grammar(key),
             PendingGrammar::Register => self.select_register(key),
+            PendingGrammar::Mark { jump } => match key.text() {
+                Some('\'') if !jump => self.jump_to_previous_mark(),
+                Some(name @ 'A'..='Z') if jump => self.jump_to_mark(name, true),
+                Some(name @ 'A'..='Z') => self.set_mark(name),
+                Some(_) => self.notify(
+                    crate::notification::NotificationType::Error,
+                    "Mark names must be A-Z",
+                ),
+                None => {}
+            },
             PendingGrammar::InsertRegister => self.insert_register(key),
             PendingGrammar::FindChar { forward, till } => {
                 if let Some(ch) = key.text() {

@@ -561,6 +561,7 @@ impl<T: TerminalBackend> Editor<T> {
                 }
             },
             Register::BlackHole => None,
+            Register::Mark(_) => unreachable!(),
         };
         let clip = clip.filter(|clip| !clip.text().is_empty());
         if clip.is_none() {
@@ -596,6 +597,8 @@ impl<T: TerminalBackend> Editor<T> {
 
             EditorAction::ReplaceCharPending => self.read_replace_char(),
             EditorAction::SelectRegister => self.read_register_name(),
+            EditorAction::SetMarkPending => self.read_mark_name(false),
+            EditorAction::JumpToMarkExactPending => self.read_mark_name(true),
             EditorAction::InsertRegisterPending => self.read_register_to_insert(),
 
             EditorAction::EnterReplaceMode => {
