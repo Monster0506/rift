@@ -994,8 +994,17 @@ fn unset_mark_jumps_consume_the_count_and_register() {
 }
 
 #[test]
+fn lowercase_mark_input_replaces_the_uppercase_mark_without_touching_text_registers() {
+    let mut editor = new_editor("first\nsecond");
+    press(&mut editor, "\"ayiw'Aj$3'agg`A");
+    assert_eq!(editor.active_document().buffer().cursor(), 11);
+    assert_eq!(named(&editor, 'a').unwrap().0, "first");
+    assert!(notifications(&editor).is_empty());
+}
+
+#[test]
 fn invalid_mark_names_do_not_become_commands_or_counts() {
-    for keys in ["3'ax", "3`ax", "'2x", "`2x", "'Éx", "`'x"] {
+    for keys in ["3`ax", "'2x", "`2x", "'Éx", "`'x"] {
         let mut editor = new_editor("abcdef");
         press(&mut editor, keys);
         assert_eq!(

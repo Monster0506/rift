@@ -151,7 +151,9 @@ impl<T: TerminalBackend> Editor<T> {
             PendingGrammar::Mark { jump } => match key.text() {
                 Some('\'') if !jump => self.jump_to_previous_mark(),
                 Some(name @ 'A'..='Z') if jump => self.jump_to_mark(name, true),
-                Some(name @ 'A'..='Z') => self.set_mark(name),
+                Some(name) if !jump && name.is_ascii_alphabetic() => {
+                    self.set_mark(name.to_ascii_uppercase());
+                }
                 Some(_) => self.notify(
                     crate::notification::NotificationType::Error,
                     "Mark names must be A-Z",
