@@ -4,7 +4,7 @@ use crate::clipboard::Clip;
 use crate::document::runtime::SaveResult;
 use crate::document::DocumentId;
 use crate::notification::NotificationType;
-use crate::register::{ListedRegister, Register};
+use crate::register::{ListedRegister, Register, RegisterChange};
 use crate::term::TerminalBackend;
 use crate::wrap::RangeKind;
 
@@ -86,7 +86,7 @@ impl<T: TerminalBackend> Editor<T> {
                 }
             })
         });
-        let read_only = |register, text: &str| ListedRegister {
+        let text_entry = |register, text: &str| ListedRegister {
             register,
             clip: Some(Clip::new(
                 text.chars().map(Character::from).collect(),
@@ -96,11 +96,11 @@ impl<T: TerminalBackend> Editor<T> {
         let marks = self
             .mark_entries()
             .filter(|(name, _)| wanted(*name))
-            .map(|(name, text)| read_only(Register::Mark(name), &text));
+            .map(|(name, text)| text_entry(Register::Mark(name), &text));
         let text = self
             .text_registers()
             .filter(|(name, _)| wanted(*name))
-            .map(|(name, text)| read_only(Register::from_char(name).unwrap(), text));
+            .map(|(name, text)| text_entry(Register::from_char(name).unwrap(), text));
         Some(
             ring.chain(named)
                 .chain(marks)
@@ -151,16 +151,32 @@ impl<T: TerminalBackend> Editor<T> {
             return SaveResult::Failed;
         };
         doc.checkpoint_edit_session();
-        let changes = match doc.register_changes(&self.registers.named, &self.clipboard_ring) {
-            Ok(changes) => changes,
-            Err(message) => {
-                self.notify(NotificationType::Error, message);
-                return SaveResult::Failed;
-            }
-        };
+        let doc = self.document_manager.get_document(id).unwrap();
+        let changes =
+            match doc.register_changes(&self.registers.named, &self.clipboard_ring, |name| {
+                self.current_mark_text(name)
+            }) {
+                Ok(changes) => changes,
+                Err(message) => {
+                    self.notify(NotificationType::Error, message);
+                    return SaveResult::Failed;
+                }
+            };
         let mut ring_changed = false;
         let mut refresh = false;
         for change in changes {
+            let change = match change {
+                RegisterChange::Mark(name, point) => {
+                    if let Err(message) = self.save_mark_edit(name, point) {
+                        self.notify(NotificationType::Error, message);
+                        return SaveResult::Failed;
+                    }
+                    self.registers.revision += 1;
+                    refresh = true;
+                    continue;
+                }
+                RegisterChange::Text(change) => change,
+            };
             refresh |= change.clip.is_none();
             match change.register {
                 Register::Named(slot) => {
@@ -191,9 +207,16 @@ impl<T: TerminalBackend> Editor<T> {
                 _ => unreachable!(),
             }
             self.registers.revision += 1;
-            doc.register_edit_saved(change);
+            self.document_manager
+                .get_document_mut(id)
+                .unwrap()
+                .register_edit_saved(change);
         }
-        doc.history.mark_saved();
+        self.document_manager
+            .get_document_mut(id)
+            .unwrap()
+            .history
+            .mark_saved();
         self.registers.listed_revision = self.registers_revision();
         if refresh {
             self.refresh_registers_buffer(id);

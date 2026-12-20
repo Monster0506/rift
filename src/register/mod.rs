@@ -76,6 +76,11 @@ pub(crate) struct ListedRegister {
     pub(crate) clip: Option<crate::clipboard::Clip>,
 }
 
+pub(crate) enum RegisterChange {
+    Text(ListedRegister),
+    Mark(char, Option<(usize, usize)>),
+}
+
 #[derive(Default)]
 pub(crate) struct RegisterState {
     pub(crate) named: NamedRegisters,

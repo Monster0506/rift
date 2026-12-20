@@ -498,6 +498,9 @@ impl Document {
         let Some(resolved) = policy.prepare(&self.buffer, edit) else {
             return Ok(false);
         };
+        if self.is_registers() && !self.register_edit_allowed(&resolved) {
+            return Ok(false);
+        }
         let applied = self.apply_resolved(resolved, Origin::Source(source));
         self.settle_syntax();
         applied

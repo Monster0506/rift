@@ -1,4 +1,4 @@
-use super::ops::{ContentKind, CursorCause, Edit, EditSession, EditSource};
+use super::ops::{ContentKind, CursorCause, EditSession, EditSource, Origin, Resolved};
 use super::runtime::REGISTERS_STATE_KEY;
 use super::Document;
 use crate::annotations::kind::Kind;
@@ -8,7 +8,7 @@ use crate::character::Character;
 use crate::clipboard::{Clip, ClipboardRing};
 use crate::document::buffer::api::BufferView;
 use crate::error::{ErrorType, RiftError};
-use crate::register::{ListedRegister, NamedRegisters, Register};
+use crate::register::{ListedRegister, NamedRegisters, Register, RegisterChange};
 use crate::wrap::RangeKind;
 
 const ENTRY: &str = "register.entry";
@@ -22,11 +22,26 @@ pub(super) struct RegisterRow {
 
 impl RegisterRow {
     fn start(&self, doc: &Document) -> Option<usize> {
-        let Anchor::Point(marker) = doc.annotations.get(self.id)?.anchor else {
-            return None;
+        let marker = match doc.annotations.get(self.id)?.anchor {
+            Anchor::Point(marker) | Anchor::Range(marker, _) => marker,
+            Anchor::Line(_) => return None,
         };
         Some(doc.buffer.byte_to_char(marker.offset))
     }
+}
+
+fn mark_position(mut digits: impl Iterator<Item = Character>) -> Option<(usize, usize)> {
+    let mut number = || {
+        digits
+            .by_ref()
+            .take_while(|c| *c != Character::Unicode(':'))
+            .try_fold(0usize, |n, c| {
+                n.checked_mul(10)?
+                    .checked_add(c.to_char_lossy().to_digit(10)? as usize)
+            })?
+            .checked_sub(1)
+    };
+    Some((number()?, number()?))
 }
 
 impl ListedRegister {
@@ -72,7 +87,33 @@ impl ListedRegister {
         })
     }
 
-    fn label(&self, byte: usize) -> Annotation {
+    fn mark_path_len(&self) -> usize {
+        self.body()
+            .rsplitn(3, |c| *c == Character::Unicode(':'))
+            .last()
+            .unwrap()
+            .len()
+    }
+
+    fn mark_change(
+        &self,
+        name: char,
+        current: Option<String>,
+        position: Option<(usize, usize)>,
+    ) -> Result<RegisterChange, String> {
+        if !current.is_some_and(|text| {
+            text.chars()
+                .map(Character::from)
+                .eq(self.body().iter().copied())
+        }) {
+            return Err(format!(
+                "Mark {name} changed since opening :reg; reload with :e!"
+            ));
+        }
+        Ok(RegisterChange::Mark(name, position))
+    }
+
+    fn label(&self, anchor: Anchor) -> Annotation {
         let kind = match (self.register, self.kind()) {
             (Register::Mark(_), _) => 'p',
             (_, RangeKind::Charwise) => 'c',
@@ -81,18 +122,20 @@ impl ListedRegister {
         };
         let name = self.register.name();
         let access = match self.register {
-            Register::Named(_) | Register::Numbered(_) | Register::System => ' ',
+            Register::Named(_) | Register::Numbered(_) | Register::System | Register::Mark(_) => {
+                ' '
+            }
             _ => 'r',
         };
         let prefix = format!("\"{name} {kind} {access}  ");
         let label = Adornment::new(prefix, Placement::Leading).with_face(FaceRef::new("diag.info"));
-        Annotation::new(
-            Kind::new(ENTRY),
-            Anchor::point(byte),
-            AnnotationOwner::System,
-        )
-        .with_stickiness(Stickiness::Persist)
-        .with_presentation(Presentation::default().with_adornment(label))
+        Annotation::new(Kind::new(ENTRY), anchor, AnnotationOwner::System)
+            .with_stickiness(if matches!(self.register, Register::Mark(_)) {
+                Stickiness::Delete
+            } else {
+                Stickiness::Persist
+            })
+            .with_presentation(Presentation::default().with_adornment(label))
     }
 }
 
@@ -113,7 +156,16 @@ impl Document {
         let entries = entries
             .into_iter()
             .map(|(start, entry)| {
-                let id = self.annotate(entry.label(self.buffer.char_to_byte(start)));
+                let byte = self.buffer.char_to_byte(start);
+                let anchor = if matches!(entry.register, Register::Mark(_)) {
+                    Anchor::range(
+                        byte,
+                        self.buffer.char_to_byte(start + entry.mark_path_len()),
+                    )
+                } else {
+                    Anchor::point(byte)
+                };
+                let id = self.annotate(entry.label(anchor));
                 RegisterRow {
                     id,
                     saved: entry,
@@ -123,6 +175,49 @@ impl Document {
             .collect();
         self.state.try_get_mut(REGISTERS_STATE_KEY).unwrap().entries = entries;
         self.history.mark_saved();
+    }
+
+    pub(super) fn register_edit_allowed(&self, edit: &Resolved) -> bool {
+        let (start, end, text) = (edit.start, edit.end, &edit.text);
+        let buf = &self.buffer;
+        if text.is_empty()
+            && start < end
+            && ((start == 0 || buf.char_at(start - 1) == Some(Character::Newline))
+                && (end == buf.len() || buf.char_at(end - 1) == Some(Character::Newline))
+                || end == buf.len() && buf.char_at(start) == Some(Character::Newline))
+        {
+            return true;
+        }
+        let entries = &self.state.try_get(REGISTERS_STATE_KEY).unwrap().entries;
+        for row in entries {
+            if !matches!(row.saved.register, Register::Mark(_)) {
+                continue;
+            }
+            let Some(Anchor::Range(from, path_end)) =
+                self.annotations.get(row.id).map(|a| a.anchor)
+            else {
+                continue;
+            };
+            let first = buf.byte_to_char(from.offset);
+            if end < first {
+                continue;
+            }
+            let line = buf.line_index.get_line_at(first);
+            let last = buf.line_index.get_end(line, buf.len()).unwrap_or(first);
+            if start > last {
+                continue;
+            }
+            if start <= buf.byte_to_char(path_end.offset)
+                || end > last
+                || !text
+                    .iter()
+                    .all(|c| matches!(c, Character::Unicode('0'..='9')))
+                || buf.chars(start..end).any(|c| c == Character::Unicode(':'))
+            {
+                return false;
+            }
+        }
+        true
     }
 
     pub(crate) fn is_unfiltered_registers(&self) -> bool {
@@ -172,11 +267,22 @@ impl Document {
             |(index, start, _)| (index, start),
         );
         self.write()?.start_edit_session(EditSession::Insert);
-        self.edit(Edit::insert(at, '\n'), EditSource::User)?;
+        self.apply_resolved(
+            Resolved {
+                start: at,
+                end: at,
+                text: vec![Character::Newline],
+            },
+            Origin::Source(EditSource::User),
+        )?;
         let start = if let Some((_, _, id)) = before {
             let shifted = self.buffer.char_to_byte(at + 1);
-            self.annotations
-                .update(id, |a| a.anchor = Anchor::point(shifted));
+            self.annotations.update(id, |a| {
+                a.anchor = match a.anchor {
+                    Anchor::Range(_, end) => Anchor::range(shifted, end.offset),
+                    _ => Anchor::point(shifted),
+                };
+            });
             at
         } else {
             at + 1
@@ -185,7 +291,7 @@ impl Document {
             register: Register::Named(slot),
             clip: None,
         };
-        let id = self.annotate(saved.label(self.buffer.char_to_byte(start)));
+        let id = self.annotate(saved.label(Anchor::point(self.buffer.char_to_byte(start))));
         self.state
             .try_get_mut(REGISTERS_STATE_KEY)
             .unwrap()
@@ -205,18 +311,23 @@ impl Document {
         &self,
         named: &NamedRegisters,
         ring: &ClipboardRing,
-    ) -> Result<Vec<ListedRegister>, String> {
+        current_mark: impl Fn(char) -> Option<String>,
+    ) -> Result<Vec<RegisterChange>, String> {
         let state = self.state.try_get(REGISTERS_STATE_KEY).unwrap();
         let mut changes = Vec::new();
         let mut next = None;
         for row in state.entries.iter().rev() {
             let entry = &row.saved;
             let Some(start) = row.start(self) else {
+                if let Register::Mark(name) = entry.register {
+                    changes.push(entry.mark_change(name, current_mark(name), None)?);
+                    continue;
+                }
                 if !row.added {
                     return Err("Missing register label; undo the edit or reload with :e!".into());
                 }
                 if entry.clip.is_some() {
-                    changes.push(entry.change(None, named, ring)?);
+                    changes.push(RegisterChange::Text(entry.change(None, named, ring)?));
                 }
                 continue;
             };
@@ -235,6 +346,14 @@ impl Document {
             let body = entry.body();
             if end - start != body.len() || !self.buffer.chars(start..end).eq(body.iter().copied())
             {
+                if let Register::Mark(name) = entry.register {
+                    let digits = self.buffer.chars(start + entry.mark_path_len() + 1..end);
+                    let position = mark_position(digits).ok_or_else(|| {
+                        format!("Mark {name}: line and column must be positive numbers")
+                    })?;
+                    changes.push(entry.mark_change(name, current_mark(name), Some(position))?);
+                    continue;
+                }
                 let clip = (start != end).then(|| {
                     let mut text: Vec<_> = self.buffer.chars(start..end).collect();
                     if entry.kind() == RangeKind::Linewise {
@@ -242,7 +361,7 @@ impl Document {
                     }
                     Clip::new(text, entry.kind())
                 });
-                changes.push(entry.change(clip, named, ring)?);
+                changes.push(RegisterChange::Text(entry.change(clip, named, ring)?));
             }
         }
         if next.unwrap_or(self.buffer.len()) != 0 {

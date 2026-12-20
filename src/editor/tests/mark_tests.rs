@@ -79,7 +79,7 @@ fn global_marks_cross_unsaved_buffers_and_reassignment_detaches_the_old_location
 }
 
 #[test]
-fn mark_listing_is_read_only_and_independent_of_the_lowercase_register() {
+fn mark_listing_protects_the_path_and_separators_but_allows_position_edits() {
     let mut editor = create_editor();
     set_content(&mut editor, "first\nsecond");
     press(&mut editor, "\"ayiwjll'A:reg aA<Enter>");
@@ -87,21 +87,146 @@ fn mark_listing_is_read_only_and_independent_of_the_lowercase_register() {
     assert!(text.starts_with("first\n"), "{text}");
     assert!(text.ends_with(":2:3"), "{text}");
     let screen = render_ascii(&mut editor);
-    assert!(screen.contains("\"A p r"), "{screen}");
-    press(&mut editor, "GA!<Esc>:w<Enter>");
+    assert!(screen.contains("\"A p    "), "{screen}");
+    for keys in [
+        "G0x",
+        "G0r9",
+        "GIabc<Esc>",
+        "GA!<Esc>",
+        "G$hx",
+        "G$hhhr7",
+        "GA<Enter><Esc>",
+        "G$rQ",
+    ] {
+        press(&mut editor, keys);
+        assert_eq!(
+            editor.active_document().buffer().to_string(),
+            text,
+            "{keys}"
+        );
+    }
+    assert!(!editor.active_document().is_dirty());
+    press(&mut editor, "G$hhr1$r4:w<Enter><Esc>`A");
+    assert_eq!(cursor(&mut editor), (0, 3));
+    press(&mut editor, "\"ap");
+    assert_eq!(
+        editor.active_document().buffer().to_string(),
+        "firsfirstt\nsecond"
+    );
+}
+
+#[test]
+fn mark_row_deletion_is_undoable_and_saving_only_deletes_the_selected_mark() {
+    for (keys, expected) in [("ggdd", "BC"), ("jdd", "AC"), ("Gdd", "AB"), ("2dd", "C")] {
+        let mut editor = create_editor();
+        set_content(&mut editor, "one\ntwo\nthree");
+        press(&mut editor, "'Aj'Bj'C:reg ABC<Enter>");
+        let original = editor.active_document().buffer().to_string();
+        press(&mut editor, keys);
+        assert_eq!(editor.mark_entries().count(), 3);
+        press(&mut editor, "u");
+        assert_eq!(editor.active_document().buffer().to_string(), original);
+        press(&mut editor, "<C-r>:w<Enter>");
+        assert!(!editor.active_document().is_dirty(), "{keys}");
+        let names: String = editor.mark_entries().map(|(name, _)| name).collect();
+        assert_eq!(names, expected, "{keys}");
+        assert_eq!(
+            editor
+                .active_document()
+                .buffer()
+                .to_string()
+                .lines()
+                .count(),
+            expected.len()
+        );
+    }
+}
+
+#[test]
+fn unfiltered_registers_create_text_above_marks_and_delete_marks_independently() {
+    let mut editor = create_editor();
+    set_content(&mut editor, "line");
+    press(&mut editor, "'A:reg<Enter>Oword<Esc>jdd:w<Enter>");
+    assert!(editor.current_mark_text('A').is_none());
+    press(&mut editor, "<Esc>\"ap");
+    assert_eq!(editor.active_document().buffer().to_string(), "lwordine");
+}
+
+#[test]
+fn invalid_mark_numbers_and_stale_deletions_do_not_overwrite_marks() {
+    let mut editor = create_editor();
+    set_content(&mut editor, "first\nsecond");
+    let source = editor.active_document_id();
+    press(&mut editor, "'Aj'B:reg AB<Enter>");
+    let listing = editor.active_document_id();
+    for keys in ["$r0", "$hhx", "A99999999999999999999999<Esc>"] {
+        press(&mut editor, keys);
+        press(&mut editor, "Gdd:w<Enter>");
+        assert!(editor.active_document().is_dirty(), "{keys}");
+        assert!(editor.current_mark_text('A').unwrap().ends_with(":1:1"));
+        assert!(editor.current_mark_text('B').is_some());
+        press(&mut editor, ":e!<Enter>gg");
+    }
+    press(&mut editor, "ggdd");
+    editor.focus_document(source).unwrap();
+    press(&mut editor, "G$'A");
+    editor.focus_document(listing).unwrap();
+    press(&mut editor, ":w<Enter>");
     assert!(editor.active_document().is_dirty());
+    assert!(editor.current_mark_text('A').unwrap().ends_with(":2:6"));
     assert!(editor
         .state
         .notifications
         .iter_active()
-        .any(|n| n.message.contains("Register A is read-only")));
-    press(&mut editor, ":e!<Enter><Esc>gg`A");
-    assert_eq!(cursor(&mut editor), (1, 2));
-    press(&mut editor, "\"ap");
-    assert_eq!(
-        editor.active_document().buffer().to_string(),
-        "first\nsecfirstond"
+        .any(|n| n.message.contains("Mark A changed")));
+}
+
+#[test]
+fn saved_register_edits_move_and_remove_both_open_and_closed_file_marks() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("λ-file.txt");
+    let marks = dir.path().join("marks");
+    std::fs::write(&file, "one\nsecond\n").unwrap();
+    let mut editor = create_editor();
+    editor.load_marks(marks.clone());
+    open_and_load(&mut editor, &file);
+    press(
+        &mut editor,
+        "'A'B'C:reg AB<Enter>dd$hhr2$r3:w<Enter><Esc>i!<Esc>:w<Enter>",
     );
+    drain_jobs(&mut editor);
+    let mut second = create_editor();
+    second.load_marks(marks.clone());
+    assert!(second.current_mark_text('A').is_none());
+    assert!(second.current_mark_text('B').unwrap().ends_with(":2:3"));
+    press(&mut second, ":reg BC<Enter>Gddgg$r5:w<Enter>");
+    let mut third = create_editor();
+    third.load_marks(marks.clone());
+    assert!(third.current_mark_text('C').is_none());
+    press(&mut third, "`B");
+    drain_jobs(&mut third);
+    assert_eq!(cursor(&mut third), (1, 4));
+    press(&mut third, ":reg B<Enter>dd:w<Enter>");
+    let mut last = create_editor();
+    last.load_marks(marks);
+    assert_eq!(last.mark_entries().count(), 0);
+}
+
+#[test]
+fn failed_mark_deletion_keeps_the_live_mark_and_pending_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let marks = dir.path().join("marks");
+    let mut editor = create_editor();
+    editor.load_marks(marks.clone());
+    set_content(&mut editor, "line");
+    press(&mut editor, "'A:reg A<Enter>dd");
+    std::fs::create_dir_all(marks.join("A.v1")).unwrap();
+    press(&mut editor, ":w<Enter>");
+    assert!(editor.active_document().is_dirty());
+    assert!(editor.current_mark_text('A').is_some());
+    std::fs::remove_dir(marks.join("A.v1")).unwrap();
+    press(&mut editor, ":w<Enter>");
+    assert!(editor.current_mark_text('A').is_none());
 }
 
 #[test]

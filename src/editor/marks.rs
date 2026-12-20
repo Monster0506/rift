@@ -146,27 +146,75 @@ impl<T: TerminalBackend> Editor<T> {
         }
     }
 
-    fn store_mark(&mut self, name: char, id: DocumentId) {
-        let Some(dir) = &self.marks.directory else {
-            return;
+    fn persist_mark(
+        directory: Option<&Path>,
+        name: char,
+        path: Option<&Path>,
+        point: Option<(usize, usize)>,
+    ) -> Result<(), String> {
+        let Some(dir) = directory else {
+            return Ok(());
         };
+        let mark = path.zip(point).map(|(path, (line, column))| FileMark {
+            path: path.to_owned(),
+            line,
+            column,
+        });
+        save_slot(dir, name, mark).map_err(|error| format!("Could not save mark {name}: {error}"))
+    }
+
+    fn store_mark(&mut self, name: char, id: DocumentId) {
         let Some(doc) = self.document_manager.get_document(id) else {
             return;
         };
-        let mark = file_path(doc).and_then(|path| {
-            let (line, column) = tracked_position(doc, name)?;
-            Some(FileMark {
-                path: path.to_owned(),
-                line,
-                column,
-            })
-        });
-        if let Err(error) = save_slot(dir, name, mark) {
-            self.notify(
-                NotificationType::Warning,
-                format!("Could not save mark {name}: {error}"),
-            );
+        if let Err(message) = Self::persist_mark(
+            self.marks.directory.as_deref(),
+            name,
+            file_path(doc),
+            tracked_position(doc, name),
+        ) {
+            self.notify(NotificationType::Warning, message);
         }
+    }
+
+    pub(super) fn save_mark_edit(
+        &mut self,
+        name: char,
+        point: Option<(usize, usize)>,
+    ) -> Result<(), String> {
+        let directory = self.marks.directory.as_deref();
+        match self.marks.targets.get_mut(&name).unwrap() {
+            Target::Open(id) => {
+                let doc = self.document_manager.get_document_mut(*id).unwrap();
+                let marker = point.map(|(line, column)| {
+                    let offset = destination(doc, line, Some(column));
+                    Marker::right(doc.buffer().char_to_byte(offset))
+                });
+                Self::persist_mark(
+                    directory,
+                    name,
+                    file_path(doc),
+                    marker.map(|m| position(doc, m)),
+                )?;
+                if let Some(marker) = marker {
+                    let (_, current) = doc.marks.iter_mut().find(|(key, _)| *key == name).unwrap();
+                    *current = marker;
+                } else {
+                    doc.marks.retain(|(key, _)| *key != name);
+                }
+            }
+            Target::File(mark) => {
+                Self::persist_mark(directory, name, Some(&mark.path), point)?;
+                if let Some((line, column)) = point {
+                    mark.line = line;
+                    mark.column = column;
+                }
+            }
+        }
+        if point.is_none() {
+            self.marks.targets.remove(&name);
+        }
+        Ok(())
     }
 
     pub(super) fn save_file_marks(&mut self, id: DocumentId) {
@@ -290,29 +338,31 @@ impl<T: TerminalBackend> Editor<T> {
     }
 
     pub(super) fn mark_entries(&self) -> impl Iterator<Item = (char, String)> + '_ {
-        self.marks.targets.iter().filter_map(|(&name, target)| {
-            if name == PREVIOUS {
-                return None;
+        self.marks
+            .targets
+            .range('A'..='Z')
+            .filter_map(|(&name, target)| self.mark_text(name, target).map(|text| (name, text)))
+    }
+
+    pub(super) fn current_mark_text(&self, name: char) -> Option<String> {
+        self.mark_text(name, self.marks.targets.get(&name)?)
+    }
+
+    fn mark_text(&self, name: char, target: &Target) -> Option<String> {
+        let (path, line, column) = match target {
+            Target::Open(id) => {
+                let doc = self.document_manager.get_document(*id)?;
+                let (line, col) = tracked_position(doc, name)?;
+                let path = file_path(doc).map_or_else(|| doc.display_name(), Path::to_string_lossy);
+                (path, line, col)
             }
-            let (path, line, column) = match target {
-                Target::Open(id) => {
-                    let doc = self.document_manager.get_document(*id)?;
-                    let (line, col) = tracked_position(doc, name)?;
-                    let path =
-                        file_path(doc).map_or_else(|| doc.display_name(), Path::to_string_lossy);
-                    (path, line, col)
-                }
-                Target::File(mark) => (mark.path.to_string_lossy(), mark.line, mark.column),
-            };
-            Some((
-                name,
-                format!(
-                    "{path}:{}:{}",
-                    line.saturating_add(1),
-                    column.saturating_add(1)
-                ),
-            ))
-        })
+            Target::File(mark) => (mark.path.to_string_lossy(), mark.line, mark.column),
+        };
+        Some(format!(
+            "{path}:{}:{}",
+            line.saturating_add(1),
+            column.saturating_add(1)
+        ))
     }
 
     pub(super) fn registers_revision(&self) -> u64 {
